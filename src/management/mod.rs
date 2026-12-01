@@ -432,6 +432,7 @@ pub fn admin_routes() -> Router<Shared> {
         .route("/api/links", get(links::links))
         .route("/api/links/layout", axum::routing::put(links::save_layout))
         .route("/api/links/probes/{probe}/history", get(links::history))
+        .route("/api/links/pings/{node}/{task}/history", get(links::ping_history))
 }
 pub fn agent_routes() -> Router<Shared> {
     Router::new()

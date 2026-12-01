@@ -6,6 +6,10 @@
 //! The probes ride the agent's `ping.tasks` list under negative ids, apart from
 //! the panel's own probes: they appear in no probe list, node chart or latency
 //! alert, and their samples live in `link_record`.
+//!
+//! The viewer's own first hop comes from the panel's latency probes instead: a
+//! probe aimed at a chain's entry draws its nodes' readings as hops into that
+//! entry, from `ping_record`, without a probe of its own or a link alert.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -16,7 +20,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::warn;
@@ -99,6 +103,10 @@ pub struct Layout {
     /// Card positions by node key, set by dragging; absent ones are laid out.
     #[serde(default)]
     positions: BTreeMap<String, [f64; 2]>,
+    /// Monitored nodes standing for 我: their latency probes aimed at an entry
+    /// draw the viewer's first hops. None until chosen.
+    #[serde(default)]
+    points: Vec<i64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -159,16 +167,21 @@ impl Layout {
             _ => false,
         };
         self.edges.retain(|e| exists(&e.from) && exists(&e.to) && nodes.contains(&e.measurer));
+        self.points.retain(|id| nodes.contains(id));
     }
 
     fn same_content(&self, other: &Self) -> bool {
-        self.externals == other.externals && self.edges == other.edges && self.positions == other.positions
+        self.externals == other.externals
+            && self.edges == other.edges
+            && self.positions == other.positions
+            && self.points == other.points
     }
 
     fn validate(&self, nodes: &HashSet<i64>) -> Result<()> {
         if self.externals.len() > MAX_EXTERNALS
             || self.edges.len() > MAX_EDGES
             || self.positions.len() > 1_000
+            || self.points.len() > 50
         {
             refuse!("拓扑内容过多");
         }
@@ -211,6 +224,12 @@ impl Layout {
             }
             if !nodes.contains(&e.measurer) {
                 refuse!("连线的测量节点已不存在，请核对最新拓扑");
+            }
+        }
+        let mut points = HashSet::new();
+        for id in &self.points {
+            if !nodes.contains(id) || !points.insert(id) {
+                refuse!("测试点已不存在或重复，请核对最新拓扑");
             }
         }
         for (key, [x, y]) in &self.positions {
@@ -414,13 +433,26 @@ struct GraphEdge {
     probe: Option<i64>,
     /// A configured hop can keep its history while waiting for a task slot.
     probe_paused: bool,
+    /// A first hop drawn from one of the panel's latency probes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ping: Option<PingView>,
     #[serde(flatten)]
     status: Status,
+}
+
+#[derive(Serialize, Clone, Copy)]
+struct PingView {
+    task: i64,
+    interval: i64,
+    /// Whether a realm rule listens on the probed port, so the chain goes on.
+    forward: bool,
 }
 
 struct Graph {
     nodes: Vec<GraphNode>,
     edges: Vec<GraphEdge>,
+    /// Nodes whose latency probes reach an entry, chosen as test points or not.
+    candidates: BTreeSet<i64>,
 }
 
 /// The address a hop to a monitored node dials: the first the panel shows.
@@ -444,6 +476,145 @@ fn target(host: &str, port: u16) -> String {
     }
 }
 
+/// Which monitored nodes an address and port reach.
+struct Owners(HashMap<String, Vec<(i64, Option<u16>)>>);
+
+impl Owners {
+    fn new(nodes: &[Node], managed: &HashMap<i64, Managed>) -> Self {
+        // Service aliases identify only their configured client port, unlike a node's own address.
+        let mut index: HashMap<String, Vec<(i64, Option<u16>)>> = HashMap::new();
+        for n in nodes {
+            for a in [&n.ip, &n.ip_other, &n.ipv4, &n.ipv6, &n.ipv4_pin, &n.ipv6_pin] {
+                if !a.is_empty() {
+                    index.entry(a.to_ascii_lowercase()).or_default().push((n.id, None));
+                }
+            }
+            if let Some(m) = managed.get(&n.id) {
+                for s in m.services.iter().filter(|s| !s.host.is_empty()) {
+                    index.entry(s.host.to_ascii_lowercase()).or_default().push((n.id, Some(s.client_port())));
+                }
+            }
+        }
+        Self(index)
+    }
+
+    fn of(&self, host: &str, port: u16) -> BTreeSet<i64> {
+        self.0
+            .get(host)
+            .into_iter()
+            .flatten()
+            .filter_map(|&(id, mapped)| mapped.is_none_or(|mapped| mapped == port).then_some(id))
+            .collect()
+    }
+}
+
+/// One of the panel's latency probes, as the nodes running it.
+struct LatencyProbe {
+    task: i64,
+    name: String,
+    target: String,
+    interval: i64,
+    nodes: Vec<i64>,
+}
+
+fn latency_probes(c: &Connection) -> Result<Vec<LatencyProbe>> {
+    let mut stmt = c.prepare(
+        "SELECT t.id, t.name, t.target, t.interval, n.node_id FROM ping_task t
+         JOIN ping_node n ON n.task_id=t.id ORDER BY t.sort, t.id, n.node_id",
+    )?;
+    let mut out: Vec<LatencyProbe> = Vec::new();
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+    for row in rows {
+        let (task, name, target, interval, node): (i64, String, String, i64, i64) = row?;
+        match out.last_mut() {
+            Some(last) if last.task == task => last.nodes.push(node),
+            _ => out.push(LatencyProbe { task, name, target, interval, nodes: vec![node] }),
+        }
+    }
+    Ok(out)
+}
+
+/// `host:port` or `[v6]:port`, the host lowercased.
+fn split_target(target: &str) -> Option<(String, u16)> {
+    let (host, port) = target.rsplit_once(':')?;
+    let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    Some((host.to_ascii_lowercase(), port.parse().ok().filter(|&p| p != 0)?))
+}
+
+/// Adds the viewer's first hops: each latency probe aimed at a card that leads
+/// on, from every chosen test point running it. Only entries draw one, so
+/// probes of the panel's other targets leave the topology as it is. Every node
+/// that could draw one is listed as a candidate.
+fn add_first_hops(
+    graph: &mut Graph,
+    nodes: &[Node],
+    managed: &HashMap<i64, Managed>,
+    online: &HashSet<i64>,
+    layout: &Layout,
+    probes: &[LatencyProbe],
+) {
+    let leads: HashSet<String> = graph.edges.iter().map(|e| e.from.clone()).collect();
+    if leads.is_empty() {
+        return;
+    }
+    let owners = Owners::new(nodes, managed);
+    let known: HashSet<i64> = nodes.iter().map(|n| n.id).collect();
+    let mut added = Vec::new();
+    for p in probes {
+        let Some((host, port)) = split_target(&p.target) else { continue };
+        let candidates = owners.of(&host, port);
+        let to =
+            match (candidates.len(), layout.externals.iter().find(|x| x.host.eq_ignore_ascii_case(&host))) {
+                (1, _) => format!("n:{}", candidates.first().unwrap()),
+                (0, Some(x)) => format!("x:{}", x.id),
+                _ => continue,
+            };
+        if !leads.contains(&to) {
+            continue;
+        }
+        let destination = candidates.first().and_then(|id| managed.get(id));
+        let service = destination.and_then(|m| m.answers(&host, port, false)).map(|(service, _)| service);
+        let forward = destination.is_some_and(|m| m.forwards.iter().any(|f| f.port == port));
+        for &node in p.nodes.iter().filter(|&&n| known.contains(&n) && format!("n:{n}") != to) {
+            graph.candidates.insert(node);
+            if !layout.points.contains(&node) {
+                continue;
+            }
+            added.push(GraphEdge {
+                key: format!("p:{}:{node}", p.task),
+                auto: false,
+                from: format!("n:{node}"),
+                to: to.clone(),
+                listen: None,
+                port,
+                name: p.name.clone(),
+                target: p.target.clone(),
+                measurer: node,
+                measurer_online: online.contains(&node),
+                service,
+                issue: None,
+                management_stale: None,
+                probe: None,
+                probe_paused: false,
+                ping: Some(PingView { task: p.task, interval: p.interval, forward }),
+                status: Status::default(),
+            });
+        }
+    }
+    if added.is_empty() {
+        return;
+    }
+    let mut drawn: HashSet<String> = graph.nodes.iter().map(|n| n.key.clone()).collect();
+    for e in &added {
+        if drawn.insert(e.from.clone()) {
+            if let Some(n) = nodes.iter().find(|n| format!("n:{}", n.id) == e.from) {
+                graph.nodes.push(monitored_card(n, managed.get(&n.id), online));
+            }
+        }
+    }
+    graph.edges.extend(added);
+}
+
 fn derive(
     nodes: &[Node],
     managed: &HashMap<i64, Managed>,
@@ -452,28 +623,8 @@ fn derive(
     layout: &Layout,
 ) -> Graph {
     let by_id: HashMap<i64, &Node> = nodes.iter().map(|n| (n.id, n)).collect();
-    // Service aliases identify only their configured client port, unlike a node's own address.
-    let mut index: HashMap<String, Vec<(i64, Option<u16>)>> = HashMap::new();
-    for n in nodes {
-        for a in [&n.ip, &n.ip_other, &n.ipv4, &n.ipv6, &n.ipv4_pin, &n.ipv6_pin] {
-            if !a.is_empty() {
-                index.entry(a.to_ascii_lowercase()).or_default().push((n.id, None));
-            }
-        }
-        if let Some(m) = managed.get(&n.id) {
-            for s in m.services.iter().filter(|s| !s.host.is_empty()) {
-                index.entry(s.host.to_ascii_lowercase()).or_default().push((n.id, Some(s.client_port())));
-            }
-        }
-    }
-    let owners = |host: &str, port: u16| {
-        index
-            .get(host)
-            .into_iter()
-            .flatten()
-            .filter_map(|&(id, mapped)| mapped.is_none_or(|mapped| mapped == port).then_some(id))
-            .collect::<BTreeSet<_>>()
-    };
+    let index = Owners::new(nodes, managed);
+    let owners = |host: &str, port: u16| index.of(host, port);
     let stale = |source: bool, to: Option<i64>| {
         let target = to.is_some_and(|id| pending.contains(&id) || managed.get(&id).is_some_and(|m| !m.fresh));
         match (source, target) {
@@ -539,6 +690,7 @@ fn derive(
                 management_stale: stale(!m.fresh, next),
                 probe: None,
                 probe_paused: false,
+                ping: None,
                 status: Status::default(),
             });
         }
@@ -583,6 +735,7 @@ fn derive(
             management_stale: service.and_then(|_| stale(false, destination)),
             probe: None,
             probe_paused: false,
+            ping: None,
             status: Status::default(),
         });
     }
@@ -598,35 +751,7 @@ fn derive(
             Some(match kind {
                 "n" => {
                     let n = by_id.get(&rest.parse().ok()?)?;
-                    let m = managed.get(&n.id);
-                    GraphNode {
-                        key: key.to_owned(),
-                        kind: "node",
-                        id: Some(n.id),
-                        name: n.name.clone(),
-                        address: node_address(n).unwrap_or_default(),
-                        label: n.group.clone(),
-                        country: if n.country_pin.is_empty() {
-                            n.country.clone()
-                        } else {
-                            n.country_pin.clone()
-                        },
-                        online: Some(online.contains(&n.id)),
-                        managed: m.is_some(),
-                        services: m
-                            .map(|m| {
-                                m.services
-                                    .iter()
-                                    .map(|s| ServiceView {
-                                        module: s.module,
-                                        port: s.port,
-                                        name: s.name.clone(),
-                                        running: s.running,
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
-                    }
+                    monitored_card(n, managed.get(&n.id), online)
                 }
                 "x" => {
                     let x = layout.externals.iter().find(|x| x.id == rest)?;
@@ -658,7 +783,34 @@ fn derive(
             })
         })
         .collect();
-    Graph { nodes: graph_nodes, edges }
+    Graph { nodes: graph_nodes, edges, candidates: BTreeSet::new() }
+}
+
+fn monitored_card(n: &Node, m: Option<&Managed>, online: &HashSet<i64>) -> GraphNode {
+    GraphNode {
+        key: format!("n:{}", n.id),
+        kind: "node",
+        id: Some(n.id),
+        name: n.name.clone(),
+        address: node_address(n).unwrap_or_default(),
+        label: n.group.clone(),
+        country: if n.country_pin.is_empty() { n.country.clone() } else { n.country_pin.clone() },
+        online: Some(online.contains(&n.id)),
+        managed: m.is_some(),
+        services: m
+            .map(|m| {
+                m.services
+                    .iter()
+                    .map(|s| ServiceView {
+                        module: s.module,
+                        port: s.port,
+                        name: s.name.clone(),
+                        running: s.running,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
 }
 
 /// Marks derived hops that lie on a cycle: traffic would circle between relays.
@@ -709,7 +861,7 @@ fn sync(c: &Connection, graph: &mut Graph, pending: &HashSet<i64>) -> Result<BTr
         rows
     };
     let mut wanted: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
-    for e in graph.edges.iter().filter(|e| !e.target.is_empty()) {
+    for e in graph.edges.iter().filter(|e| !e.target.is_empty() && e.ping.is_none()) {
         wanted.entry(e.measurer).or_default().insert(e.target.clone());
     }
     let active: BTreeSet<_> = wanted
@@ -756,7 +908,7 @@ fn sync(c: &Connection, graph: &mut Graph, pending: &HashSet<i64>) -> Result<BTr
         }
     }
     for e in &mut graph.edges {
-        if e.target.is_empty() {
+        if e.target.is_empty() || e.ping.is_some() {
             continue;
         }
         e.probe = ids.get(&(e.measurer, e.target.clone())).copied();
@@ -797,6 +949,7 @@ fn build(app: &App, input: Option<Layout>) -> Result<(Graph, Layout)> {
         };
         let (managed, pending) = managed(&tx)?;
         let mut graph = derive(&nodes, &managed, &pending, &online, &layout);
+        add_first_hops(&mut graph, &nodes, &managed, &online, &layout, &latency_probes(&tx)?);
         if let Some(previous) = previous {
             let drawn: HashSet<&str> = graph.nodes.iter().map(|n| n.key.as_str()).collect();
             layout.positions.retain(|key, _| {
@@ -870,20 +1023,89 @@ fn prune(db: &Db, now: i64) -> Result<()> {
     Ok(())
 }
 
+/// A bucket of samples: start, average answer, share lost in percent, lowest
+/// answer and highest sample.
+type Bucket = (i64, Option<i64>, i64, Option<i64>, i64);
+
+/// Where a hop's samples are: its link probe, or one node's run of a latency probe.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Series {
+    Link(i64),
+    Ping { node: i64, task: i64, interval: i64 },
+}
+
+impl From<i64> for Series {
+    fn from(probe: i64) -> Self {
+        Self::Link(probe)
+    }
+}
+
+impl Series {
+    fn of(e: &GraphEdge) -> Option<Self> {
+        match (e.probe, e.ping) {
+            (Some(probe), _) if !e.probe_paused => Some(Self::Link(probe)),
+            (_, Some(p)) => Some(Self::Ping { node: e.measurer, task: p.task, interval: p.interval }),
+            _ => None,
+        }
+    }
+
+    fn interval(self) -> i64 {
+        match self {
+            Self::Link(_) => INTERVAL,
+            Self::Ping { interval, .. } => interval.max(1),
+        }
+    }
+
+    /// `(ts, latency)` after `since` up to `until`, oldest first. A link probe
+    /// counts only its current run.
+    fn samples(self, c: &Connection, since: i64, until: i64) -> Result<Vec<(i64, i64)>> {
+        let rows = match self {
+            Self::Link(probe) => c
+                .prepare_cached(
+                    "SELECT r.ts, r.latency FROM link_record r JOIN link_probe p ON p.id=r.probe
+                     WHERE p.id=?1 AND p.suspended=0 AND r.ts>MAX(?2, p.resumed_at) AND r.ts<=?3
+                     ORDER BY r.ts",
+                )?
+                .query_map(params![probe, since, until], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?,
+            Self::Ping { node, task, .. } => c
+                .prepare_cached(
+                    "SELECT ts, latency FROM ping_record WHERE node_id=?1 AND ts>?3 AND ts<=?4 AND task_id=?2
+                     ORDER BY ts",
+                )?
+                .query_map(params![node, task, since, until], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?,
+        };
+        Ok(rows)
+    }
+
+    /// The samples since `since` in buckets of `step` seconds.
+    fn buckets(self, c: &Connection, since: i64, step: i64) -> Result<Vec<Bucket>> {
+        let (sql, a, b) = match self {
+            Self::Link(probe) => ("link_record WHERE probe=?1 AND ?2=?2", probe, 0),
+            Self::Ping { node, task, .. } => ("ping_record WHERE node_id=?1 AND task_id=?2", node, task),
+        };
+        let mut stmt = c.prepare_cached(&format!(
+            "SELECT ts/?4*?4, CAST(AVG(CASE WHEN latency>=0 THEN latency END) AS INTEGER),
+                    SUM(latency<0)*100/COUNT(*), MIN(CASE WHEN latency>=0 THEN latency END), MAX(latency)
+             FROM {sql} AND ts>=?3 GROUP BY ts/?4 ORDER BY 1"
+        ))?;
+        let rows = stmt
+            .query_map(params![a, b, since, step], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+}
+
 /// A full measurement window ends at the last sample in the current run.
 /// Previous runs are kept for charts and baselines but do not set live status.
-fn recent_samples(db: &Db, probe: i64, now: i64, window: i64, after: i64) -> Result<Vec<i64>> {
-    let c = db.conn();
-    let mut stmt = c.prepare_cached(
-        "SELECT r.ts, r.latency FROM link_record r JOIN link_probe p ON p.id=r.probe
-         WHERE p.id=?1 AND p.suspended=0 AND r.ts>MAX(?2, p.resumed_at) AND r.ts<=?3
-         ORDER BY r.ts",
-    )?;
-    let fresh_since = now - FILING_LAG - INTERVAL;
+fn recent_samples(db: &Db, series: impl Into<Series>, now: i64, window: i64, after: i64) -> Result<Vec<i64>> {
+    let series = series.into();
+    let fresh_since = now - FILING_LAG - series.interval();
     let since = (fresh_since - window).max(after);
-    let rows = stmt
-        .query_map(params![probe, since, now], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))?
-        .collect::<Result<Vec<_>, _>>()?;
+    let rows = series.samples(&db.conn(), since, now)?;
     let Some(&(newest, _)) = rows.last() else {
         return Ok(Vec::new());
     };
@@ -894,28 +1116,19 @@ fn recent_samples(db: &Db, probe: i64, now: i64, window: i64, after: i64) -> Res
 }
 
 /// The hop's own normal, from its hourly averages over the kept week.
-fn baseline(db: &Db, probe: i64, now: i64) -> Result<Option<latency::Baseline>> {
-    let hours: Vec<(i64, Option<i64>, i64)> = {
-        let c = db.conn();
-        let mut stmt = c.prepare_cached(
-            "SELECT ts/3600*3600, CAST(AVG(CASE WHEN latency>=0 THEN latency END) AS INTEGER),
-                    SUM(latency<0)*100/COUNT(*)
-             FROM link_record WHERE probe=?1 AND ts>=?2 GROUP BY ts/3600",
-        )?;
-        let rows = stmt.query_map(params![probe, now - KEEP], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        rows.collect::<Result<_, _>>()?
-    };
-    let answered: Vec<(i64, i64)> = hours.iter().filter_map(|&(ts, l, _)| Some((ts, l?))).collect();
-    let lossy =
-        latency::median(hours.iter().map(|&(.., loss)| loss).collect()).is_some_and(|l| l > latency::LOSSY);
+fn baseline(db: &Db, series: Series, now: i64) -> Result<Option<latency::Baseline>> {
+    let hours = series.buckets(&db.conn(), now - KEEP, 3_600)?;
+    let answered: Vec<(i64, i64)> = hours.iter().filter_map(|&(ts, l, ..)| Some((ts, l?))).collect();
+    let lossy = latency::median(hours.iter().map(|&(_, _, loss, ..)| loss).collect())
+        .is_some_and(|l| l > latency::LOSSY);
     Ok(latency::Baseline::from(&answered).map(|mut b| {
         b.lossy = lossy;
         b
     }))
 }
 
-fn status(db: &Db, probe: i64, baseline: Option<i64>, now: i64) -> Result<Status> {
-    let recent = recent_samples(db, probe, now, WINDOW, i64::MIN)?;
+fn status(db: &Db, series: impl Into<Series>, baseline: Option<i64>, now: i64) -> Result<Status> {
+    let recent = recent_samples(db, series, now, WINDOW, i64::MIN)?;
     let Some(&last) = recent.last() else {
         return Ok(Status { state: "unknown", ..Default::default() });
     };
@@ -950,21 +1163,27 @@ pub struct Watch {
     minute: i64,
     hour: i64,
     pruned: i64,
-    baselines: HashMap<i64, Option<latency::Baseline>>,
+    baselines: HashMap<Series, Option<latency::Baseline>>,
 }
 
 impl Watch {
-    fn learned(&mut self, db: &Db, probe: i64, now: i64) -> Result<Option<&latency::Baseline>> {
+    fn learned(
+        &mut self,
+        db: &Db,
+        series: impl Into<Series>,
+        now: i64,
+    ) -> Result<Option<&latency::Baseline>> {
+        let series = series.into();
         if now / 3_600 != self.hour {
             self.hour = now / 3_600;
             self.baselines.clear();
         }
         // A hop still short of history is read again on the next pass rather
         // than waiting out the hour; its samples are few, so the read is cheap.
-        if !self.baselines.get(&probe).is_some_and(Option::is_some) {
-            self.baselines.insert(probe, baseline(db, probe, now)?);
+        if !self.baselines.get(&series).is_some_and(Option::is_some) {
+            self.baselines.insert(series, baseline(db, series, now)?);
         }
-        Ok(self.baselines[&probe].as_ref())
+        Ok(self.baselines[&series].as_ref())
     }
 }
 
@@ -1097,30 +1316,29 @@ pub fn tick(app: &App, online: &HashSet<i64>, armed: bool, now: i64) -> Result<V
 
 fn view(app: &App, (graph, layout): (Graph, Layout)) -> Result<Value> {
     let now = chrono::Utc::now().timestamp();
-    let Graph { nodes, mut edges } = graph;
-    let mut done: HashMap<i64, Status> = HashMap::new();
+    let Graph { nodes, mut edges, candidates } = graph;
+    let mut done: HashMap<Series, Status> = HashMap::new();
     for e in &mut edges {
-        e.status = match e.probe.filter(|_| !e.probe_paused) {
-            Some(probe) => match done.get(&probe) {
+        e.status = match Series::of(e) {
+            Some(series) => match done.get(&series) {
                 Some(known) => known.clone(),
                 None => {
                     let learned = app
                         .links
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .learned(&app.db, probe, now)?
+                        .learned(&app.db, series, now)?
                         .map(|b| b.at(now));
-                    let found = status(&app.db, probe, learned, now)?;
-                    done.insert(probe, found.clone());
+                    let found = status(&app.db, series, learned, now)?;
+                    done.insert(series, found.clone());
                     found
                 }
             },
             None => Status { state: "unknown", ..Default::default() },
         };
     }
-    Ok(
-        json!({"rev": layout.rev, "layout": layout, "nodes": nodes, "edges": edges, "interval": INTERVAL, "window": WINDOW}),
-    )
+    Ok(json!({"rev": layout.rev, "layout": layout, "nodes": nodes, "edges": edges, "candidates": candidates,
+               "interval": INTERVAL, "window": WINDOW}))
 }
 
 pub async fn links(_: Admin, State(app): State<Shared>) -> Response {
@@ -1146,32 +1364,44 @@ fn day() -> i64 {
     24
 }
 
-/// One probe's samples over the last `hours`, at most a week, in about 240
+/// One series' samples over the last `hours`, at most a week, in about 240
 /// buckets: average of the answers and the share lost.
+fn history_of(series: Series, app: &App, hours: i64) -> Result<Value> {
+    let hours = hours.clamp(1, KEEP / 3_600);
+    let now = chrono::Utc::now().timestamp();
+    let step = (hours * 3_600 / 240).max(series.interval());
+    let points: Vec<Value> = series
+        .buckets(&app.db.conn(), now - hours * 3_600, step)?
+        .into_iter()
+        .map(|(ts, latency, loss, lo, hi)| json!({"ts": ts, "latency": latency, "loss": loss, "lo": lo, "hi": hi}))
+        .collect();
+    Ok(json!({"now": now, "step": step, "points": points}))
+}
+
 pub async fn history(
     _: Admin,
     State(app): State<Shared>,
     Path(probe): Path<i64>,
     Query(q): Query<HistoryQuery>,
 ) -> Response {
-    let result = tokio::task::block_in_place(|| -> Result<Value> {
-        let hours = q.hours.clamp(1, KEEP / 3_600);
-        let now = chrono::Utc::now().timestamp();
-        let step = (hours * 3_600 / 240).max(INTERVAL);
-        let c = app.db.conn();
-        let mut stmt = c.prepare(
-            "SELECT ts/?3*?3, CAST(AVG(CASE WHEN latency>=0 THEN latency END) AS INTEGER),
-                    SUM(latency<0)*100/COUNT(*), MIN(CASE WHEN latency>=0 THEN latency END),
-                    MAX(latency)
-             FROM link_record WHERE probe=?1 AND ts>=?2 GROUP BY ts/?3 ORDER BY 1",
-        )?;
-        let points: Vec<Value> = stmt
-            .query_map(params![probe, now - hours * 3_600, step], |r| {
-                Ok(json!({"ts": r.get::<_, i64>(0)?, "latency": r.get::<_, Option<i64>>(1)?,
-                          "loss": r.get::<_, i64>(2)?, "lo": r.get::<_, Option<i64>>(3)?, "hi": r.get::<_, i64>(4)?}))
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(json!({"now": now, "step": step, "points": points}))
+    super::response(tokio::task::block_in_place(|| history_of(Series::Link(probe), &app, q.hours)))
+}
+
+/// A first hop's history, from the latency probe it is drawn from.
+pub async fn ping_history(
+    _: Admin,
+    State(app): State<Shared>,
+    Path((node, task)): Path<(i64, i64)>,
+    Query(q): Query<HistoryQuery>,
+) -> Response {
+    let result = tokio::task::block_in_place(|| {
+        let interval = app
+            .db
+            .conn()
+            .query_row("SELECT interval FROM ping_task WHERE id=?1", [task], |r| r.get(0))
+            .optional()?
+            .unwrap_or(INTERVAL);
+        history_of(Series::Ping { node, task, interval }, &app, q.hours)
     });
     super::response(result)
 }
@@ -1320,6 +1550,81 @@ mod tests {
         let local: Vec<_> = graph.edges.iter().map(|e| (e.to.as_str(), e.service)).collect();
         assert_eq!(&local[..3], &[("n:1", Some("realm 转发")); 3]);
         assert_eq!(graph.nodes.iter().filter(|n| n.kind == "target").count(), 1);
+    }
+
+    #[test]
+    fn latency_probes_aimed_at_an_entry_become_first_hops() {
+        let nodes =
+            [node(1, "广州移动", "192.0.2.1"), node(2, "入口", "1.1.1.1"), node(3, "落地", "3.3.3.3")];
+        let managed = HashMap::from([
+            (2, snapshot(&[], &[(1000, "3.3.3.3", 443)])),
+            (3, snapshot(&[(443, "3.3.3.3")], &[])),
+        ]);
+        let probe = |task, target: &str, nodes: Vec<i64>| LatencyProbe {
+            task,
+            name: format!("探测 {task}"),
+            target: target.into(),
+            interval: 60,
+            nodes,
+        };
+        let probes = [
+            probe(7, "1.1.1.1:1000", vec![1, 2]),
+            // A landing leads nowhere, and an unknown address is no card.
+            probe(8, "3.3.3.3:443", vec![1]),
+            probe(9, "198.51.100.9:443", vec![1]),
+            probe(10, "1.1.1.1:22", vec![1]),
+        ];
+        let online = HashSet::from([1]);
+        let mut graph = derive(&nodes, &managed, &HashSet::new(), &online, &Layout::default());
+        let mut unchosen = derive(&nodes, &managed, &HashSet::new(), &online, &Layout::default());
+        add_first_hops(&mut unchosen, &nodes, &managed, &online, &Layout::default(), &probes);
+        assert!(unchosen.edges.iter().all(|e| e.ping.is_none()), "我 is drawn only from chosen test points");
+        assert_eq!(unchosen.candidates, BTreeSet::from([1]));
+        let chosen = Layout { points: vec![1], ..Layout::default() };
+        add_first_hops(&mut graph, &nodes, &managed, &online, &chosen, &probes);
+        let first: Vec<_> = graph
+            .edges
+            .iter()
+            .filter_map(|e| {
+                e.ping.map(|p| (e.key.as_str(), e.from.as_str(), e.to.as_str(), e.port, p.forward, e.service))
+            })
+            .collect();
+        assert_eq!(
+            first,
+            [
+                ("p:7:1", "n:1", "n:2", 1000, true, Some("realm 转发")),
+                ("p:10:1", "n:1", "n:2", 22, false, None),
+            ]
+        );
+        assert!(graph.nodes.iter().any(|n| n.key == "n:1" && n.online == Some(true)));
+        assert!(graph
+            .edges
+            .iter()
+            .filter(|e| e.ping.is_some())
+            .all(|e| e.measurer == 1 && e.probe.is_none()));
+    }
+
+    #[test]
+    fn a_first_hop_reads_its_state_from_the_latency_probe_records() {
+        let app = App::for_test(Db::open(":memory:").unwrap());
+        let id = app.db.create_node(&node(0, "广州移动", "192.0.2.1"), "token").unwrap();
+        let now = 10_000;
+        for (ts, latency) in [(now - 240, 30), (now - 180, 31), (now - 120, -1), (now - 60, 33)] {
+            app.db
+                .conn()
+                .execute(
+                    "INSERT INTO ping_record (node_id, task_id, ts, latency) VALUES (?1, 7, ?2, ?3)",
+                    params![id, ts, latency],
+                )
+                .unwrap();
+        }
+        let series = Series::Ping { node: id, task: 7, interval: 60 };
+        let live = status(&app.db, series, Some(30), now).unwrap();
+        assert_eq!((live.state, live.latency, live.loss), ("ok", Some(31), Some(25)));
+        assert_eq!(
+            status(&app.db, Series::Ping { node: id, task: 8, interval: 60 }, None, now).unwrap().state,
+            "unknown"
+        );
     }
 
     #[test]

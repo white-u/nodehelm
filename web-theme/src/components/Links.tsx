@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Globe, X } from "lucide-react"
 
 import {
-  autoPositions, Canvas, Chains, chains, edgeNotices, handshake, latencyText, measurementName, MODULES, region, Stats, through, TONE,
-  usesAlternateMeasurer, type LinkEdge, type LinkNode, type MeasuringNode,
+  autoPositions, Canvas, chains, edgeNotices, fromVantage, handshake, latencyText, measurementName, Monitor, MODULES, placeVantage, region,
+  RouteDetail, routeKey, routeNames, routeTitle,
+  Stats, through, TONE, usesAlternateMeasurer, vantagePoints, type LinkEdge, type LinkNode, type MeasuringNode,
 } from "@/components/LinkCanvas"
 import { FLAGS } from "@/components/NodeCard"
 import { Button } from "@/components/ui/button"
@@ -15,7 +16,7 @@ import { api, ApiError } from "@/lib/api"
 // here, and without addresses; the panel edits the topology.
 
 type LinkGraph = {
-  layout: { positions: Record<string, [number, number]> }
+  layout: { positions: Record<string, [number, number]>; points?: number[] }
   nodes: LinkNode[]
   edges: LinkEdge[]
   interval: number
@@ -37,7 +38,9 @@ function Facts({ rows }: { rows: [string, React.ReactNode, string?][] }) {
   )
 }
 
-function Detail({ graph, selected, measurers }: { graph: LinkGraph; selected: string; measurers: readonly MeasuringNode[] }) {
+type Shown = { nodes: LinkNode[]; edges: LinkEdge[] }
+
+function Detail({ graph, selected, measurers }: { graph: Shown; selected: string; measurers: readonly MeasuringNode[] }) {
   const name = (key: string) => graph.nodes.find((n) => n.key === key)?.name ?? key
   const edge = graph.edges.find((e) => e.key === selected)
   if (edge) {
@@ -45,7 +48,7 @@ function Detail({ graph, selected, measurers }: { graph: LinkGraph; selected: st
     const delegated = usesAlternateMeasurer(edge)
     const status = handshake(edge, source)
     const rows: [string, React.ReactNode, string?][] = [
-      ["类型", edge.auto ? "realm 转发" : "手动测量"],
+      ["类型", edge.auto ? "realm 转发" : edge.ping ? `延迟探测「${edge.name}」` : "手动测量"],
       ["目标端口", String(edge.port)],
       ["测量节点", `${measurementName(edge, source)}${delegated ? "（代测）" : ""}`],
       ["测量结果", status.text, TONE[status.state]],
@@ -88,6 +91,7 @@ export function Links({ onSessionExpired, measurers = [] }: { onSessionExpired: 
   const [graph, setGraph] = useState<LinkGraph | null>(null)
   const [error, setError] = useState("")
   const [selected, setSelected] = useState<string | null>(null)
+  const [point, setPoint] = useState<string | null>(null)
   useEffect(() => {
     let live = true
     let timer: ReturnType<typeof setTimeout>
@@ -111,36 +115,47 @@ export function Links({ onSessionExpired, measurers = [] }: { onSessionExpired: 
     void load()
     return () => { live = false; clearTimeout(timer) }
   }, [onSessionExpired])
+  const points = useMemo(() => (graph ? vantagePoints(graph.nodes, graph.edges, graph.layout.points ?? []) : []), [graph])
+  const chosenPoint = points.find((n) => n.key === point)?.key ?? points[0]?.key ?? ""
+  // Test points fold into 我, seen from one of them at a time.
+  const view = useMemo(() => (graph ? fromVantage(graph.nodes, graph.edges, points, chosenPoint) : null), [graph, points, chosenPoint])
   const positions = useMemo(
-    () => (graph ? { ...autoPositions(graph.nodes, graph.edges), ...graph.layout.positions } : {}),
-    [graph],
+    () => (graph && view ? placeVantage({ ...autoPositions(view.nodes, view.edges), ...graph.layout.positions }, view.nodes, view.edges) : {}),
+    [graph, view],
   )
-  const paths = useMemo(() => (graph ? chains(graph.edges) : []), [graph])
+  const paths = useMemo(() => (view ? chains(view.edges) : []), [view])
 
-  if (!graph) return error ? <p className="py-16 text-center text-sm text-destructive">{error}</p> : <Skeleton className="h-96" />
+  if (!graph || !view) return error ? <p className="py-16 text-center text-sm text-destructive">{error}</p> : <Skeleton className="h-96" />
   if (graph.nodes.length === 0) return <p className="py-16 text-center text-sm text-muted-foreground">还没有链路</p>
 
   // A selection the last refresh dropped closes its panel.
-  const shown = selected && (graph.edges.some((e) => e.key === selected) || graph.nodes.some((n) => n.key === selected)) ? selected : null
+  const route = paths.find((p) => routeKey(p) === selected)
+  const shown = selected && (route || view.edges.some((e) => e.key === selected) || view.nodes.some((n) => n.key === selected)) ? selected : null
+  const names = routeNames(view.nodes, points)
 
   return (
     <div className="space-y-4">
       {error && <p className="text-sm text-destructive">{error}</p>}
       <div title={`每段由测量节点做 TCP 握手，每 ${graph.interval} 秒一次，取近 ${graph.window / 60} 分钟中位数`}>
-        <Stats edges={graph.edges} paths={paths} />
+        <Stats edges={view.edges} paths={paths} />
       </div>
       <div className="flex flex-col gap-4 lg:flex-row">
         <div className="min-w-0 flex-1">
-          <Canvas nodes={graph.nodes} edges={graph.edges} positions={positions} flag={flag} measurers={measurers} selected={shown} onSelect={setSelected} />
+          <Canvas nodes={view.nodes} edges={view.edges} positions={positions} flag={flag} measurers={measurers}
+            vantage={{ points, point: chosenPoint, onChange: setPoint }} selected={shown} onSelect={setSelected} />
         </div>
         {shown && (
           <Card ref={detail} tabIndex={-1} role="region" aria-label="拓扑详情" className="relative w-full shrink-0 gap-4 p-4 lg:w-80">
             <Button variant="ghost" size="icon" className="absolute top-2 right-2" onClick={() => setSelected(null)} aria-label="关闭"><X /></Button>
-            <Detail graph={graph} selected={shown} measurers={measurers} />
+            {route ? <>
+              <h3 className="pr-8 font-medium wrap-anywhere">{routeTitle(route, names)}</h3>
+              <RouteDetail path={route} names={names} nodes={view.nodes} measurers={measurers} vantage={{ points, edges: graph.edges }} onSelect={setSelected} />
+            </> : <Detail graph={view} selected={shown} measurers={measurers} />}
           </Card>
         )}
       </div>
-      <Chains nodes={graph.nodes} paths={shown ? through(paths, graph.edges, shown).paths : paths} selected={shown} measurers={measurers}
+      <Monitor paths={shown && !route ? through(paths, view.edges, shown).paths : paths} names={names} selected={shown}
+        narrowed={!!shown && !route}
         onClear={() => setSelected(null)} onSelect={(key) => {
           setSelected(key)
           requestAnimationFrame(() => detail.current?.focus())

@@ -2,14 +2,14 @@
 // theme (web-theme/src/components/LinkCanvas.tsx); keep the two copies equal.
 // Each passes in how it draws a flag.
 
-import { ChevronDown, ChevronRight, TriangleAlert } from "lucide-react"
+import { ChevronRight, TriangleAlert } from "lucide-react"
 import { useId, useRef, useState } from "react"
 
 // ---- what /api/links returns ----
 
 export type LinkNode = {
   key: string
-  kind: "node" | "external" | "target"
+  kind: "node" | "external" | "target" | "me"
   id?: number
   name: string
   address: string
@@ -36,6 +36,8 @@ export type LinkEdge = {
   management_stale?: "source" | "target" | "both"
   probe: number | null
   probe_paused?: boolean
+  /** A first hop drawn from a latency probe of the panel. */
+  ping?: { task: number; interval: number; forward: boolean }
   last: number | null
   latency: number | null
   loss: number | null
@@ -43,6 +45,8 @@ export type LinkEdge = {
   state: LinkState
   /** Drawn from an unsaved draft. */
   pending?: boolean
+  /** The test point a hop drawn from 我 starts at. */
+  source?: string
 }
 
 const ISSUES: Record<string, string> = {
@@ -67,6 +71,7 @@ export const TONE: Record<LinkState, string> = {
 // On the canvas, which is dark in either page theme.
 const STROKE: Record<LinkState, string> = { ok: "#6ee7b7", high: "#fcd34d", down: "#fca5a5", unknown: "#94a3b8" }
 const ROLES = {
+  me: { text: "测试点", color: "#f472b6" },
   monitor: { text: "监控节点", color: "#64748b" },
   entry: { text: "入口", color: "#f59e0b" },
   relay: { text: "中转", color: "#10b981" },
@@ -103,7 +108,7 @@ export function awaitingMeasurer(e: Pick<LinkEdge, "probe" | "state" | "last">, 
 export type MeasuringNode = { id?: number; name: string; online?: boolean }
 
 export function usesAlternateMeasurer(e: LinkEdge) {
-  return e.from !== `n:${e.measurer}`
+  return (e.source ?? e.from) !== `n:${e.measurer}`
 }
 
 export function measurementName(e: LinkEdge, source?: MeasuringNode) {
@@ -115,7 +120,7 @@ export function handshake(e: LinkEdge, source?: MeasuringNode): { text: string; 
   if (e.pending) return { text: "待保存", state: "unknown" }
   if (e.probe_paused || e.issue === "over_limit") return { text: "探测名额已满，暂停测量", state: "unknown" }
   if (awaitingMeasurer(e, e.measurer_online ?? source?.online)) return { text: "等待测量节点上线", state: "unknown" }
-  if (e.state === "unknown") return { text: e.probe === null ? "尚未测量" : "等待采样", state: "unknown" }
+  if (e.state === "unknown") return { text: e.probe === null && !e.ping ? "尚未测量" : "等待采样", state: "unknown" }
   if (e.loss === 100) return { text: "TCP 握手全部失败", state: "down" }
   if (e.state === "down") return { text: "TCP 握手失败率偏高", state: "down" }
   if (e.state === "high") return { text: "TCP 延迟偏高", state: "high" }
@@ -125,7 +130,8 @@ export function handshake(e: LinkEdge, source?: MeasuringNode): { text: string; 
 
 export function edgeNotices(e: LinkEdge) {
   const issue = e.issue && e.issue !== "over_limit" ? ISSUES[e.issue] ?? e.issue : ""
-  return [issue, e.management_stale ? STALE[e.management_stale] : ""].filter(Boolean)
+  const port = e.ping && !e.ping.forward ? `测的是 ${e.port} 端口，不是转发端口，不计入全程` : ""
+  return [issue, port, e.management_stale ? STALE[e.management_stale] : ""].filter(Boolean)
 }
 
 function edgeLabel(e: LinkEdge) {
@@ -220,14 +226,63 @@ export function chains(edges: LinkEdge[]) {
   return found
 }
 
-/** The chains through a card or hop, and everything on them. */
+/** A whole route's selection key: its first hop is its own. */
+export function routeKey(path: LinkEdge[]) {
+  return `route:${path[0].key}`
+}
+
+/** The chains through a card, hop or route, and everything on them. */
 export function through(paths: LinkEdge[][], edges: LinkEdge[], key: string) {
+  const route = paths.find((p) => routeKey(p) === key)
+  if (route) return { paths: [route], keys: new Set([key, ...route.flatMap((e) => [e.key, e.from, e.to])]) }
   const on = (e: LinkEdge) => e.key === key || e.from === key || e.to === key
   const found = paths.filter((p) => p.some(on))
   const keys = new Set([key])
   // A selected hop still lights its own ends when no path is available.
   for (const e of [...found.flat(), ...edges.filter(on)]) keys.add(e.key).add(e.from).add(e.to)
   return { paths: found, keys }
+}
+
+// ---- the viewer ----
+
+/** The card standing for the viewer, measured from one test point at a time. */
+export const ME = "me"
+
+/**
+ * Test points: the chosen monitored nodes that only reach entries, as a latency
+ * probe or a hand-added hop does, with nothing arriving and no forwarding of
+ * their own.
+ */
+export function vantagePoints(nodes: LinkNode[], edges: LinkEdge[], chosen: readonly number[]) {
+  const leads = new Set(edges.map((e) => e.from))
+  return nodes.filter((n) => {
+    if (n.kind !== "node" || n.id === undefined || !chosen.includes(n.id) || edges.some((e) => e.to === n.key)) return false
+    const out = edges.filter((e) => e.from === n.key)
+    return out.length > 0 && out.every((e) => !e.auto && leads.has(e.to))
+  })
+}
+
+/** The topology as one test point sees it: the points fold into one card. */
+export function fromVantage(nodes: LinkNode[], edges: LinkEdge[], points: LinkNode[], point: string | null) {
+  const chosen = points.find((n) => n.key === point) ?? points[0]
+  if (!chosen) return { nodes, edges }
+  const folded = new Set(points.map((n) => n.key))
+  const me: LinkNode = { ...chosen, key: ME, kind: "me", name: "我", label: chosen.name, address: "", services: [] }
+  return {
+    nodes: [me, ...nodes.filter((n) => !folded.has(n.key))],
+    edges: edges.flatMap((e) => !folded.has(e.from) ? [e] : e.from === chosen.key ? [{ ...e, from: ME, source: e.from }] : []),
+  }
+}
+
+/** Keeps the viewer's card in a column of its own, left of everything else. */
+export function placeVantage(positions: Record<string, [number, number]>, nodes: LinkNode[], edges: LinkEdge[]) {
+  if (!nodes.some((n) => n.key === ME)) return positions
+  const others = nodes.filter((n) => n.key !== ME).map((n) => positions[n.key] ?? [PAD, PAD])
+  const shift = Math.max(0, PAD + COL - Math.min(...others.map(([x]) => x)))
+  const out = Object.fromEntries(Object.entries(positions).map(([key, [x, y]]) => [key, [x + shift, y] as [number, number]]))
+  const targets = edges.filter((e) => e.from === ME).map((e) => out[e.to]?.[1] ?? PAD)
+  out[ME] = [PAD, targets.length ? Math.round(targets.reduce((a, b) => a + b, 0) / targets.length) : PAD]
+  return out
 }
 
 /** A successful handshake can coexist with a stopped forwarding rule. A probe
@@ -315,8 +370,12 @@ type Drag = { pointer: number } & (
 
 const focusClass = "focus-visible:z-20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
 
-export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddress = false, editing = false, selected = null, onSelect, onMove, onConnect }: {
+export type Vantage = { points: LinkNode[]; point: string; onChange: (key: string) => void }
+
+export function Canvas({ nodes, edges, positions, flag, measurers = [], vantage, showAddress = false, editing = false, selected = null, onSelect, onMove, onConnect }: {
   nodes: LinkNode[]
+  /** Which test point 我 stands for, and how to choose another. */
+  vantage?: Vantage
   edges: LinkEdge[]
   positions: Record<string, [number, number]>
   flag: (country: string) => React.ReactNode
@@ -445,6 +504,25 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
           </svg>
           {nodes.map((n) => {
             const [x, y] = at(n.key)
+            if (n.kind === "me") {
+              return (
+                <div key={n.key} data-card={n.key} title="从测试点出发，测到各入口的 TCP 握手"
+                  className="absolute flex items-center gap-2 rounded-lg border border-pink-400/60 bg-slate-900 px-3 text-slate-100"
+                  style={{ left: x, top: y, width: CARD_W, height: tall.get(n.key) }}>
+                  <span aria-hidden="true" className="absolute top-2 bottom-2 left-0 w-0.5 rounded-full" style={{ backgroundColor: ROLES.me.color }} />
+                  {flag(n.country)}
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] font-medium">我</span>
+                    {vantage && vantage.points.length > 1 ? (
+                      <select aria-label="测试点" value={vantage.point} onChange={(e) => vantage.onChange(e.target.value)}
+                        className={`block w-full truncate rounded bg-transparent text-[11px] text-slate-300 ${focusClass}`}>
+                        {vantage.points.map((p) => <option key={p.key} value={p.key} className="bg-slate-900">{p.name}</option>)}
+                      </select>
+                    ) : <span className="block truncate text-[11px] text-slate-400">{n.label}</span>}
+                  </span>
+                </div>
+              )
+            }
             const role = ROLES[roleOf(n, edges)]
             const about = [role.text, region(n.country), n.label].filter(Boolean).join(" · ")
             const title = [n.name, about, showAddress ? n.address : "", n.online === undefined ? "" : n.online ? "在线" : "离线"].filter(Boolean).join(" · ")
@@ -603,55 +681,110 @@ export function HopDiagnostic({ edge, index, from, to, source, onSelect }: {
   )
 }
 
-function RouteDiagnostic({ path, names, sources, onSelect }: {
-  path: LinkEdge[]; names: Map<string, string>; sources: Map<number | undefined, MeasuringNode>
+type Region = { name: string; total: ReturnType<typeof totalOf> }
+
+/** Where a route stands, and the first hop that sets it. */
+function routeSummary(path: LinkEdge[]): { text: string; tone: LinkState } {
+  const total = totalOf(path)
+  const affected = path.findIndex((e) => hopState(e) === total.state) + 1
+  if (total.state === "down") return { text: `第 ${affected} 跳异常`, tone: "down" }
+  if (total.state === "unknown") return { text: `第 ${affected} 跳待确认`, tone: "unknown" }
+  if (total.state === "high") return { text: `第 ${affected} 跳延迟偏高`, tone: "high" }
+  return path.some((e) => !!e.loss) ? { text: "各跳可达，存在握手失败", tone: "high" } : { text: "各跳正常", tone: "ok" }
+}
+
+const DOT: Record<LinkState, string> = { ok: "bg-emerald-500", high: "bg-amber-500", down: "bg-red-500", unknown: "bg-muted-foreground/40" }
+
+/** Names for routes, the test points 我 folds included. */
+export function routeNames(nodes: LinkNode[], points: readonly LinkNode[] = []) {
+  return new Map([...nodes, ...points].map((n) => [n.key, n.name]))
+}
+
+function start(path: LinkEdge[], names: Map<string, string>, ports: boolean) {
+  const first = path[0]
+  const name = (key: string) => names.get(key) ?? key
+  if (first.source) return `${name(first.from)}（${name(first.source)}）`
+  return name(first.from) + (ports && first.listen ? `:${first.listen}` : "")
+}
+
+/** A route from its start to its end, with the port each hop reaches. */
+export function routeTitle(path: LinkEdge[], names: Map<string, string>) {
+  return [start(path, names, true), ...path.map((e) => `${names.get(e.to) ?? e.to}:${e.port}`)].join(" → ")
+}
+
+/** A selected route: where it stands, each test point's total, and every hop. */
+export function RouteDetail({ path, names, measurers = [], nodes, vantage, onSelect }: {
+  path: LinkEdge[]; names: Map<string, string>; nodes: LinkNode[]; measurers?: readonly MeasuringNode[]
+  /** Every test point and its own hops, to compare the routes 我 starts. */
+  vantage?: { points: readonly LinkNode[]; edges: LinkEdge[] }
   onSelect: (key: string) => void
 }) {
-  const [open, setOpen] = useState(false)
   const total = totalOf(path)
-  const first = path[0]
-  const affected = path.findIndex((e) => hopState(e) === total.state) + 1
-  const anyLoss = total.state === "ok" && path.some((e) => !!e.loss)
-  const summary = total.state === "down" ? `第 ${affected} 跳异常`
-    : total.state === "unknown" ? `第 ${affected} 跳待确认`
-    : total.state === "high" ? `第 ${affected} 跳延迟偏高`
-    : anyLoss ? "各跳可达，存在握手失败" : "各跳正常"
+  const summary = routeSummary(path)
+  const sources = new Map([...nodes, ...measurers].map((n) => [n.id, n]))
+  const [first, ...rest] = path
+  const regions: Region[] = vantage && first.source
+    ? vantage.points.flatMap((point) => vantage.edges
+      .filter((e) => e.from === point.key && e.to === first.to && e.port === first.port)
+      .map((e) => ({ name: point.name, total: totalOf([e, ...rest]) })))
+    : []
   const name = (key: string) => names.get(key) ?? key
-  const route = [name(first.from) + (first.listen ? `:${first.listen}` : ""), ...path.map((e) => `${name(e.to)}:${e.port}`)].join(" → ")
   return (
-    <details className="group" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-3 py-3 text-sm hover:bg-muted/40 focus-visible:outline-2 sm:px-4 [&::-webkit-details-marker]:hidden">
-        <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none" />
-        <span className="min-w-0 flex-1 basis-48 font-medium wrap-anywhere">{route}</span>
-        <span className={`text-xs font-medium ${TONE[anyLoss ? "high" : total.state]}`}>{summary}</span>
-        {total.ms !== null && <span className="text-xs whitespace-nowrap tabular-nums text-muted-foreground">逐跳估算 {total.text}</span>}
-      </summary>
-      {open && <ol aria-label="逐跳诊断" className="mx-3 mb-3 divide-y rounded-lg border bg-muted/20 sm:mx-4">
+    <div className="space-y-3">
+      <p className="flex flex-wrap items-baseline gap-x-3 text-sm">
+        <span className={`font-medium ${TONE[summary.tone]}`}>{summary.text}</span>
+        {total.ms !== null && <span className="tabular-nums text-muted-foreground" title="各跳中位数相加的估算值">全程 {total.text}</span>}
+      </p>
+      {regions.length > 1 && (
+        <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          <span className="text-muted-foreground">各测试点全程</span>
+          {regions.map((r) => <span key={r.name} className="tabular-nums">{r.name} <span className={TONE[r.total.state]}>{r.total.text}</span></span>)}
+        </p>
+      )}
+      <ol aria-label="逐跳情况" className="divide-y rounded-lg border bg-muted/20">
         {path.map((edge, index) => <HopDiagnostic key={edge.key} edge={edge} index={index}
           from={name(edge.from)} to={name(edge.to)} source={sources.get(edge.measurer)} onSelect={onSelect} />)}
-      </ol>}
-    </details>
+      </ol>
+    </div>
   )
 }
 
-/** Read the configured route hop by hop using the Hub's current sample window. */
-export function Chains({ nodes, paths, selected, measurers = [], onSelect, onClear }: {
-  nodes: LinkNode[]; paths: LinkEdge[][]; selected?: string | null; measurers?: readonly MeasuringNode[]
+/** Every route from start to end; a selection narrows it to the routes it is on. */
+export function Monitor({ paths, names, selected, narrowed = false, onSelect, onClear }: {
+  paths: LinkEdge[][]; names: Map<string, string>; selected?: string | null
+  /** Whether `paths` is only the routes through a selected card or hop. */
+  narrowed?: boolean
   onSelect: (key: string) => void; onClear: () => void
 }) {
   const title = useId()
-  if (!paths.length && !selected) return null
-  const names = new Map(nodes.map((n) => [n.key, n.name]))
-  const sources = new Map([...nodes, ...measurers].map((n) => [n.id, n]))
+  if (!paths.length && !narrowed) return null
   return (
     <section aria-labelledby={title} className="min-w-0 space-y-2">
       <div className="flex items-center justify-between gap-3">
-        <h3 id={title} className="text-sm font-semibold">{selected ? "经过的链路" : "链路诊断"}</h3>
-        {selected && <button type="button" onClick={onClear} className="rounded px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2">查看全部链路</button>}
+        <h3 id={title} className="text-sm font-semibold">链路监控</h3>
+        {narrowed && <button type="button" onClick={onClear} className="rounded px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2">查看全部链路</button>}
       </div>
-      {paths.length ? <div className="divide-y rounded-xl border bg-card text-card-foreground">
-        {paths.map((path) => <RouteDiagnostic key={path[0].key} path={path} names={names} sources={sources} onSelect={onSelect} />)}
-      </div> : <p className="text-sm text-muted-foreground">该节点尚未连线。</p>}
+      {paths.length ? <ul className="divide-y rounded-xl border bg-card text-card-foreground">
+        {/* The full journeys, starting at 我, lead. */}
+        {[...paths].sort((a, b) => Number(!!b[0].source) - Number(!!a[0].source)).map((path) => {
+          const total = totalOf(path)
+          const summary = routeSummary(path)
+          const key = routeKey(path)
+          return (
+            <li key={key}>
+              <button type="button" aria-pressed={selected === key} onClick={() => onSelect(key)}
+                className={`flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-3 py-3 text-left text-sm hover:bg-muted/40 focus-visible:outline-2 sm:px-4 ${selected === key ? "bg-muted/60" : ""}`}>
+                <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${DOT[total.state]}`} />
+                <span className="min-w-0 flex-1 basis-48 font-medium wrap-anywhere">
+                  {[start(path, names, false), ...path.map((e) => names.get(e.to) ?? e.to)].join(" → ")}
+                </span>
+                <span className={`text-xs font-medium ${TONE[summary.tone]}`}>{summary.text}</span>
+                {total.ms !== null && <span className="text-xs whitespace-nowrap tabular-nums text-muted-foreground">{total.text}</span>}
+              </button>
+            </li>
+          )
+        })}
+      </ul> : <p className="text-sm text-muted-foreground">该节点尚未连线。</p>}
     </section>
   )
 }

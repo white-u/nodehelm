@@ -307,17 +307,14 @@ try {
   await page.route(failedHistory, route => route.fulfill({json:{
     now:diagnosticTime, step:360, points:[{ts:diagnosticTime-60, latency:null, loss:100, lo:null, hi:null}],
   }}))
-  const diagnosis = page.getByRole('region', {name:'链路诊断',exact:true})
+  const monitor = page.getByRole('region', {name:'链路监控',exact:true})
   async function pickFailedHop() {
-    const route = diagnosis.locator('details').filter({
-      has:page.locator('summary').filter({hasText:/第\s*2\s*跳异常/}),
-    })
-    const summary = route.locator('summary')
-    await summary.waitFor()
-    if (await route.getAttribute('open') !== null) await summary.click()
-    const hops = route.locator('ol > li')
-    await hops.first().waitFor({state:'hidden'})
-    await summary.press('Enter')
+    // A route opens whole in the panel; a hop in it opens on its own.
+    const route = monitor.getByRole('button').filter({hasText:/第\s*2\s*跳异常/})
+    await route.waitFor()
+    await route.press('Enter')
+    assert.equal(await route.getAttribute('aria-pressed'), 'true')
+    const hops = page.getByRole('region', {name:'拓扑详情'}).getByRole('list', {name:'逐跳情况'}).locator(':scope > li')
     await hops.nth(1).waitFor()
     assert.equal(await hops.count(), 2)
     const [first, second] = await hops.allTextContents()
@@ -344,7 +341,8 @@ try {
     await details.getByText('TCP 握手失败率偏高', {exact:true}).waitFor()
     await details.getByText('25 ms', {exact:true}).waitFor()
     await details.getByText('60%', {exact:true}).waitFor()
-    await page.getByRole('region', {name:'经过的链路'}).getByText('第 1 跳待确认', {exact:true}).waitFor()
+    await monitor.getByText('第 1 跳待确认', {exact:true}).waitFor()
+    await monitor.getByRole('button', {name:'查看全部链路'}).waitFor()
   }
   await page.setViewportSize({width:390,height:844})
   await page.reload()
@@ -358,9 +356,9 @@ try {
   }
   await checkDelegatedHop()
   await page.getByRole('button', {name:'关闭',exact:true}).click()
-  await diagnosis.waitFor()
+  await monitor.waitFor()
   await page.getByRole('button', {name:'编辑拓扑'}).click()
-  await diagnosis.waitFor({state:'hidden'})
+  await monitor.waitFor({state:'hidden'})
   const rawCard = page.locator('[data-card]').getByRole('button', {name:rawHost,exact:true})
   await rawCard.click()
   await page.getByRole('button', {name:'命名为外部节点'}).click()
@@ -379,7 +377,7 @@ try {
   const landingCard = page.getByRole('region', {name:'链路拓扑'}).getByRole('button', {name:'测试落地', exact:true})
   await landingCard.focus()
   await page.keyboard.press('Enter')
-  await page.getByRole('heading', {name: '经过的链路'}).waitFor()
+  await monitor.getByRole('button', {name:'查看全部链路'}).waitFor()
   await checkDelegatedHop()
   await page.unroute('**/api/links')
   await page.unroute(failedHistory)
