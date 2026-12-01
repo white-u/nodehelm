@@ -9,7 +9,7 @@
 | 全项目 | [AGENTS.md](AGENTS.md) | 项目定位、模块分工及根目录配置 |
 | Rust 后端 | [src/AGENTS.md](src/AGENTS.md) | 监控、登录、数据库、分时流量与服务管理 API |
 | VPS 管理执行器 | [management/AGENTS.md](management/AGENTS.md) | Agent、事务、节点生命周期与四个业务模块 |
-| 管理界面 | [web-admin/AGENTS.md](web-admin/AGENTS.md) | 登录、节点、探测、服务、设置及共享组件 |
+| 管理界面 | [web-admin/AGENTS.md](web-admin/AGENTS.md) | 登录、节点、探测、链路、服务、设置及共享组件 |
 | 默认主题 | [web-theme/README.md](web-theme/README.md) | 公开状态页、主题包格式与主题契约 |
 | 部署工具 | [scripts/AGENTS.md](scripts/AGENTS.md) | 安装维护、离线打包与工作流 |
 | 监控 Agent | [agent/README.md](agent/README.md) | 指标采集、上报参数与构建 |
@@ -32,6 +32,7 @@
 | 任务 | 定位 |
 | --- | --- |
 | 登录、监控、数据库与分时流量 | [后端功能定位](src/AGENTS.md#按功能定位) |
+| 链路拓扑与逐段 TCP 延迟 | [links.rs](src/management/links.rs)、[Links.tsx](web-admin/src/features/links/Links.tsx) |
 | 前端业务目录与导航组合 | [业务文件索引](web-admin/AGENTS.md#业务文件索引) |
 | Snell／singbox／realm 转发／端口流量统计配置及驱动 | [四个业务模块入口](management/AGENTS.md#四个业务模块入口) |
 | 节点卡片与卡片内展开、页内表单与确认、客户端配置、独立节点管理及顶部核心维护、卸载进度与历史 | [服务管理页面定位](web-admin/AGENTS.md#服务管理页面定位) |

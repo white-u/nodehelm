@@ -292,10 +292,15 @@ async fn restore(
     // Both halves read the whole file, off the runtime: `PRAGMA integrity_check`
     // on a 1 GiB upload is not runtime work, and the copy that follows holds
     // the connection the agents write through.
-    let (app, source) = (app.clone(), path.to_owned());
+    let (shared, source) = (app.clone(), path.to_owned());
     tokio::task::spawn_blocking(move || {
-        app.db.check_backup(&source)?;
-        app.db.restore_authenticated(&source, &caller, (&replacement, session_expiry()))
+        shared.db.check_backup(&source)?;
+        let mut watch = shared.links.lock().unwrap_or_else(|e| e.into_inner());
+        let restored = shared.db.restore_authenticated(&source, &caller, (&replacement, session_expiry()))?;
+        if restored {
+            *watch = Default::default();
+        }
+        Ok(restored)
     })
     .await?
 }

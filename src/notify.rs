@@ -114,6 +114,9 @@ pub fn settings(app: &App, out: &mut serde_json::Map<String, Value>) {
     out.insert("notify_login".into(), json!(login));
     let management = if app.db.get("notify_management").as_deref() == Some("off") { "off" } else { "on" };
     out.insert("notify_management".into(), json!(management));
+    let links =
+        if app.db.get(crate::management::links::NOTIFY).as_deref() == Some("off") { "off" } else { "on" };
+    out.insert(crate::management::links::NOTIFY.into(), json!(links));
     out.insert(crate::latency::NODES.into(), json!(app.db.get(crate::latency::NODES).unwrap_or_default()));
     let steps = pm_thresholds(app).iter().map(u64::to_string).collect::<Vec<_>>().join(",");
     out.insert("notify_pm_thresholds".into(), json!(steps));
@@ -138,6 +141,9 @@ pub fn setting_error(key: &str, value: &str) -> Option<String> {
     let problem = match key {
         "notify_login" => (!matches!(value, "on" | "off")).then_some("登录提醒只能是 on 或 off"),
         "notify_management" => (!matches!(value, "on" | "off")).then_some("服务管理提醒只能是 on 或 off"),
+        crate::management::links::NOTIFY => {
+            (!matches!(value, "on" | "off")).then_some("链路提醒只能是 on 或 off")
+        }
         crate::latency::NODES => crate::latency::nodes_error(value),
         "notify_pm_thresholds" => {
             thresholds(value).is_none().then_some("端口流量阈值要填 1 到 100 的整数，逗号分隔，最多 5 个")
@@ -827,6 +833,10 @@ fn sweep_at(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<N
     match crate::latency::check(app, &mut watch.latency, &online, armed, now) {
         Ok(found) => notes.extend(found),
         Err(e) => warn!("latency check failed: {e:#}"),
+    }
+    match crate::management::links::tick(app, &online, armed, now) {
+        Ok(found) => notes.extend(found),
+        Err(e) => warn!("link check failed: {e:#}"),
     }
 
     let percent = number(app, "notify_traffic");

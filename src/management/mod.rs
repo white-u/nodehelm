@@ -31,6 +31,7 @@ mod enroll;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
+pub mod links;
 mod models;
 mod pm;
 mod tasks;
@@ -90,6 +91,7 @@ pub fn ensure(c: &Connection) -> Result<()> {
         }
     }
     lifecycle::ensure(c)?;
+    links::ensure(c)?;
     let node_columns = {
         let mut statement = c.prepare("PRAGMA table_info(managed_node)")?;
         let result = statement
@@ -137,6 +139,7 @@ pub fn reset_after_restore(c: &Connection) -> Result<()> {
     // count from here, not from a contact the backup recorded.
     c.execute("UPDATE managed_node SET enrollment='',expires=0,snapshot='',last_seen=?1", [now() - 30])?;
     ensure(c)?;
+    links::suspend_after_restore(c)?;
     lifecycle::reset_after_restore(c)?;
     Ok(())
 }
@@ -177,7 +180,11 @@ fn enabled(db: &Db) -> Result<()> {
     Ok(())
 }
 fn key(db: &Db) -> Result<[u8; 32]> {
-    let file = db.file();
+    key_on(&db.conn())
+}
+
+fn key_on(c: &Connection) -> Result<[u8; 32]> {
+    let file = c.path().unwrap_or_default();
     if file.is_empty() {
         refuse!("管理功能需要持久数据库");
     }
@@ -188,7 +195,6 @@ fn key(db: &Db) -> Result<[u8; 32]> {
         }
     }
     if !std::path::Path::new(&path).exists() {
-        let c = db.conn();
         let has: i64 =
             c.query_row("SELECT count(*) FROM managed_node WHERE snapshot!=''", [], |r| r.get(0))?;
         let ops: i64 = c.query_row("SELECT count(*) FROM managed_operation", [], |r| r.get(0))?;
@@ -423,6 +429,9 @@ pub fn admin_routes() -> Router<Shared> {
         .route("/api/management/{node}/lifecycle", post(lifecycle::start))
         .route("/api/management/{node}/export", get(export_configuration))
         .route("/api/management/{node}/traffic", get(port_traffic))
+        .route("/api/links", get(links::links))
+        .route("/api/links/layout", axum::routing::put(links::save_layout))
+        .route("/api/links/probes/{probe}/history", get(links::history))
 }
 pub fn agent_routes() -> Router<Shared> {
     Router::new()

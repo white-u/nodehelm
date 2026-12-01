@@ -302,6 +302,10 @@ export function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void 
           <Switch aria-labelledby="notify-management-label" checked={s.notify_management !== "off"} onCheckedChange={(v) => set("notify_management", v ? "on" : "off")} />
           <span id="notify-management-label">服务管理需要关注时提醒（操作失败、配置漂移、端口流量阈值、到期与异常接入、管理组件离线）</span>
         </div>
+        <div className="flex items-center gap-2 text-sm">
+          <Switch aria-labelledby="notify-links-label" checked={s.notify_links !== "off"} onCheckedChange={(v) => set("notify_links", v ? "on" : "off")} />
+          <span id="notify-links-label">链路某一段不通或延迟持续偏高时提醒，恢复后再提醒一次</span>
+        </div>
         <div>
           <Button
             size="sm"
@@ -313,6 +317,7 @@ export function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void 
                 notify_pm_thresholds: text("notify_pm_thresholds"),
                 notify_login: s.notify_login === "off" ? "off" : "on",
                 notify_management: s.notify_management === "off" ? "off" : "on",
+                notify_links: s.notify_links === "off" ? "off" : "on",
               })
             }
           >

@@ -30,26 +30,26 @@ const WINDOW_ROUNDS: i64 = 10;
 /// Samples a window must hold, one short of its rounds: a round skipped or
 /// filed late, or stamps drifting past the window's edge, would otherwise leave
 /// a probe run every minute unjudged.
-const MIN_SAMPLES: usize = 9;
+pub(crate) const MIN_SAMPLES: usize = 9;
 /// A pair back within this long of recovering waits three windows, not one.
 const FLAP_WINDOW: i64 = 3_600;
 /// An alerted pair recovers over at least this long, so that a dip between two
 /// bad spells is not announced.
-const RECOVERY_WINDOW: i64 = 600;
+pub(crate) const RECOVERY_WINDOW: i64 = 600;
 /// History the baseline reads, and the hours it needs before anything is judged.
-const BASELINE_SPAN: i64 = 7 * 86_400;
+pub(crate) const BASELINE_SPAN: i64 = 7 * 86_400;
 const BASELINE_HOURS: usize = 12;
 /// A pair whose hours usually lose more than this percentage is a poor route
 /// rather than a normal one that changed, and raises no alert. The median, so
 /// that an outage of a few hours does not make a normal route poor.
-const LOSSY: i64 = 15;
+pub(crate) const LOSSY: i64 = 15;
 /// Results are filed a minute at a time, so the newest minute may be missing:
 /// a window ends at the newest result filed rather than at the present.
 const FILING_LAG: i64 = 60;
 
 /// A round trip over both of these is high: double alone would flag 5 ms
 /// becoming 15, an increment alone would miss 300 ms becoming 400.
-fn threshold(baseline: i64) -> i64 {
+pub(crate) fn threshold(baseline: i64) -> i64 {
     (baseline * 2).max(baseline + 50)
 }
 
@@ -92,24 +92,24 @@ pub struct Watch {
     baselines: HashMap<(i64, i64), Option<Baseline>>,
 }
 
-struct Baseline {
+pub(crate) struct Baseline {
     overall: i64,
     /// The median of the same hour of day, ±1 h, where three hours exist.
     by_hour: [Option<i64>; 24],
     /// Whether the hours usually lose more than [`LOSSY`]. Only raising an
     /// alert is skipped: one raised before still recovers, so that a pair near
     /// the line is not announced again each time it crosses back.
-    lossy: bool,
+    pub(crate) lossy: bool,
 }
 
 impl Baseline {
     /// The higher of the two, so that a route's regular evening peak is not news.
-    fn at(&self, now: i64) -> i64 {
+    pub(crate) fn at(&self, now: i64) -> i64 {
         let hour = (now / 3_600 % 24) as usize;
         self.by_hour[hour].map_or(self.overall, |h| h.max(self.overall))
     }
 
-    fn from(hours: &[(i64, i64)]) -> Option<Self> {
+    pub(crate) fn from(hours: &[(i64, i64)]) -> Option<Self> {
         if hours.len() < BASELINE_HOURS {
             return None;
         }
@@ -124,28 +124,28 @@ impl Baseline {
     }
 }
 
-fn median(mut values: Vec<i64>) -> Option<i64> {
+pub(crate) fn median(mut values: Vec<i64>) -> Option<i64> {
     values.sort_unstable();
     values.get(values.len() / 2).copied()
 }
 
 /// What one window of samples says.
 #[derive(Debug, PartialEq)]
-enum Verdict {
+pub(crate) enum Verdict {
     Bad,
     Good,
     /// Neither: too few samples, or between the two thresholds.
     Unchanged,
 }
 
-struct Window {
-    median: Option<i64>,
+pub(crate) struct Window {
+    pub(crate) median: Option<i64>,
     lost: usize,
     total: usize,
 }
 
 impl Window {
-    fn loss(&self) -> usize {
+    pub(crate) fn loss(&self) -> usize {
         self.lost * 100 / self.total
     }
 }
@@ -154,7 +154,7 @@ impl Window {
 /// were lost; good again when four in five answers are under [`recovery`] and
 /// loss is under 20%. The gap between the two keeps a pair near its threshold
 /// from flapping.
-fn judge(samples: &[i64], baseline: i64, alerted: bool) -> (Verdict, Window) {
+pub(crate) fn judge(samples: &[i64], baseline: i64, alerted: bool) -> (Verdict, Window) {
     let answered: Vec<i64> = samples.iter().copied().filter(|&l| l >= 0).collect();
     let window = Window {
         lost: samples.len() - answered.len(),

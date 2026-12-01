@@ -21,13 +21,14 @@
 | [management/tasks.rs](management/tasks.rs) | 状态读取、面板提交的普通任务（含两步操作中由后台排入的第二步）、组件轮询与回执、快照事件组合（模块事件由各模块提供）、组件静默与操作记录清理 |
 | [management/lifecycle.rs](management/lifecycle.rs) | 节点模块／全部卸载任务、进度、继续操作及最终确认 |
 | [management/models.rs](management/models.rs) | singbox／realm 转发／端口流量统计字段校验（每个模块一个函数）、核心元数据、业务快照模型、singbox 分享链接生成 |
+| [management/links.rs](management/links.rs) | 链路拓扑：由 realm 转发规则推导链路，合并手动添加的外部节点与连线，由测量节点的监控 Agent 以负数任务编号执行 TCP 握手（`link_probe`／`link_record`，保留 7 天），状态、历史接口与链路通知 |
 | [management/pm.rs](management/pm.rs) | 后台的端口流量统计逻辑：受管端口小时流量（由相邻两次上报算出增量，保留 7 天，删除规则时清除），读取失败时保留上次读数供下次比较，以及上报引起的到期、配额阈值和 IP 告警事件 |
 | [notify.rs](notify.rs) | 通知模板、队列及 Telegram／Webhook 发送 |
 | [latency.rs](latency.rs) | 延迟通知：按所选节点的探测对比自身基线（近 7 天中位数与同时段取高），持续高延迟或丢包过半时提醒并配对恢复 |
 | [frontend.rs](frontend.rs) | 管理静态资源、公开主题、主题包与图标 |
 | [testdata/](testdata/) | 旧数据库 schema 和分时流量回归材料 |
 
-服务管理集中在 `management/`：`mod.rs` 组合路由并放共用部分，`enroll.rs`、`tasks.rs`、`models.rs`、`lifecycle.rs` 和 `pm.rs` 为其内部子模块，测试在 `tests.rs` 与 `lifecycle_tests.rs`。顶层模块由 `main.rs` 组合，服务管理路由由 `main.rs` 与 `management/mod.rs` 共同挂载。
+服务管理集中在 `management/`：`mod.rs` 组合路由并放共用部分，`enroll.rs`、`tasks.rs`、`models.rs`、`lifecycle.rs`、`links.rs` 和 `pm.rs` 为其内部子模块，测试在 `tests.rs` 与 `lifecycle_tests.rs`。顶层模块由 `main.rs` 组合，服务管理路由由 `main.rs` 与 `management/mod.rs` 共同挂载。
 
 ## 按功能定位
 
@@ -38,5 +39,6 @@
 | 分时流量 | `agent_ws.rs` → `db/metrics.rs` → `traffic_period.rs` → `api/metrics.rs` → [TrafficHistory.tsx](../web-admin/src/components/TrafficHistory.tsx) |
 | 服务配置 | [Management.tsx](../web-admin/src/features/services/Management.tsx) → `management/tasks.rs`／`management/models.rs` → [agent.py](../management/agent.py) |
 | 节点卸载 | `management/lifecycle.rs` ↔ [lifecycle.py](../management/lifecycle.py) |
+| 链路拓扑 | 管理快照／手动布局 → `management/links.rs` → `agent_ws.rs`（`ping.tasks` 负数编号）→ [Links.tsx](../web-admin/src/features/links/Links.tsx)、公开主题 `/links` |
 
 模块字段、动作、状态和错误提示的定义分布在 Rust、Python 模型和管理页面；修改协议时从这三处共同定位。

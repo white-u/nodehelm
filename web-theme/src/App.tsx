@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState, useSyncExternalStore } from "react"
-import { Moon, Sun, Wrench } from "lucide-react"
+import { Moon, Network, Sun, Wrench } from "lucide-react"
 
 import { NodeCard } from "@/components/NodeCard"
 import { Summary } from "@/components/Summary"
@@ -18,12 +18,17 @@ type Me = { authed: boolean; github: boolean; site_name: string; public_page: bo
 // node's own page.
 const loadDetail = () => import("@/components/NodeDetail").then((m) => ({ default: m.NodeDetail }))
 const NodeDetail = lazy(loadDetail)
+// Only for signed-in visitors, so kept out of the landing bundle.
+const Links = lazy(() => import("@/components/Links").then((m) => ({ default: m.Links })))
 
-// `/node/{id}` is a real page: it survives a reload, can be linked to, and back
-// leaves the detail view rather than the site. The hub serves index.html for any
-// unknown path, so no server-side route is required.
+// `/node/{id}` and `/links` are real pages: they survive a reload, can be linked
+// to, and back leaves them rather than the site. The hub serves index.html for
+// any unknown path, so no server-side route is required.
+type Route = number | "links" | null
+
 function useNodeRoute() {
-  const read = () => {
+  const read = (): Route => {
+    if (location.pathname === "/links") return "links"
     const match = location.pathname.match(/^\/node\/(\d+)/)
     return match ? Number(match[1]) : null
   }
@@ -34,8 +39,8 @@ function useNodeRoute() {
     return () => removeEventListener("popstate", sync)
   }, [])
   // Stable, so the cards it is handed to can skip a frame that leaves them as they are.
-  const go = useCallback((next: number | null) => {
-    const path = next === null ? "/" : `/node/${next}`
+  const go = useCallback((next: Route) => {
+    const path = next === null ? "/" : next === "links" ? "/links" : `/node/${next}`
     // The site name leads to the list from the list as well, and each repeat
     // would otherwise cost one more press of back.
     if (location.pathname !== path) history.pushState({}, "", path)
@@ -136,7 +141,7 @@ export default function App() {
   // of /api/nodes on a slow link, 0.4s later to the list on 4G. A node's own
   // page needs the chunk to show anything, so it is fetched there at once.
   const listShown = !!me && !!nodes && !!config
-  const onNode = open !== null
+  const onNode = typeof open === "number"
   useEffect(() => {
     if (listShown || onNode) void loadDetail()
   }, [listShown, onNode])
@@ -184,6 +189,11 @@ export default function App() {
             {me.site_name || "Monitor"}
           </button>
           <div className="flex-1" />
+          {me.authed && (
+            <Button variant={open === "links" ? "secondary" : "ghost"} size="sm" onClick={() => go("links")}>
+              <Network /> 链路
+            </Button>
+          )}
           {/* The panel is a separate app built into the hub, not part of this
               theme, so this is a navigation rather than a route. */}
           <Button variant="ghost" size="sm" asChild>
@@ -200,7 +210,17 @@ export default function App() {
       <main className="mx-auto max-w-[1400px] space-y-5 px-4 py-4 sm:px-6">
         {error && <p className="text-sm text-destructive">{error}</p>}
 
-        {open !== null ? (
+        {open === "links" ? (
+          me.authed ? (
+            <Suspense fallback={<Skeleton className="h-96" />}>
+              <Links onSessionExpired={loadMe} measurers={nodes ?? undefined} />
+            </Suspense>
+          ) : (
+            <p className="py-16 text-center text-sm text-muted-foreground">
+              登录后可查看链路。<a className="underline" href="/admin/">登录</a>
+            </p>
+          )
+        ) : open !== null ? (
           !nodes ? (
             <Skeleton className="h-96" />
           ) : selected ? (

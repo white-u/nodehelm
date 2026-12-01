@@ -16,7 +16,7 @@ use self::migrate::*;
 pub use self::{backup::*, metrics::*, nodes::*};
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use anyhow::{Context, Result};
@@ -57,6 +57,8 @@ pub struct Db {
     // `api::HISTORY_SLOTS` deep; a pool if that wait becomes visible.
     reader: Option<Mutex<Connection>>,
     conn: Mutex<Connection>,
+    /// Changes while the writer is held, after a backup replaces the file.
+    restore_generation: AtomicU64,
     lost: AtomicBool,
     failing: crate::recurring::Recurring,
 }
@@ -361,6 +363,7 @@ impl Db {
         Ok(Self {
             reader,
             conn: Mutex::new(conn),
+            restore_generation: AtomicU64::new(0),
             lost: AtomicBool::new(false),
             failing: crate::recurring::Recurring::new("committing the reports' writes"),
         })
@@ -373,6 +376,10 @@ impl Db {
         let conn = lock(&self.conn);
         let _ = self.settle(&conn);
         conn
+    }
+
+    pub(crate) fn restore_generation(&self) -> u64 {
+        self.restore_generation.load(Ordering::Acquire)
     }
 
     /// The writer for what agents' reports write: the traffic booking, the
@@ -401,6 +408,17 @@ impl Db {
             conn.execute_batch("BEGIN IMMEDIATE")?;
         }
         Ok(Batch { conn, lost: &self.lost })
+    }
+
+    /// Runs `write` in a savepoint of the reports' open batch, for results filed
+    /// on the reports' path; see [`Db::batched`]. A restore cannot run meanwhile:
+    /// it holds the same writer.
+    pub(crate) fn in_batch<T>(&self, write: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let mut conn = self.batched()?;
+        let tx = conn.savepoint()?;
+        let out = write(&tx)?;
+        tx.commit()?;
+        Ok(out)
     }
 
     /// The writer with the reports' batch left open, for reads on the reports'
@@ -671,11 +689,11 @@ fn issued(conn: &Connection, table: &str) -> Result<i64> {
 /// The tables whose ids [`next_id`] issues.
 const ID_TABLES: [&str; 2] = ["node", "ping_task"];
 
-fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {
+pub(crate) fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {
     Ok(conn.query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| r.get(0)).optional()?)
 }
 
-fn put_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
+pub(crate) fn put_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO setting (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",

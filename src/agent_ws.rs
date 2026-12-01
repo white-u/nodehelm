@@ -441,6 +441,8 @@ struct Session {
     /// Probe results as `(task_id, ts, latency)`, filed a minute at a time
     /// because each commit writes at least one page.
     results: Vec<(i64, i64, i64)>,
+    /// A restored database can assign the same link probe id to a different target.
+    restore_generation: u64,
     /// The last value of each [`STICKY`] field this connection carried.
     sticky: Report,
 }
@@ -511,7 +513,14 @@ impl Session {
             }
             next.insert(*task, *ts);
         }
-        app.db.insert_pings(node_id, &results)
+        // Link hops run under negative ids; see `management::links`.
+        // Filed apart, so a failure in one does not lose the other.
+        let (hops, probes): (Vec<_>, Vec<_>) = results.into_iter().partition(|&(task, ..)| task < 0);
+        let filed = app.db.insert_pings(node_id, &probes);
+        if !hops.is_empty() {
+            crate::management::links::record(&app.db, node_id, self.restore_generation, &hops)?;
+        }
+        filed
     }
 }
 
@@ -615,12 +624,13 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
     // Online from the handshake rather than the first report: a panel reporting
     // otherwise for a whole interval would describe the hub's bookkeeping rather
     // than the machine.
-    let Some(tag) = tokio::task::block_in_place(|| enlist(&app, node_id, token, tx)) else {
+    let Some((tag, restore_generation)) = tokio::task::block_in_place(|| enlist(&app, node_id, token, tx))
+    else {
         return Ok(());
     };
     info!("node {node_id} connected from {ip}");
 
-    let mut session = Session::default();
+    let mut session = Session { restore_generation, ..Default::default() };
     // Every exit, an error included, passes through `release` and `close` below.
     // One returning past them would leave the node listed online with its
     // metrics frozen until the agent reconnected, and never if it does not.
@@ -720,11 +730,17 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
 /// not put back on a refusal: it may have ended meanwhile, its teardown finding
 /// this entry and leaving it, and put back it would show the node online with
 /// nothing behind it.
-fn enlist(app: &App, node_id: i64, token: &str, tx: mpsc::Sender<()>) -> Option<u64> {
+fn enlist(app: &App, node_id: i64, token: &str, tx: mpsc::Sender<()>) -> Option<(u64, u64)> {
+    let restore_generation = app.db.restore_generation();
     let tag = SESSION.fetch_add(1, Ordering::Relaxed);
     app.agents.write().unwrap_or_else(|e| e.into_inner()).insert(node_id, Agent::new(tag, tx));
     match app.db.node_by_token(token) {
-        Ok(Some(id)) if id == node_id => return Some(tag),
+        Ok(Some(id)) if id == node_id => {
+            if app.db.restore_generation() == restore_generation {
+                return Some((tag, restore_generation));
+            }
+            debug!("node {node_id}: database restored during the handshake");
+        }
         Ok(_) => info!(
             "node {node_id}: refused a session whose token was reissued or node deleted during the handshake"
         ),
@@ -854,13 +870,15 @@ fn dispatch(
         ),
         "ping.result" => {
             let params = value()?;
-            let task_id = params.get("task_id").and_then(|v| v.as_i64()).unwrap_or(0);
+            // Both task namespaces map to positive database ids.
+            let task_id =
+                params.get("task_id").and_then(|v| v.as_i64()).filter(|&id| id != 0 && id != i64::MIN);
             // A missing reading is not a reading of -1: `close_bucket` counts
             // every negative latency as a lost packet, so defaulting here would
             // render a malformed frame as an outage. A report follows the same
             // rule for a counter it cannot read.
             let latency = params.get("latency_ms").and_then(|v| v.as_i64());
-            if let (true, Some(latency)) = (task_id > 0, latency) {
+            if let (Some(task_id), Some(latency)) = (task_id, latency) {
                 session.results.push((task_id, arrival.at.timestamp(), latency));
             }
         }
@@ -1249,7 +1267,12 @@ fn report(app: &App, node_id: i64, metrics: Report, arrival: Arrival) -> Result<
 }
 
 fn ping_tasks_message(app: &App, node_id: i64) -> Result<String> {
-    let tasks = app.db.ping_tasks_for(node_id)?;
+    let mut tasks = app.db.ping_tasks_for(node_id)?;
+    // The node's own probes go out even when its link hops cannot be read.
+    match crate::management::links::tasks_for(&app.db, node_id) {
+        Ok(hops) => tasks.extend(hops),
+        Err(e) => warn!("node {node_id}: reading its link probes failed: {e:#}"),
+    }
     Ok(json!({"method": "ping.tasks", "params": tasks}).to_string())
 }
 
@@ -1936,6 +1959,77 @@ mod tests {
         assert_eq!(results(&app, id), vec![(task, 42)]);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pre_restore_session_cannot_file_samples_for_a_restored_link_probe() {
+        use crate::management::links;
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(std::env::temp_dir().join(crate::auth::random_token()));
+        std::fs::create_dir(&dir.0).unwrap();
+        let configure = |db: &Db, token: &str, address: &str| {
+            let id = db.create_node(&Node { name: address.into(), ..Default::default() }, token).unwrap();
+            db.set("link_layout", &json!({
+                "externals": [{"id": "target", "name": address, "host": address}],
+                "edges": [{"id": "hop", "from": format!("n:{id}"), "to": "x:target", "port": 443, "measurer": id}]
+            }).to_string())
+            .unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO link_probe (id, node, target) VALUES (1, ?1, ?2)",
+                    rusqlite::params![id, format!("{address}:443")],
+                )
+                .unwrap();
+            id
+        };
+        let app = std::sync::Arc::new(app());
+        let id = configure(&app.db, "old-token", "8.8.8.8");
+        let (old_tag, restore_generation) = enlist(&app, id, "old-token", mpsc::channel(1).0).unwrap();
+        let mut old = Session { restore_generation, ..Default::default() };
+        send(&app, id, &mut old, 11, &result_json(-1, 91)).unwrap();
+        assert_eq!(old.results.len(), 1);
+
+        let path = dir.0.join("backup.db");
+        let path = path.to_str().unwrap();
+        {
+            let source = Db::open(path).unwrap();
+            assert_eq!(configure(&source, "new-token", "9.9.9.9"), id);
+        }
+        let expiry = Utc::now().timestamp() + 3600;
+        app.db.create_session("caller", expiry).unwrap();
+        app.db.check_backup(path).unwrap();
+        assert!(app.db.restore_authenticated(path, "caller", ("replacement", expiry)).unwrap());
+        assert_eq!(links::links(crate::api::Admin, State(app.clone())).await.status(), StatusCode::OK);
+        let tasks = links::tasks_for(&app.db, id).unwrap();
+        assert_eq!(tasks[0]["id"], -1);
+        assert_eq!(tasks[0]["target"], "9.9.9.9:443");
+
+        let (_, restore_generation) = enlist(&app, id, "new-token", mpsc::channel(1).0).unwrap();
+        let mut new = Session { restore_generation, ..Default::default() };
+        let ended = release(&app, id, old_tag);
+        assert!(ended.is_none(), "the new connection installed itself before the old connection closed");
+        close(&app, id, ended.as_ref(), &mut old);
+        assert!(old.results.is_empty());
+        let sample_count = || {
+            app.db.conn().query_row("SELECT COUNT(*) FROM link_record", [], |r| r.get::<_, i64>(0)).unwrap()
+        };
+        assert_eq!(sample_count(), 0);
+
+        send(&app, id, &mut new, Utc::now().timestamp() as u64 + 1, &result_json(-1, 44)).unwrap();
+        new.file_results(&app, id).unwrap();
+        assert_eq!(sample_count(), 1);
+        let latency: i64 = app
+            .db
+            .conn()
+            .query_row("SELECT latency FROM link_record WHERE probe=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(latency, 44);
+    }
+
     #[test]
     fn a_hub_stopping_books_every_reading_it_held() {
         let app = app();
@@ -2124,7 +2218,7 @@ mod tests {
         // satisfied by the key collapsing them onto a valid row.
         send(&app, id, &mut session, 0, &result_json(two, 15)).unwrap();
         // Ids naming no probe this node runs.
-        for task in [0, -1, 99] {
+        for task in [0, -1, i64::MIN, 99] {
             send(&app, id, &mut session, 0, &result_json(task, 42)).unwrap();
         }
         // A frame carrying no reading. Defaulting to -1 would file it as a lost

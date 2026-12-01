@@ -91,6 +91,8 @@ pub struct App {
     /// asks rather than on a timer, so a hub nobody opens makes no outbound
     /// request; see `api::versions`.
     pub releases: Mutex<Releases>,
+    /// Link baselines and the alert pass's clock; see `management::links`.
+    pub links: Mutex<management::links::Watch>,
 }
 
 #[derive(Default, Clone)]
@@ -118,6 +120,7 @@ impl App {
             themes,
             notes,
             releases: Mutex::default(),
+            links: Mutex::default(),
         }
     }
 

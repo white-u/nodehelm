@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils"
 // into the bundle as data URLs. The simplified set, because this theme is
 // embedded in the hub binary: flag-icons' detailed emblems total 1.95 MiB against
 // 174 KiB here, a difference invisible at 18 by 12 pixels.
-const FLAGS = Object.fromEntries(
+export const FLAGS = Object.fromEntries(
   Object.entries(
     import.meta.glob<string>("/node_modules/country-flag-icons/3x2/*.svg", {
       query: "?url",

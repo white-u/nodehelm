@@ -339,16 +339,16 @@ impl Db {
             replace_sessions(&tx, replacement)?;
             tx.commit()?;
         }
-        Self::restore_copy(&mut conn, src)?;
+        self.restore_copy(&mut conn, src)?;
         Ok(true)
     }
 
     #[cfg(test)]
     pub fn restore_from(&self, src: &str) -> Result<()> {
-        Self::restore_copy(&mut self.conn(), src)
+        self.restore_copy(&mut self.conn(), src)
     }
 
-    fn restore_copy(conn: &mut Connection, src: &str) -> Result<()> {
+    fn restore_copy(&self, conn: &mut Connection, src: &str) -> Result<()> {
         // This check shares the live writer lock with poll, submit and maintenance.
         let active: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM managed_operation WHERE status='delivered') OR EXISTS(SELECT 1 FROM managed_maintenance WHERE expires>?1) OR EXISTS(SELECT 1 FROM managed_lifecycle WHERE status IN ('running','paused','cleaning','finalizing'))",
@@ -359,6 +359,7 @@ impl Db {
 
         let live = ID_TABLES.map(|table| issued(conn, table));
         conn.restore(rusqlite::MAIN_DB, src, None::<fn(rusqlite::backup::Progress)>)?;
+        self.restore_generation.fetch_add(1, Ordering::Release);
         for (table, live) in ID_TABLES.into_iter().zip(live) {
             let kept = live.and_then(|live| {
                 let id = issued(conn, table)?.max(live);

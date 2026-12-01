@@ -10,7 +10,12 @@ export default defineConfig({
   // URL-encoded, so a checkout under a path containing a space or a non-ASCII
   // name resolves to %20 and the alias silently points nowhere.
   resolve: { alias: { "@": import.meta.dirname + "/src" } },
-  build: { chunkSizeWarningLimit: 900 },
+  build: {
+    chunkSizeWarningLimit: 900,
+    // Flags stay files fetched on use, as in the default theme; inlined they
+    // would all ship in the entry chunk.
+    assetsInlineLimit: (file) => (file.includes("/country-flag-icons/") ? false : undefined),
+  },
   server: {
     proxy: {
       "/api": { target: "http://127.0.0.1:9911", ws: true },

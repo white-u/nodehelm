@@ -152,7 +152,10 @@ impl Db {
     // ---- nodes ----
 
     pub fn nodes(&self) -> Result<Vec<Node>> {
-        let conn = self.conn();
+        Self::nodes_on(&self.conn())
+    }
+
+    pub(crate) fn nodes_on(conn: &Connection) -> Result<Vec<Node>> {
         let mut stmt = conn.prepare_cached(&format!("SELECT {NODE_COLUMNS} FROM node ORDER BY sort, id"))?;
         let rows = stmt.query_map([], |r| Ok(row_to_node(r)))?;
         Ok(rows.collect::<Result<_, _>>()?)

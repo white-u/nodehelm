@@ -46,7 +46,7 @@ pub(crate) const PUBLIC_METRICS: [&str; 18] = [
 /// Private addresses appear only when nothing public is known, as where hub and
 /// node share a network and they are all there is. The session's own exit alone
 /// is the fallback for an agent reporting no interface.
-pub(super) fn addresses<'a>(
+pub(crate) fn addresses<'a>(
     exits: [&'a str; 2],
     (ipv4, ipv6): (&'a str, &'a str),
     (pin4, pin6): (&'a str, &'a str),
