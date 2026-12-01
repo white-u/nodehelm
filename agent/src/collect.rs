@@ -128,7 +128,9 @@ pub struct Metrics {
     /// by the panel, which reinstalls with it.
     pub iface: String,
     pub uptime: u64,
+    #[serde(serialize_with = "hundredths")]
     pub cpu: f32,
+    #[serde(serialize_with = "hundredths_each")]
     pub load: [f32; 3],
     pub mem_total: u64,
     pub mem_used: u64,
@@ -146,6 +148,22 @@ pub struct Metrics {
     pub tcp: u32,
     pub udp: u32,
     pub procs: u32,
+}
+
+/// Two decimal places on the wire: what the themes show for the load averages,
+/// one more than they show for CPU. Unrounded, an `f32` widened to `f64` prints
+/// as `0.15000000596046448`: the CPU figure and the three load averages would
+/// take 93 bytes of a 471-byte report.
+fn hundredths<S: serde::Serializer>(value: &f32, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_f64(round2(*value))
+}
+
+fn hundredths_each<S: serde::Serializer>(values: &[f32; 3], s: S) -> Result<S::Ok, S::Error> {
+    values.map(round2).serialize(s)
+}
+
+fn round2(value: f32) -> f64 {
+    (f64::from(value) * 100.0).round() / 100.0
 }
 
 /// The traffic filter set by `--iface`: full interface names separated by
@@ -463,10 +481,22 @@ fn addresses() -> (String, String) {
     let held: Vec<IpAddr> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
-        .filter(|i| lends_address(&i.name, i.ip()) && !i.is_link_local() && i.is_oper_up())
+        .filter(|i| reportable(&i.name, i.ip(), i.is_oper_up()))
         .map(|i| i.ip())
         .collect();
     pick(&held, &transient)
+}
+
+/// Whether an address held by interface `name` may be reported as this
+/// machine's: one the interface lends, not link-local, on an interface that is
+/// up. Link-local addresses sit on every interface that has IPv6; where nothing
+/// public outranks them in [`pick`] they would be reported.
+fn reportable(name: &str, ip: IpAddr, up: bool) -> bool {
+    let link_local = match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_unicast_link_local(),
+    };
+    up && !link_local && lends_address(name, ip)
 }
 
 /// Whether an address on this interface may be the machine's own. A skipped
@@ -584,7 +614,7 @@ fn is_stacked(name: &str) -> bool {
 
 const SYS_NET: &str = "/sys/class/net";
 
-/// Link types of layer-3 tunnels as /sys/class/net/<name>/type prints them:
+/// Link types of layer-3 tunnels as `/sys/class/net/<name>/type` prints them:
 /// none (tun, WireGuard, Tailscale), ipip, ip6tnl, sit, gre, ip6gre. Read off
 /// devices of each kind created on a 6.1 kernel. OpenVZ's `venet0`, a
 /// container's only link, is void (65535) and stays out.
@@ -696,12 +726,28 @@ fn real_mounts(text: &str) -> Vec<(String, String)> {
         if !dev.starts_with('/') && fstype != "zfs" && fstype != "btrfs" {
             continue;
         }
+        // ZFS mounts a snapshot under .zfs/snapshot whenever something reads
+        // it, as `tank/set@daily` or, for the pool's top dataset, `tank@daily`;
+        // the latter would pass for a pool of its own and add the pool's free
+        // space a second time.
+        if fstype == "zfs" && dev.contains('@') {
+            continue;
+        }
         // ZFS datasets and btrfs subvolumes share one pool's free space.
         let key = dev.split('/').next().filter(|_| fstype == "zfs").unwrap_or(dev);
         if out.iter().any(|(k, _)| k == key) {
             continue;
         }
         out.push((key.to_owned(), mount.replace("\\040", " ")));
+    }
+    // An overlay root is skipped because its backing disk normally shows up
+    // through another row, as Docker's /etc/hosts bind does. Podman binds those
+    // files from a tmpfs, leaving no row at all, and statvfs on `/` is what df
+    // reports there. Only when nothing else counted: adding `/` beside a row
+    // for the same disk would count it twice.
+    if out.is_empty() && top.get("/").is_some_and(|&i| matches!(rows[i].2, "overlay" | "fuse.fuse-overlayfs"))
+    {
+        out.push(("/".to_owned(), "/".to_owned()));
     }
     out
 }
@@ -760,6 +806,9 @@ pub fn unreadable_mounts(text: &str) -> Vec<(String, rustix::io::Errno)> {
 /// is what makes that safe: the mounts that hang in D state until a server
 /// answers -- nfs, cifs, ceph, fuse -- never reach this call. Removing an entry
 /// from that list would let a dead NAS freeze the agent, watchdog included.
+/// The one exception is a `fuse.fuse-overlayfs` root that [`real_mounts`]
+/// counts: a stalled daemon blocks this call until it answers again, which
+/// shows the node offline while the container's own filesystem is unusable.
 fn disk_usage(mounts: &[String]) -> (u64, u64) {
     let mut total = 0u64;
     let mut used = 0u64;
@@ -1131,6 +1180,33 @@ fn platform_hypervisor() -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn figures_with_a_fraction_go_out_at_two_places() {
+        let m = Metrics {
+            boot_id: String::new(),
+            iface: String::new(),
+            uptime: 0,
+            cpu: 1.995,
+            load: [0.15, 0.12, 7.0],
+            mem_total: 0,
+            mem_used: 0,
+            swap_total: 0,
+            swap_used: 0,
+            disk_total: 0,
+            disk_used: 0,
+            net_rx_total: 0,
+            net_tx_total: 0,
+            net_rx: 0,
+            net_tx: 0,
+            tcp: 0,
+            udp: 0,
+            procs: 0,
+        };
+        let text = serde_json::to_value(&m).unwrap().to_string();
+        assert!(text.contains(r#""cpu":2.0,"#), "{text}");
+        assert!(text.contains(r#""load":[0.15,0.12,7.0]"#), "{text}");
+    }
+
     /// A path under the temp directory, cleared of whatever a killed run under
     /// the same PID left there, and removed with everything in it when dropped,
     /// so a failing test leaves nothing behind either. A mutation run fails
@@ -1491,6 +1567,23 @@ mod tests {
     }
 
     #[test]
+    fn only_an_up_interfaces_own_routable_address_is_reported() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(reportable("eth0", ip("10.0.0.2"), true));
+        assert!(reportable("eth0", ip("2001:db8::2"), true));
+        // On a host with only a private v4 and no global v6, as behind NAT,
+        // nothing public outranks these in `pick`.
+        assert!(!reportable("lo", ip("127.0.0.1"), true), "loopback");
+        assert!(!reportable("lo", ip("::1"), true));
+        assert!(
+            !reportable("eth0", ip("fe80::5054:ff:fe12:3456"), true),
+            "link-local v6 sits on every interface"
+        );
+        assert!(!reportable("eth0", ip("169.254.10.1"), true), "link-local v4");
+        assert!(!reportable("eth1", ip("203.0.113.9"), false), "an interface that is down");
+    }
+
+    #[test]
     fn a_wireguard_link_lends_only_a_public_v6() {
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
         assert!(lends_address("wg0", ip("2001:db8::2")), "a routed prefix through the tunnel");
@@ -1577,7 +1670,9 @@ mod tests {
              /mnt/disk1:/mnt/disk2 /pool fuse.mergerfs rw 0 0\n\
              //nas/backup /mnt/nas cifs rw 0 0\n\
              tank/set1 /tank zfs rw 0 0\n\
-             tank/set2 /tank/sub zfs rw 0 0\n",
+             tank/set2 /tank/sub zfs rw 0 0\n\
+             tank@daily /tank/.zfs/snapshot/daily zfs ro 0 0\n\
+             tank/set2@daily /tank/sub/.zfs/snapshot/daily zfs ro 0 0\n",
         );
         // /snap/... is a real device holding a pseudo filesystem, rejected only
         // by the fstype list; one squashfs per snap would otherwise add a full
@@ -1590,7 +1685,9 @@ mod tests {
         // fuse driver mounts as `fuseblk` and still counts. The ecryptfs row is
         // a fourth: a stacked mount whose source is a directory on the filesystem
         // beneath it, so it passes the device check and carries a source of its
-        // own past the dedup, while statvfs reports that filesystem again.
+        // own past the dedup, while statvfs reports that filesystem again. The
+        // last two are ZFS snapshots mounted on access: one named after the
+        // pool's top dataset would otherwise count as a second pool.
         assert_eq!(mounts, vec!["/", "/data", "/tank"]);
     }
 
@@ -1617,6 +1714,21 @@ mod tests {
                    tmpfs /root tmpfs ro 0 0\n/dev/vdd1 /srv ext4 rw 0 0\n";
         assert_eq!(hidden_mounts(host, own), ["/home", "/home/data"]);
         assert!(hidden_mounts(host, host).is_empty(), "the same namespace hides nothing");
+    }
+
+    #[test]
+    fn an_overlay_root_counts_only_when_nothing_else_does() {
+        for root in ["overlay / overlay rw 0 0", "fuse-overlayfs / fuse.fuse-overlayfs rw 0 0"] {
+            let podman = format!("{root}\ntmpfs /etc/hosts tmpfs rw 0 0\n");
+            assert_eq!(parse_mounts(&podman), ["/"], "{root}");
+        }
+        // Docker binds /etc/hosts from the disk behind the overlay.
+        assert_eq!(
+            parse_mounts("overlay / overlay rw 0 0\n/dev/sda1 /etc/hosts ext4 rw 0 0\n"),
+            ["/etc/hosts"]
+        );
+        // An overlay elsewhere is a container's root seen from its host.
+        assert!(parse_mounts("tmpfs / tmpfs rw 0 0\noverlay /var/lib/x/merged overlay rw 0 0\n").is_empty());
     }
 
     #[test]

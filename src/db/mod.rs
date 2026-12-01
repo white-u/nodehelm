@@ -16,16 +16,18 @@ use self::migrate::*;
 pub use self::{backup::*, metrics::*, nodes::*};
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Utc};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::RuntimeFlavor;
 use tracing::{info, warn};
 
 use crate::traffic_period;
+use crate::zone::Zone;
 
 /// A string an agent reported, cut down to what may be shown. Control
 /// characters break the panel's rows, and the characters markup is made of are
@@ -55,6 +57,8 @@ pub struct Db {
     // `api::HISTORY_SLOTS` deep; a pool if that wait becomes visible.
     reader: Option<Mutex<Connection>>,
     conn: Mutex<Connection>,
+    lost: AtomicBool,
+    failing: crate::recurring::Recurring,
 }
 
 const SCHEMA: &str = r#"
@@ -91,6 +95,9 @@ CREATE TABLE IF NOT EXISTS node (
   traffic_limit INTEGER NOT NULL DEFAULT 0,
   traffic_mode  TEXT    NOT NULL DEFAULT 'sum',
   traffic_reset_day INTEGER NOT NULL DEFAULT 1,
+  traffic_reset_time INTEGER NOT NULL DEFAULT 0,
+  billing_timezone TEXT NOT NULL DEFAULT '',
+  traffic_base INTEGER NOT NULL DEFAULT 1024,
   hostname TEXT NOT NULL DEFAULT '', os TEXT NOT NULL DEFAULT '',
   kernel   TEXT NOT NULL DEFAULT '', arch TEXT NOT NULL DEFAULT '',
   virt     TEXT NOT NULL DEFAULT '', cpu_name TEXT NOT NULL DEFAULT '',
@@ -251,7 +258,42 @@ CREATE TABLE IF NOT EXISTS session (
 /// cannot: `open` runs `SCHEMA` before migrating, and on an older file the
 /// column is not there yet. `an_upgraded_release_matches_a_fresh_database`
 /// holds every migration to these rules, starting from v1.0.0's schema.
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 15;
+
+/// The longest the reports' writes wait for their commit; see `Db::batched`.
+pub const BATCH: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The writer, holding the reports' open batch; see [`Db::batched`].
+struct Batch<'a> {
+    conn: MutexGuard<'a, Connection>,
+    lost: &'a AtomicBool,
+}
+
+impl std::ops::Deref for Batch<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+impl std::ops::DerefMut for Batch<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+}
+
+/// A statement that fails on a full disk or an I/O error can take the whole
+/// batch with it, including bookings that already returned. Nothing else ends
+/// the batch while this is held, so a connection back in autocommit means it
+/// was rolled back.
+impl Drop for Batch<'_> {
+    fn drop(&mut self) {
+        if self.conn.is_autocommit() {
+            self.lost.store(true, Ordering::SeqCst);
+        }
+    }
+}
 
 /// Locks `mutex`, and when it is taken, waits with this thread's share of the
 /// runtime handed to another.
@@ -285,6 +327,12 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
+impl Drop for Db {
+    fn drop(&mut self) {
+        self.commit_batch();
+    }
+}
+
 impl Db {
     pub fn open(path: &str) -> Result<Self> {
         let conn = Connection::open(path)?;
@@ -310,11 +358,95 @@ impl Db {
             file if file.is_empty() => None,
             file => Some(Mutex::new(read_only(&file)?)),
         };
-        Ok(Self { reader, conn: Mutex::new(conn) })
+        Ok(Self {
+            reader,
+            conn: Mutex::new(conn),
+            lost: AtomicBool::new(false),
+            failing: crate::recurring::Recurring::new("committing the reports' writes"),
+        })
     }
 
+    /// The writer, with the reports' batch committed first: a transaction of
+    /// its own cannot begin inside the batch, and what it reads or replaces -- a
+    /// restore, a vacuum, an export -- must include it.
     pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
+        let conn = lock(&self.conn);
+        let _ = self.settle(&conn);
+        conn
+    }
+
+    /// The writer for what agents' reports write: the traffic booking, the
+    /// minute's history row, `last_seen` and probe results. These join one open
+    /// transaction, committed by [`Db::commit_batch`] every [`BATCH`] or by the
+    /// next use of [`Db::conn`], rather than each committing on its own.
+    ///
+    /// Every node writes three rows a minute, each a commit that appends whole
+    /// pages to the WAL: at 300 nodes reporting each second, 15 commits a second
+    /// writing 76.6 KiB/s to disk, against 5.2 KiB/s batched. A hub stopped
+    /// without warning loses the open batch, up to one [`BATCH`] of writes, on
+    /// top of the minute a held reading already risks (`agent_ws::file`). A
+    /// later reading can recover an uncommitted delta. Counter and calendar
+    /// boundaries are committed separately so that recovery keeps their split. A batch rolled back while the hub
+    /// runs is reported by [`Db::batch_lost`], so the held readings it booked
+    /// are booked again.
+    ///
+    /// Begun IMMEDIATE, taking the write lock at once. A deferred batch whose
+    /// first statement reads holds only that snapshot, and a write from another
+    /// process meanwhile -- `--reset-password` against a running hub -- would
+    /// fail every write in the batch until its commit.
+    fn batched(&self) -> Result<Batch<'_>> {
+        let conn = lock(&self.conn);
+        // Also true after a batch was rolled back: the next write opens a new one.
+        if conn.is_autocommit() {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+        }
+        Ok(Batch { conn, lost: &self.lost })
+    }
+
+    /// The writer with the reports' batch left open, for reads on the reports'
+    /// own path: through [`Db::conn`] they would commit it at their own rate.
+    fn current(&self) -> MutexGuard<'_, Connection> {
         lock(&self.conn)
+    }
+
+    /// Commits the reports' open batch, if any; see [`Db::batched`].
+    pub fn commit_batch(&self) {
+        let _ = self.settle(&lock(&self.conn));
+    }
+
+    /// Commits the open batch, if any. One that fails to commit is rolled back
+    /// rather than left open, where every later write would join a transaction
+    /// that cannot commit.
+    ///
+    /// A full disk fails every batch until it is cleared, and is logged as a
+    /// [`Recurring`] failure rather than once each [`BATCH`].
+    fn settle(&self, conn: &Connection) -> rusqlite::Result<()> {
+        if conn.is_autocommit() {
+            return Ok(());
+        }
+        match conn.execute_batch("COMMIT") {
+            Ok(()) => {
+                self.failing.succeeded();
+                Ok(())
+            }
+            Err(e) => {
+                self.failing.failed(e.sqlite_error_code(), &e);
+                let _ = conn.execute_batch("ROLLBACK");
+                self.lost.store(true, Ordering::SeqCst);
+                Err(e)
+            }
+        }
+    }
+
+    /// Whether a batch was rolled back since the last call: the bookings in it
+    /// returned, but none of them is stored.
+    pub fn batch_lost(&self) -> bool {
+        self.lost.swap(false, Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub fn execute_for_test(&self, sql: &str) {
+        self.conn().execute_batch(sql).unwrap();
     }
 
     /// The connection the history charts read through: the read-only one, or
@@ -337,6 +469,9 @@ impl Db {
     fn reader(&self) -> MutexGuard<'_, Connection> {
         let Some(reader) = &self.reader else { return self.conn() };
         let reader = reader.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(conn) = self.conn.try_lock() {
+            let _ = self.settle(&conn);
+        }
         if bytes_of(&format!("{}-wal", reader.path().unwrap_or_default())) > 4 << 20 {
             let conn = self.conn();
             let _ = conn.busy_timeout(std::time::Duration::ZERO);
@@ -344,6 +479,10 @@ impl Db {
             let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
         }
         reader
+    }
+
+    pub fn hub_zone(&self) -> Zone {
+        Zone::hub(self.get("timezone").as_deref())
     }
 
     // ---- settings ----

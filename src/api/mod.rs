@@ -21,8 +21,8 @@ use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{DateTime, Local, NaiveDate, Utc};
-use serde::Deserialize;
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::{debug, info, warn};
 
@@ -32,7 +32,7 @@ use crate::auth::{
     session_expiry, sha256, with_cookies,
 };
 use crate::db::{self, Db, Node, NodePatch, PingTask, Traffic, TrafficPatch};
-use crate::{agent_ws, App, Shared};
+use crate::{agent_ws, zone::Zone, App, Shared};
 
 /// Present only on requests carrying a valid session. Handlers taking it cannot
 /// be reached unauthenticated, so the check cannot be omitted.

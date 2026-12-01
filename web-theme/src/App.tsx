@@ -14,7 +14,8 @@ type Me = { authed: boolean; github: boolean; site_name: string; public_page: bo
 
 // Split out because recharts is most of this bundle and the list page draws no
 // chart. The landing page is 288 kB rather than 678 kB (95 kB gzipped against
-// 207 kB), with the rest fetched immediately after it paints.
+// 207 kB), with the rest fetched once the list has painted, or at once on a
+// node's own page.
 const loadDetail = () => import("@/components/NodeDetail").then((m) => ({ default: m.NodeDetail }))
 const NodeDetail = lazy(loadDetail)
 
@@ -32,17 +33,16 @@ function useNodeRoute() {
     addEventListener("popstate", sync)
     return () => removeEventListener("popstate", sync)
   }, [])
-  return [
-    id,
-    (next: number | null) => {
-      const path = next === null ? "/" : `/node/${next}`
-      // The site name leads to the list from the list as well, and each repeat
-      // would otherwise cost one more press of back.
-      if (location.pathname !== path) history.pushState({}, "", path)
-      setId(next)
-      scrollTo(0, 0)
-    },
-  ] as const
+  // Stable, so the cards it is handed to can skip a frame that leaves them as they are.
+  const go = useCallback((next: number | null) => {
+    const path = next === null ? "/" : `/node/${next}`
+    // The site name leads to the list from the list as well, and each repeat
+    // would otherwise cost one more press of back.
+    if (location.pathname !== path) history.pushState({}, "", path)
+    setId(next)
+    scrollTo(0, 0)
+  }, [])
+  return [id, go] as const
 }
 
 const DARK_MEDIA = matchMedia("(prefers-color-scheme: dark)")
@@ -126,12 +126,20 @@ export default function App() {
     // Requested alongside /me, not after it. It never rejects: any failure
     // yields the defaults.
     void loadConfig().then(setConfig)
-    // Warmed here rather than left to Suspense, which requests the chunk only
-    // once a render reaches the detail view, itself waiting on /me. Without this
-    // the split trades its first paint for a full-page skeleton over the first
-    // node opened: 2.6s click-to-chart on 4G against 1.4s unsplit, 1.7s warm.
-    void loadDetail()
   }, [loadMe])
+
+  // Warmed rather than left to Suspense, which requests the chunk only once a
+  // render reaches the detail view: without it the first node opened shows a
+  // skeleton, 2.6s click-to-chart on 4G against 1.4s unsplit, 1.7s warm. On the
+  // list, not before it is on screen: from a server that sends the chunk at
+  // once, as one serving precompressed files does, all of it would arrive ahead
+  // of /api/nodes on a slow link, 0.4s later to the list on 4G. A node's own
+  // page needs the chunk to show anything, so it is fetched there at once.
+  const listShown = !!me && !!nodes && !!config
+  const onNode = open !== null
+  useEffect(() => {
+    if (listShown || onNode) void loadDetail()
+  }, [listShown, onNode])
 
   // The status page was closed while this tab was open. `me` holds whatever it
   // reported at load, so it is re-queried; the effect below then directs an
@@ -275,9 +283,13 @@ function NodeList({ nodes, group, summary, onGroup, onOpen }: {
       {nodes.length === 0 ? (
         <p className="py-16 text-center text-sm text-muted-foreground">还没有节点</p>
       ) : (
-        <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        // Keyed by the tab, so a group's cards mount with its nodes as they are
+        // now rather than as each card last showed while it was off screen.
+        // Prefixed like the tabs: a group named "*" would otherwise share the
+        // 全部 tab's key and keep its cards.
+        <div key={current === null ? "*" : `=${current}`} className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {shown.map((n) => (
-            <NodeCard key={n.id} node={n} onOpen={() => onOpen(n.id)} />
+            <NodeCard key={n.id} node={n} onOpen={onOpen} />
           ))}
         </div>
       )}

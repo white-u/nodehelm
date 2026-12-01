@@ -94,7 +94,13 @@ impl Db {
     /// text by the settings form, so a missing or unparsable value falls back to
     /// the default rather than erroring.
     pub fn retention_days(&self) -> i64 {
-        self.get("retention_days")
+        Self::retention_on(&self.current())
+    }
+
+    pub(super) fn retention_on(conn: &Connection) -> i64 {
+        setting(conn, "retention_days")
+            .ok()
+            .flatten()
             .and_then(|v| v.parse::<i64>().ok())
             .unwrap_or(DEFAULT_RETENTION_DAYS)
             .clamp(1, MAX_RETENTION_DAYS)

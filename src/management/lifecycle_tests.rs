@@ -72,7 +72,8 @@ async fn enrollment_is_refused_on_a_machine_other_than_the_monitored_one() {
     };
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
     let mut agent = crate::agent_ws::Agent::new(1, tx);
-    agent.metrics = json!({"boot_id": format!("{here}/00000000000000ff")});
+    agent.metrics =
+        Some(serde_json::from_value(json!({"boot_id": format!("{here}/00000000000000ff")})).unwrap());
     f.app.agents.write().unwrap().insert(f.node, agent);
     // Same hostname or not, another machine has another boot id.
     let refused = enroll(f.state(), input("99999999-2222-3333-4444-555555555555")).await;

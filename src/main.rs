@@ -32,7 +32,9 @@ mod frontend;
 mod latency;
 mod management;
 mod notify;
+mod recurring;
 mod traffic_period;
+mod zone;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -45,7 +47,7 @@ use axum::http::{header, Extensions, HeaderMap, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::Router;
-use chrono::{DateTime, Local, Months, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Months, NaiveDate, Utc};
 use tokio::signal::unix::{signal, SignalKind};
 use tower_http::compression::Predicate;
 use tracing::{info, warn};
@@ -341,8 +343,14 @@ fn raise_open_files() {
     }
 }
 
+fn main() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let _ = rustix::thread::disable_transparent_huge_pages(true);
+    run()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("MONITOR_LOG")
@@ -372,6 +380,15 @@ async fn main() -> Result<()> {
     let app = Arc::new(App::new(Db::open(&args.database)?, args.site.clone(), args.themes, notes));
     let url = advertised_url(&args.site, args.listen);
     first_run(&app, &url)?;
+    info!("hub timezone: {}", app.db.hub_zone().describe());
+    for (zone, node) in api::unresolved_zones(&app) {
+        match node {
+            Some(node) => {
+                warn!("node {node:?} has unavailable billing timezone {zone:?}; using the hub timezone")
+            }
+            None => warn!("hub timezone {zone:?} is unavailable; using the system timezone"),
+        }
+    }
     let port = args.listen.port();
     // On a container's bridge network the host side of `-p` decides who can
     // connect, which the hub cannot see, and a loopback listener would leave the
@@ -426,6 +443,7 @@ async fn main() -> Result<()> {
 
     let held = app.clone();
     tokio::spawn(housekeeping(app.clone()));
+    tokio::spawn(commit_batches(app.clone()));
     tokio::spawn(notify::deliver(app.clone(), inbox));
     tokio::spawn(notify::watch(app.clone()));
 
@@ -533,6 +551,7 @@ async fn main() -> Result<()> {
     // to a node that reports again under the same boot, but a node rebooting
     // while the hub is down would take them with it.
     agent_ws::book_held(&held, None);
+    held.db.commit_batch();
     Ok(())
 }
 
@@ -770,10 +789,11 @@ fn renewed(expires: NaiveDate, cycle: &str, today: NaiveDate) -> Option<NaiveDat
 }
 
 fn renew_online_nodes(app: &App) -> Result<()> {
-    // The hub's local timezone, as with the traffic boundaries: an expiry date
-    // is one a person entered, and on a UTC+8 hub `Utc` reports the previous day
-    // until 08:00 while the panel already shows it expired.
-    let today = Local::now().date_naive();
+    // Each node's billing zone, the calendar its provider bills on and the one
+    // `expires_in` counts by: on a UTC+8 provider's plan, `Utc` would report the
+    // previous day until 08:00 while the pages already show it expired.
+    let hub = app.db.hub_zone();
+    let now = Utc::now();
     let online: Vec<i64> = app.agents.read().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
     let nodes = app.db.nodes()?;
     let mut rolled = Vec::new();
@@ -784,6 +804,7 @@ fn renew_online_nodes(app: &App) -> Result<()> {
         let Some(expires) = node.expires_at.as_deref().and_then(|d| d.parse::<NaiveDate>().ok()) else {
             continue;
         };
+        let today = zone::Zone::billing(&node.billing_timezone, &hub).date(now);
         let Some(next) = renewed(expires, &node.billing_cycle, today) else { continue };
         app.db.set_expiry(node.id, &next.to_string())?;
         info!("node {} is still up past {expires}, expiry rolled to {next}", node.name);
@@ -793,15 +814,29 @@ fn renew_online_nodes(app: &App) -> Result<()> {
     Ok(())
 }
 
-/// Rolls over expiry dates, expires sessions, sends the daily expiry digest and
-/// folds and trims history: once at startup, then on the hour of the hub's clock.
+/// Commits the queued report writes off the runtime while the writer is busy.
+async fn commit_batches(app: Shared) {
+    let mut interval = tokio::time::interval(db::BATCH);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let app = app.clone();
+        let _ = tokio::task::spawn_blocking(move || app.db.commit_batch()).await;
+    }
+}
+
+/// Rolls over expiry dates, expires sessions and sends the daily expiry digest
+/// once at startup and then every quarter hour of UTC; folds and trims history
+/// once an hour.
 ///
-/// On the hour because renewal falls due when the hub's date changes. Passes
-/// counted from startup would leave an online node shown expired for up to an
-/// hour after midnight; aligned, the midnight pass rolls it forward within
-/// seconds. A node that comes back online past its expiry date waits for the
-/// next hour.
+/// On the quarter hour because renewal falls due when a node's billing date
+/// changes, at midnight in its zone, and every zone's midnight -- +05:45 and
+/// -03:30 among them -- falls on one. Passes counted from startup would leave an
+/// online node shown expired for up to a pass after midnight; aligned, the
+/// midnight pass rolls it forward within seconds. A node that comes back online
+/// past its expiry date waits for the next pass.
 async fn housekeeping(app: Shared) {
+    let mut folded = None;
     loop {
         // First, so the midnight pass does not wait on anything below.
         if let Err(e) = renew_online_nodes(&app) {
@@ -814,10 +849,15 @@ async fn housekeeping(app: Shared) {
             warn!("pruning management operations failed: {e:#}");
         }
         // After the roll-over, so the digest lists dates as they now stand.
-        match notify::expiry_digest(&app, Local::now()) {
+        match notify::expiry_digest(&app, Utc::now()) {
             Ok(Some(note)) => notify::send(&app, note),
             Ok(None) => {}
             Err(e) => warn!("expiry digest failed: {e:#}"),
+        }
+        let hour = Utc::now().timestamp().div_euclid(3_600);
+        if folded.replace(hour) == Some(hour) {
+            tokio::time::sleep(until_next_quarter(Utc::now())).await;
+            continue;
         }
         // Last, and off the runtime: the first pass after an upgrade folds every
         // hour still held in minute rows and prunes the week's excess, which
@@ -840,14 +880,14 @@ async fn housekeeping(app: Shared) {
         if let Err(e) = done.map_err(anyhow::Error::from).and_then(|r| r) {
             warn!("maintaining history failed: {e:#}");
         }
-        tokio::time::sleep(until_next_hour(Local::now())).await;
+        tokio::time::sleep(until_next_quarter(Utc::now())).await;
     }
 }
 
-/// Time from `now` to the start of the next hour on its clock. Read afresh on
-/// every pass, so a clock step or a daylight-saving change shifts no later one.
-fn until_next_hour<Tz: TimeZone>(now: DateTime<Tz>) -> std::time::Duration {
-    std::time::Duration::from_secs(u64::from(3_600 - now.minute() * 60 - now.second()))
+/// Time from `now` to the next quarter hour. Read afresh on every pass, so a
+/// clock step shifts no later one.
+fn until_next_quarter(now: DateTime<Utc>) -> std::time::Duration {
+    std::time::Duration::from_secs((900 - now.timestamp().rem_euclid(900)) as u64)
 }
 
 /// Which answers the hub compresses. Not the agent binary, already compressed,
@@ -898,6 +938,7 @@ impl Drop for TempDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     use axum::extract::State;
     use axum::http::{StatusCode, Uri};
@@ -972,6 +1013,31 @@ mod tests {
         );
     }
 
+    /// The reports' writes reach the file within a `db::BATCH` while nothing
+    /// else touches the database. Otherwise they would wait for the next panel
+    /// or chart request, and a hub killed meanwhile would lose all of them.
+    /// The paused clock does not advance while the tick's `spawn_blocking`
+    /// runs, so the commit has finished by the time the second sleep ends.
+    #[tokio::test(start_paused = true)]
+    async fn the_reports_writes_are_committed_every_batch() {
+        let dir = TempDir::new("batches");
+        let file = dir.0.join("monitor.db").to_string_lossy().into_owned();
+        let app = Arc::new(App::for_test(Db::open(&file).unwrap()));
+        let id = app.db.create_node(&db::Node { name: "n".into(), ..Default::default() }, "token").unwrap();
+        let rows = || {
+            rusqlite::Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap()
+                .query_row("SELECT count(*) FROM metric", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        tokio::spawn(commit_batches(app.clone()));
+        tokio::time::sleep(db::BATCH / 2).await;
+        app.db.insert_metric(id, 60, &serde_json::json!({"cpu": 1.0})).unwrap();
+        assert_eq!(rows(), 0, "the write waits in the open batch");
+        tokio::time::sleep(db::BATCH).await;
+        assert_eq!(rows(), 1, "the next tick committed it");
+    }
+
     /// Whichever wildcard this kernel supports must parse and carry the default
     /// port; a typo here would surface only as a refused bind at startup.
     #[test]
@@ -1000,7 +1066,7 @@ mod tests {
     #[test]
     fn only_an_online_node_is_renewed() {
         let app = app("");
-        let yesterday = (Local::now().date_naive() - chrono::Days::new(1)).to_string();
+        let yesterday = (crate::zone::sgt_now().date_naive() - chrono::Days::new(1)).to_string();
         let mut ids = Vec::new();
         for name in ["up", "down"] {
             let id = app
@@ -1023,11 +1089,14 @@ mod tests {
 
     /// The hour is the local one, which in a half-hour zone is not UTC's.
     #[test]
-    fn housekeeping_wakes_on_the_local_hour() {
-        let india = chrono::FixedOffset::east_opt(5 * 3_600 + 1_800).unwrap();
-        let at = |h, m, s| until_next_hour(india.with_ymd_and_hms(2026, 9, 23, h, m, s).unwrap()).as_secs();
+    fn housekeeping_wakes_on_every_zones_midnight() {
+        let nepal = chrono::FixedOffset::east_opt(5 * 3_600 + 45 * 60).unwrap();
+        let at = |h, m, s| {
+            until_next_quarter(nepal.with_ymd_and_hms(2026, 9, 23, h, m, s).unwrap().with_timezone(&Utc))
+                .as_secs()
+        };
         assert_eq!(at(23, 59, 30), 30, "the midnight pass lands as the date changes");
-        assert_eq!(at(10, 0, 0), 3_600);
+        assert_eq!(at(10, 0, 0), 900);
     }
 
     #[tokio::test]

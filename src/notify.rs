@@ -17,14 +17,14 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Timelike, Utc};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use crate::api::{answer, Admin};
-use crate::{App, Shared};
+use crate::{recurring::Recurring, zone::Zone, App, Shared};
 
 /// One alert. `node` lists the node names it concerns, comma-separated, and is
 /// empty for a sign-in.
@@ -172,9 +172,11 @@ pub fn setting_error(key: &str, value: &str) -> Option<String> {
         "notify_webhook_url" => (!reqwest::Url::parse(value)
             .is_ok_and(|u| matches!(u.scheme(), "http" | "https")))
         .then_some("Webhook URL 必须以 http:// 或 https:// 开头"),
-        "notify_webhook_body" => serde_json::from_str::<Value>(&render(value, &sample(), r#"s"i\te"#, true))
-            .is_err()
-            .then_some("Webhook 请求体填入内容后必须是合法的 JSON，占位符要放在引号里"),
+        "notify_webhook_body" => {
+            serde_json::from_str::<Value>(&render(value, &sample(), r#"s"i\te"#, true, &Zone::System))
+                .is_err()
+                .then_some("Webhook 请求体填入内容后必须是合法的 JSON，占位符要放在引号里")
+        }
         _ => return Some(format!("没有这个设置项：{key}")),
     };
     problem.map(Into::into)
@@ -211,8 +213,8 @@ fn parse_headers(text: &str) -> Result<Vec<(HeaderName, HeaderValue)>, String> {
 /// Substitutes the placeholders in a single pass, JSON-escaping each value when
 /// `json` is set so it is valid inside a string literal. A second pass would also
 /// substitute placeholders contained in the inserted values, such as a node name.
-fn render(template: &str, note: &Note, site: &str, json: bool) -> String {
-    let time = clock(note.time);
+fn render(template: &str, note: &Note, site: &str, json: bool, zone: &Zone) -> String {
+    let time = clock_in(note.time, zone);
     let fields = [
         ("{{event}}", note.event),
         ("{{node}}", note.node.as_str()),
@@ -310,12 +312,13 @@ fn client() -> &'static reqwest::Client {
 
 async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> {
     let site = site_name(app);
+    let zone = app.db.hub_zone();
     let request = match channel {
         // Plain text: under a parse mode Telegram rejects a message whose node
         // name happens to contain markup.
         Channel::Telegram { token, chat, text } => client()
             .post(format!("https://api.telegram.org/bot{token}/sendMessage"))
-            .json(&json!({"chat_id": chat, "text": render(text, note, &site, false)})),
+            .json(&json!({"chat_id": chat, "text": render(text, note, &site, false, &zone)})),
         Channel::Webhook { url, headers, body } => {
             // `insert` into one map: `RequestBuilder::header` and `HeaderMap::extend`
             // both append, which would send a configured Content-Type alongside the
@@ -330,7 +333,7 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> 
             for (name, value) in headers {
                 map.insert(name, value);
             }
-            client().post(url).headers(map).body(render(body, note, &site, true))
+            client().post(url).headers(map).body(render(body, note, &site, true, &zone))
         }
     };
     // The URL is stripped from the error: Telegram's carries the bot token and a
@@ -603,31 +606,35 @@ pub fn renewed(app: &App, items: Vec<(&str, String)>) {
 /// window. The date is stored once sent, so a restart does not repeat it, and
 /// not while no channel is configured, so one configured later that day still
 /// receives the digest.
-pub fn expiry_digest(app: &App, now: DateTime<Local>) -> Result<Option<Note>> {
+pub fn expiry_digest(app: &App, now: DateTime<impl TimeZone>) -> Result<Option<Note>> {
+    let now = now.with_timezone(&Utc);
     let days = number(app, "notify_expiry");
-    let today = now.date_naive();
+    let hub = app.db.hub_zone();
+    let local = hub.local(now);
+    let today = local.date_naive();
     if days == 0
-        || now.hour() < 9
+        || local.hour() < 9
         || app.db.get("notify_expiry_sent") == Some(today.to_string())
         || channels(app).is_empty()
     {
         return Ok(None);
     }
-    let mut soon: Vec<(NaiveDate, String)> = app
+    let mut soon: Vec<(NaiveDate, i64, String)> = app
         .db
         .nodes()?
         .into_iter()
         .filter_map(|n| {
             let date = n.expires_at.as_deref()?.parse::<NaiveDate>().ok()?;
-            (0..=days).contains(&(date - today).num_days()).then_some((date, n.name))
+            let left = (date - Zone::billing(&n.billing_timezone, &hub).date(now)).num_days();
+            (0..=days).contains(&left).then_some((date, left, n.name))
         })
         .collect();
     soon.sort();
     app.db.set("notify_expiry_sent", &today.to_string())?;
     let items = soon
         .iter()
-        .map(|(date, name)| {
-            let left = match (*date - today).num_days() {
+        .map(|(date, left, name)| {
+            let left = match *left {
                 0 => "今天到期".into(),
                 d => format!("还剩 {d} 天"),
             };
@@ -685,14 +692,59 @@ pub struct Watch {
 
 pub async fn watch(app: Shared) {
     let mut watch = Watch::default();
-    let mut ticker = tokio::time::interval(SWEEP);
+    // A sweep that cannot read the database fails every 30 s until it can.
+    let failures = Recurring::new("the notification sweep");
+    let mut pace = Pace::new();
     loop {
-        ticker.tick().await;
+        let steady = pace.next().await;
+        let now = Utc::now().timestamp();
         // Synchronous database work, kept off the runtime threads like a report.
-        match tokio::task::block_in_place(|| sweep(&app, &mut watch, Utc::now().timestamp())) {
-            Ok(notes) => notes.into_iter().for_each(|note| send(&app, note)),
-            Err(e) => warn!("notification sweep failed: {e:#}"),
+        match tokio::task::block_in_place(|| sweep_at(&app, &mut watch, now, steady)) {
+            Ok(notes) => {
+                failures.succeeded();
+                notes.into_iter().for_each(|note| send(&app, note));
+            }
+            Err(e) => {
+                failures.failed(e.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()), &e);
+            }
         }
+    }
+}
+
+/// The sweep schedule and the clock absences are timed on, which counts
+/// `SWEEP` per sweep run rather than reading the time. A hub started before
+/// NTP corrects a clock running hours fast, as an RTC kept in local time reads,
+/// would otherwise date absences hours ahead and hold its offline alerts back
+/// by the correction as well as the grace period. A stall, as a vacuum holding
+/// the database for minutes, also keeps agents from reconnecting: timed by any
+/// clock, a node away when the stall began would pass the grace period the
+/// moment it ends and be announced offline seconds before it is back. Counted
+/// in sweeps, a stall adds one sweep, so it delays a real offline alert by its
+/// length, as a hub restart does.
+///
+/// Each sweep runs a whole `SWEEP` after the last one ended, not on a fixed
+/// grid. A held-up sweep takes its online list on release, so a node lost
+/// during the stall is first seen absent then; a sweep run sooner after it
+/// would count `SWEEP` toward the grace period for less time than that.
+struct Pace {
+    sweeps: i64,
+}
+
+impl Pace {
+    fn new() -> Self {
+        Self { sweeps: 0 }
+    }
+
+    /// Waits for the next sweep and returns its time in seconds on the sweep
+    /// clock. Sweeps lie exactly `SWEEP` apart on it, so a grace period of
+    /// whole sweeps is never cut short by a rounded second.
+    async fn next(&mut self) -> i64 {
+        if self.sweeps > 0 {
+            tokio::time::sleep(SWEEP).await;
+        }
+        let at = self.sweeps * SWEEP.as_secs() as i64;
+        self.sweeps += 1;
+        at
     }
 }
 
@@ -708,9 +760,10 @@ pub async fn watch(app: Shared) {
 /// silent in both directions. Nothing is recorded as announced while no channel
 /// is configured, so configuring one afterwards still reports nodes already down
 /// and traffic already past a step.
-fn sweep(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
-    let online: HashSet<i64> = app.agents.read().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+fn sweep_at(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note>> {
     let nodes = app.db.nodes()?;
+    let online: HashSet<i64> = app.agents.read().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+    let zone = app.db.hub_zone();
     // A deleted node's id is never issued again (`db::next_id`); this only
     // keeps the maps from growing with deleted nodes.
     let ids: HashSet<i64> = nodes.iter().map(|n| n.id).collect();
@@ -721,8 +774,8 @@ fn sweep(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
     let (mut down, mut up) = (Vec::new(), Vec::new());
     for node in &nodes {
         if online.contains(&node.id) {
-            if watch.absent.remove(&node.id).is_some_and(|since| now - since >= grace) {
-                watch.returned.insert(node.id, now);
+            if watch.absent.remove(&node.id).is_some_and(|since| steady - since >= grace) {
+                watch.returned.insert(node.id, steady);
             }
             if node.down_since > 0 {
                 app.db.set_down_since(node.id, 0)?;
@@ -735,12 +788,12 @@ fn sweep(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
         if node.last_seen == 0 {
             continue;
         }
-        let since = *watch.absent.entry(node.id).or_insert(now);
+        let since = *watch.absent.entry(node.id).or_insert(steady);
         let flapping = watch.returned.get(&node.id).is_some_and(|back| since - back < FLAP_WINDOW);
         let wait = if flapping { FLAP_GRACE } else { grace };
-        if armed && node.notify && node.down_since == 0 && now - since >= wait {
+        if armed && node.notify && node.down_since == 0 && steady - since >= wait {
             app.db.set_down_since(node.id, node.last_seen)?;
-            down.push((node.name.as_str(), format!("最后上报 {}", clock(node.last_seen))));
+            down.push((node.name.as_str(), format!("最后上报 {}", clock_in(node.last_seen, &zone))));
         }
     }
     let mut notes: Vec<Note> = [batch("offline", "🔴", "离线", down), batch("online", "🟢", "恢复在线", up)]
@@ -759,8 +812,8 @@ fn sweep(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
                 }
             // A machine that is down altogether has its own offline alert above.
             } else if online.contains(&node.id) {
-                let (since, told) = watch.silent.entry(node.id).or_insert((now, false));
-                if armed && node.notify && !*told && now - *since >= grace {
+                let (since, told) = watch.silent.entry(node.id).or_insert((steady, false));
+                if armed && node.notify && !*told && steady - *since >= grace {
                     *told = true;
                     lost.push((node.name.as_str(), "监控在线，但管理组件已停止上报".to_owned()));
                 }
@@ -825,8 +878,8 @@ fn sweep(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
         let share = used as i128 * 100 / node.traffic_limit as i128;
         let detail = format!(
             "已用 {share}%，{} / {}（{mode}），本期自 {} 起",
-            gib(used),
-            gib(node.traffic_limit),
+            traffic_gb(used, node.traffic_base),
+            traffic_gb(node.traffic_limit, node.traffic_base),
             t.month_start
         );
         metered.push((node.name.as_str(), detail));
@@ -859,13 +912,19 @@ fn site_name(app: &App) -> String {
 
 /// Hub-local time with its offset: a hub in a container commonly runs on UTC
 /// while its operator reads local time.
-fn clock(ts: i64) -> String {
-    Local.timestamp_opt(ts, 0).single().map(|t| t.format("%m-%d %H:%M %:z").to_string()).unwrap_or_default()
+fn clock_in(ts: i64, zone: &Zone) -> String {
+    DateTime::from_timestamp(ts, 0)
+        .map(|t| zone.local(t).format("%m-%d %H:%M %:z").to_string())
+        .unwrap_or_default()
 }
 
-/// GiB, labelled GB as in the panel.
-fn gib(bytes: i64) -> String {
-    format!("{:.2} GB", bytes as f64 / (1u64 << 30) as f64)
+fn traffic_gb(bytes: i64, base: u32) -> String {
+    format!("{:.2} GB", bytes as f64 / f64::from(base).powi(3))
+}
+
+#[cfg(test)]
+fn sweep(app: &App, watch: &mut Watch, now: i64) -> Result<Vec<Note>> {
+    sweep_at(app, watch, now, now)
 }
 
 #[cfg(test)]
@@ -873,6 +932,7 @@ mod tests {
     use super::*;
     use crate::agent_ws::Agent;
     use crate::db::{Db, Node, NodePatch, TrafficPatch};
+    use chrono::TimeZone;
 
     fn app() -> App {
         App::for_test(Db::open(":memory:").unwrap())
@@ -915,6 +975,7 @@ mod tests {
             &sample(),
             r#"my "hub""#,
             true,
+            &Zone::System,
         );
         let parsed: Value = serde_json::from_str(&body).unwrap();
         // Single pass: the title's own "{{message}}" is text, not a placeholder.
@@ -925,7 +986,7 @@ mod tests {
         assert_eq!(parsed["x"], "{{other}}", "an unknown placeholder is left as written");
         // Telegram's text is not JSON: the same values arrive unescaped.
         assert_eq!(
-            render("[{{site}}] {{node}}\n{{message}}", &sample(), "hub", false),
+            render("[{{site}}] {{node}}\n{{message}}", &sample(), "hub", false, &Zone::System),
             "[hub] a\"b\\c\nline\nline"
         );
 
@@ -1359,7 +1420,7 @@ mod tests {
     #[test]
     fn the_expiry_digest_is_sent_once_a_day_from_nine() {
         let app = app();
-        let at = |h| Local.with_ymd_and_hms(2026, 9, 15, h, 0, 0).unwrap();
+        let at = |h| crate::zone::SGT.with_ymd_and_hms(2026, 9, 15, h, 0, 0).unwrap();
         for (name, date) in
             [("later", "2026-09-30"), ("soon", "2026-09-20"), ("today", "2026-09-15"), ("gone", "2026-09-14")]
         {

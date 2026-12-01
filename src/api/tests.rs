@@ -76,7 +76,7 @@ async fn period_history_requires_admin_and_reports_actual_retention() {
     let report: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(report["days"], 3);
     assert_eq!(report["rows"].as_array().unwrap().len(), 3);
-    assert_eq!(report["today"], Local::now().date_naive().to_string());
+    assert_eq!(report["today"], crate::zone::sgt_now().date_naive().to_string());
     assert!(report["summary"].is_null());
 }
 
@@ -421,10 +421,10 @@ async fn a_finished_restore_leaves_no_scratch_file_behind() {
 /// A connected agent holding one report. The receiver is returned because
 /// dropping it closes the channel, which is the signal `reset_token` is tested
 /// for.
-fn connect(app: &App, id: i64, metrics: Value) -> tokio::sync::mpsc::Receiver<String> {
+fn connect(app: &App, id: i64, metrics: Value) -> tokio::sync::mpsc::Receiver<()> {
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     let mut agent = crate::agent_ws::Agent::new(7, tx);
-    agent.metrics = metrics;
+    agent.metrics = serde_json::from_value(metrics).unwrap();
     agent.last_seen = Utc::now().timestamp();
     app.agents.write().unwrap().insert(id, agent);
     rx
@@ -959,7 +959,7 @@ fn days_to_expiry_follow_the_hubs_calendar() {
     let id = node(&app, "a", true);
     let expires_in = || visible_nodes(&app, false).unwrap()[0]["expires_in"].clone();
     assert_eq!(expires_in(), Value::Null);
-    let today = Local::now().date_naive();
+    let today = crate::zone::sgt_now().date_naive();
     for days in [3, 0, -1] {
         app.db.set_expiry(id, &(today + chrono::Duration::days(days)).to_string()).unwrap();
         assert_eq!(expires_in(), json!(days));
@@ -1441,8 +1441,8 @@ async fn one_window_stops_registering_at_the_limit() {
 fn a_node_view_carries_traffic_even_while_offline() {
     let app = app();
     let id = node(&app, "n", true);
-    app.db.accumulate(id, "b", (100, 100), Local::now(), None).unwrap();
-    app.db.accumulate(id, "b", (900, 500), Local::now(), None).unwrap();
+    app.db.accumulate(id, "b", (100, 100), crate::zone::sgt_now(), None).unwrap();
+    app.db.accumulate(id, "b", (900, 500), crate::zone::sgt_now(), None).unwrap();
     app.db.touch_seen(id, 1_700_000_000, &serde_json::Value::Null).unwrap();
 
     let view = &visible_nodes(&app, true).unwrap()[0];

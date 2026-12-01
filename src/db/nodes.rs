@@ -35,6 +35,12 @@ pub struct Node {
     #[serde(default = "one")]
     pub traffic_reset_day: u32,
     #[serde(default)]
+    pub traffic_reset_time: u32,
+    #[serde(default)]
+    pub billing_timezone: String,
+    #[serde(default = "binary_base")]
+    pub traffic_base: u32,
+    #[serde(default)]
     pub hostname: String,
     #[serde(default)]
     pub os: String,
@@ -103,6 +109,10 @@ pub struct Node {
     pub token: String,
 }
 
+fn binary_base() -> u32 {
+    1024
+}
+
 fn yes() -> bool {
     true
 }
@@ -124,6 +134,9 @@ pub struct NodePatch {
     pub traffic_limit: Option<i64>,
     pub traffic_mode: Option<String>,
     pub traffic_reset_day: Option<u32>,
+    pub traffic_reset_time: Option<u32>,
+    pub billing_timezone: Option<String>,
+    pub traffic_base: Option<u32>,
     pub notify: Option<bool>,
     pub country_pin: Option<String>,
     pub ipv4_pin: Option<String>,
@@ -140,7 +153,7 @@ impl Db {
 
     pub fn nodes(&self) -> Result<Vec<Node>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT * FROM node ORDER BY sort, id")?;
+        let mut stmt = conn.prepare_cached(&format!("SELECT {NODE_COLUMNS} FROM node ORDER BY sort, id"))?;
         let rows = stmt.query_map([], |r| Ok(row_to_node(r)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -148,7 +161,8 @@ impl Db {
     pub fn node(&self, id: i64) -> Result<Option<Node>> {
         Ok(self
             .conn()
-            .query_row("SELECT * FROM node WHERE id = ?1", [id], |r| Ok(row_to_node(r)))
+            .prepare_cached(&format!("SELECT {NODE_COLUMNS} FROM node WHERE id = ?1"))?
+            .query_row([id], |r| Ok(row_to_node(r)))
             .optional()?)
     }
 
@@ -167,8 +181,9 @@ impl Db {
             // tie with whatever the last reorder placed first.
             "INSERT INTO node (id, name, token, sort, public, price, currency, billing_cycle,
                                expires_at, remark, traffic_limit, traffic_mode, traffic_reset_day, created_at,
-                               group_name)
-             VALUES (?14,?1,?2,(SELECT COALESCE(MAX(sort),-1)+1 FROM node),?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                               group_name, traffic_reset_time, billing_timezone, traffic_base)
+             VALUES (?14,?1,?2,(SELECT COALESCE(MAX(sort),-1)+1 FROM node),?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,
+                     ?15,?16,?17)",
             params![
                 n.name,
                 token,
@@ -183,7 +198,10 @@ impl Db {
                 n.traffic_reset_day,
                 Utc::now().timestamp(),
                 n.group,
-                id
+                id,
+                n.traffic_reset_time,
+                n.billing_timezone,
+                if n.traffic_base == 1000 { 1000 } else { 1024 }
             ],
         )?;
         // Only a registration without `--name` arrives unnamed; the panel
@@ -212,7 +230,7 @@ impl Db {
     /// connected with. A capacity absent from `metrics` keeps its stored value.
     pub fn touch_seen(&self, id: i64, ts: i64, metrics: &serde_json::Value) -> Result<()> {
         let n = |k: &str| metrics.get(k).and_then(serde_json::Value::as_i64);
-        self.conn()
+        self.batched()?
             .prepare_cached(
                 "UPDATE node SET last_seen=?2, mem_total=COALESCE(?3,mem_total),
                                  swap_total=COALESCE(?4,swap_total), disk_total=COALESCE(?5,disk_total)
@@ -245,7 +263,10 @@ impl Db {
                                  notify=COALESCE(?13,notify), country_pin=COALESCE(?14,country_pin),
                                  ipv4_pin=COALESCE(?15,ipv4_pin), ipv6_pin=COALESCE(?16,ipv6_pin),
                                  group_name=COALESCE(?17,group_name),
-                                 public_remark=COALESCE(?18,public_remark)
+                                 public_remark=COALESCE(?18,public_remark),
+                                 traffic_reset_time=COALESCE(?19,traffic_reset_time),
+                                 billing_timezone=COALESCE(?20,billing_timezone),
+                                 traffic_base=COALESCE(?21,traffic_base)
                  WHERE id=?1",
             )?;
             for id in ids {
@@ -267,7 +288,10 @@ impl Db {
                     n.ipv4_pin,
                     n.ipv6_pin,
                     n.group,
-                    n.public_remark
+                    n.public_remark,
+                    n.traffic_reset_time,
+                    n.billing_timezone,
+                    n.traffic_base
                 ])?;
                 // Dropping the transaction uncommitted rolls back the nodes
                 // already updated.
@@ -376,7 +400,7 @@ impl Db {
         // to about 60 characters and a CPU model to about 50.
         let s = |k: &str| reported_text(f.get(k).and_then(|v| v.as_str()).unwrap_or(""), 128);
         let n = |k: &str| f.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
-        let conn = self.conn();
+        let conn = self.batched()?;
         conn.execute(
             "UPDATE node SET hostname=?2, os=?3, kernel=?4, arch=?5, virt=?6, cpu_name=?7,
                              cpu_cores=?8, agent_version=?9, ip=?10, ipv4=?11, ipv6=?12, country_ip=?13,
@@ -421,12 +445,9 @@ impl Db {
     /// has landed, or once the node has moved to another address.
     pub fn country_owed(&self, id: i64, source: &str) -> Result<bool> {
         let owed = self
-            .conn()
-            .query_row(
-                "SELECT country = '' FROM node WHERE id=?1 AND country_ip=?2",
-                params![id, source],
-                |r| r.get(0),
-            )
+            .current()
+            .prepare_cached("SELECT country = '' FROM node WHERE id=?1 AND country_ip=?2")?
+            .query_row(params![id, source], |r| r.get(0))
             .optional()?;
         Ok(owed.unwrap_or(false))
     }
@@ -444,46 +465,67 @@ impl Db {
     }
 }
 
+/// The columns [`row_to_node`] reads, in the order it reads them. Selected by
+/// name and read by position: a lookup by name compares against every column of
+/// the row in turn, case-insensitively, which measured 42,000 instructions per
+/// node row and 6% of all the hub executed with 30 nodes reporting each second.
+/// Every read of the node list -- the public page, the live push, each sweep --
+/// maps all rows.
+const NODE_COLUMNS: &str = "id, name, public, sort, price, currency, billing_cycle, expires_at, remark, \
+     public_remark, traffic_limit, traffic_base, traffic_mode, traffic_reset_day, traffic_reset_time, billing_timezone, hostname, os, kernel, arch, virt, cpu_name, \
+     cpu_cores, mem_total, swap_total, disk_total, agent_version, ip, ip_other, ipv4, ipv6, country, country_pin, \
+     group_name, ipv4_pin, ipv6_pin, last_seen, notify, down_since, token";
+
 fn row_to_node(r: &rusqlite::Row<'_>) -> Node {
-    let s = |i: &str| r.get::<_, String>(i).unwrap_or_default();
-    let n = |i: &str| r.get::<_, i64>(i).unwrap_or(0);
-    Node {
-        id: n("id"),
-        name: s("name"),
-        public: r.get::<_, bool>("public").unwrap_or(true),
-        sort: n("sort"),
-        price: r.get::<_, f64>("price").unwrap_or(0.0),
-        currency: s("currency"),
-        billing_cycle: s("billing_cycle"),
-        expires_at: r.get::<_, Option<String>>("expires_at").unwrap_or(None),
-        remark: s("remark"),
-        public_remark: s("public_remark"),
-        traffic_limit: n("traffic_limit"),
-        traffic_mode: s("traffic_mode"),
-        traffic_reset_day: n("traffic_reset_day") as u32,
-        hostname: s("hostname"),
-        os: s("os"),
-        kernel: s("kernel"),
-        arch: s("arch"),
-        virt: s("virt"),
-        cpu_name: s("cpu_name"),
-        cpu_cores: n("cpu_cores"),
-        mem_total: n("mem_total"),
-        swap_total: n("swap_total"),
-        disk_total: n("disk_total"),
-        agent_version: s("agent_version"),
-        ip: s("ip"),
-        ip_other: s("ip_other"),
-        ipv4: s("ipv4"),
-        ipv6: s("ipv6"),
-        country: s("country"),
-        country_pin: s("country_pin"),
-        group: s("group_name"),
-        ipv4_pin: s("ipv4_pin"),
-        ipv6_pin: s("ipv6_pin"),
-        last_seen: n("last_seen"),
-        notify: n("notify") != 0,
-        down_since: n("down_since"),
-        token: s("token"),
-    }
+    // A struct expression evaluates its fields in the order written, which is
+    // the order of NODE_COLUMNS.
+    let next = std::cell::Cell::new(0);
+    let col = || next.replace(next.get() + 1);
+    let s = || r.get::<_, String>(col()).unwrap_or_default();
+    let n = || r.get::<_, i64>(col()).unwrap_or(0);
+    let node = Node {
+        id: n(),
+        name: s(),
+        public: r.get::<_, bool>(col()).unwrap_or(true),
+        sort: n(),
+        price: r.get::<_, f64>(col()).unwrap_or(0.0),
+        currency: s(),
+        billing_cycle: s(),
+        expires_at: r.get::<_, Option<String>>(col()).unwrap_or(None),
+        remark: s(),
+        public_remark: s(),
+        traffic_limit: n(),
+        // 1024 for anything but 1000, so no stored value divides by another.
+        traffic_base: if n() == 1000 { 1000 } else { 1024 },
+        traffic_mode: s(),
+        traffic_reset_day: n() as u32,
+        traffic_reset_time: n() as u32,
+        billing_timezone: s(),
+        hostname: s(),
+        os: s(),
+        kernel: s(),
+        arch: s(),
+        virt: s(),
+        cpu_name: s(),
+        cpu_cores: n(),
+        mem_total: n(),
+        swap_total: n(),
+        disk_total: n(),
+        agent_version: s(),
+        ip: s(),
+        ip_other: s(),
+        ipv4: s(),
+        ipv6: s(),
+        country: s(),
+        country_pin: s(),
+        group: s(),
+        ipv4_pin: s(),
+        ipv6_pin: s(),
+        last_seen: n(),
+        notify: n() != 0,
+        down_since: n(),
+        token: s(),
+    };
+    debug_assert_eq!(next.get(), r.as_ref().column_count(), "row_to_node reads every column of NODE_COLUMNS");
+    node
 }

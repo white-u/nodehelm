@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { memo, useEffect, useMemo, useState } from "react"
 import {
   Area, AreaChart, Brush, CartesianGrid, ComposedChart, Line, ResponsiveContainer,
   Tooltip, XAxis, YAxis, type DotItemDotProps,
@@ -9,9 +9,10 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Country, Status } from "@/components/NodeCard"
 import { api, type Node } from "@/lib/api"
 import {
-  axisBytes, axisTop, bytes, clockFor, cycle, despike, quarters, cpuName, FOREVER, money, osName, rate, RATE_FLOOR,
+  axisBytes, axisTop, baseOf, bytes, clockFor, cycle, despike, quarters, cpuName, FOREVER, money, osName, rate, RATE_FLOOR,
   rateAxis, tickClock, timeTicks, windows, withGaps,
 } from "@/lib/format"
+import { cn } from "@/lib/utils"
 
 type Point = {
   ts: number
@@ -47,6 +48,8 @@ type Probes = Record<string, string>
  */
 type Loss = Record<string, number>
 
+type History = { metrics: Point[]; ping: PingPoint[]; probes: Probes; loss?: Loss }
+
 const AXIS = { stroke: "currentColor", fontSize: 11, tickLine: false, axisLine: false }
 
 // No grow-in animation: it would spend 1.5 s drawing a line across the panel on
@@ -68,10 +71,56 @@ const RESOURCE_SERIES = {
 // Nor does the tooltip slide. Entering a chart at its right edge, it appears
 // beside the cursor first and would glide 400 ms back within the chart,
 // overhanging the page by up to 140 px and flashing a horizontal scrollbar.
+//
+// Painted in the card's colours: recharts draws a white box, on which the dark
+// palette's near-white series would measure 1.2:1. `backgroundColor` rather
+// than the shorthand, so it replaces recharts' own key instead of sitting beside
+// it. The entries take the text colour rather than their series' grey, the
+// lighter of which fall short of 4.5:1 as text; where a chart has several
+// series, `swatched` puts each line's mark beside its entry instead.
 const TOOLTIP = {
   isAnimationActive: false,
   labelFormatter: (ts: unknown) => new Date(Number(ts)).toLocaleString("zh-CN"),
-  contentStyle: { fontSize: 12 },
+  contentStyle: {
+    fontSize: 12,
+    backgroundColor: "var(--color-card)",
+    color: "var(--color-card-foreground)",
+    border: "1px solid var(--color-border)",
+    borderRadius: "var(--radius)",
+  },
+  itemStyle: { color: "var(--color-card-foreground)" },
+}
+
+/** A short stroke in a line's shade and dash, the mark every legend and tooltip entry uses. */
+function Swatch({ stroke, dash, className }: { stroke: string; dash?: string; className?: string }) {
+  return (
+    <svg
+      width="14"
+      height="6"
+      fill="none"
+      stroke={stroke}
+      strokeDasharray={dash}
+      strokeWidth="2"
+      className={cn("inline-block shrink-0 align-middle", className)}
+      aria-hidden
+    >
+      <line x1="0" y1="3" x2="14" y2="3" />
+    </svg>
+  )
+}
+
+/**
+ * A tooltip entry led by its line's mark. recharts draws a name only when it is
+ * plain text, so the mark, name and value travel together as the value.
+ */
+function swatched(text: string, name: unknown, stroke: unknown, dash?: string): [React.ReactNode, undefined] {
+  return [
+    <span key="entry" className="inline-flex items-center gap-1.5">
+      <Swatch stroke={String(stroke)} dash={dash} />
+      {String(name)} : {text}
+    </span>,
+    undefined,
+  ]
 }
 
 // One width for every stacked panel's value axis. Sized to their own labels --
@@ -162,13 +211,82 @@ function Fact({ label, value }: { label: string; value?: string | number | null 
   )
 }
 
+export function NodeDetail({ node, historyDays }: { node: Node; historyDays: number }) {
+  const m = node.metrics
+  return (
+    <div className="space-y-4">
+      {/* Wraps below the name on a phone, where the badges beside it would
+          leave a 320px screen two characters of it. */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <Country node={node} />
+          <h2 className="truncate text-lg font-medium" title={node.name}>{node.name}</h2>
+        </div>
+        <Status node={node} />
+        {node.agent_version && (
+          <Badge className="font-normal">
+            agent {node.agent_version}
+          </Badge>
+        )}
+      </div>
+
+      {/* One flat grid of facts: one machine's spec sheet, where a box around
+          a single topic would be just a box. Three across at lg, two at md, one
+          on a phone -- a kernel version or a CPU model needs about 270px to
+          stay whole. */}
+      <dl className="grid gap-x-6 gap-y-3 md:grid-cols-2 lg:grid-cols-3">
+        <Fact label="系统" value={[osName(node.os), node.kernel].filter(Boolean).join(" · ")} />
+        <Fact
+          label="CPU"
+          value={node.cpu_name ? `${cpuName(node.cpu_name)} × ${node.cpu_cores}` : `${node.cpu_cores} 核`}
+        />
+        <Fact label="内存 / 硬盘" value={`${bytes(node.mem_total)} / ${bytes(node.disk_total)}`} />
+        <Fact
+          label="架构"
+          value={[node.arch, node.virt !== "none" ? node.virt : "", m ? `${m.procs} 进程` : ""]
+            .filter(Boolean)
+            .join(" · ")}
+        />
+        <Fact label="今日流量" value={`↓ ${bytes(node.day_rx, undefined, baseOf(node))} · ↑ ${bytes(node.day_tx, undefined, baseOf(node))}`} />
+        <Fact
+          label="续费"
+          value={[
+            node.price > 0
+              ? `${money(node.price, node.currency)} / ${cycle(node.billing_cycle)}`
+              : "免费",
+            node.expires_at ? `${node.expires_at} 到期` : FOREVER,
+          ].join(" · ")}
+        />
+      </dl>
+
+      {node.remark && (
+        <p className="rounded-md bg-muted px-3 py-2 text-sm whitespace-pre-wrap">{node.remark}</p>
+      )}
+
+      <NodeHistory nodeId={node.id} historyDays={historyDays} memTotal={node.mem_total} diskTotal={node.disk_total} />
+    </div>
+  )
+}
+
 /**
+ * A node's history: the two tabs, their windows and their charts. Memoised on
+ * plain values, so the live frame that replaces the node every two seconds
+ * re-renders only the facts above it rather than the tabs and charts below,
+ * whose data it leaves unchanged. Re-rendering them on every frame would cost the page 47 ms
+ * per frame against 5.5 at 200 nodes in desktop Chromium, and 247 against 22
+ * with its CPU slowed fourfold.
+ *
  * `historyDays` is how far back the hub keeps history. Both tabs offer every
  * window within it: up to a day each ping is on the latency chart, and past it a
  * point is a bucket -- its median, the range its answers spanned and the share
  * lost -- which over a month shows a route's evening pattern a day cannot.
  */
-export function NodeDetail({ node, historyDays }: { node: Node; historyDays: number }) {
+const NodeHistory = memo(function NodeHistory({ nodeId, historyDays, memTotal, diskTotal }: {
+  nodeId: number
+  historyDays: number
+  memTotal: number
+  diskTotal: number
+}) {
   const ranges = useMemo(() => windows(historyDays), [historyDays])
   const [tab, setTab] = useState<(typeof TABS)[number]["key"]>("resources")
   // Each tab keeps its own range: a 7-day trend and a 1-hour trace answer
@@ -179,29 +297,42 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
   // Probes switched off. Hiding a slow one is what makes the fast ones readable,
   // as the axis rescales to what remains.
   const [hiddenProbes, setHiddenProbes] = useState<number[]>([])
-  const [data, setData] = useState<{ metrics: Point[]; ping: PingPoint[]; probes: Probes; loss?: Loss } | null>(null)
-  // Retained rather than folded into an empty result: a refused request and an
-  // empty window are different answers, and the hub has reason to refuse this one
-  // -- it caps how many history windows it builds concurrently. Rendered as an
-  // empty window, a 503 would misdirect the reader.
-  const [failed, setFailed] = useState("")
   const [attempt, setAttempt] = useState(0)
+  const query = `${nodeId}/${hours}/${tab}/${attempt}`
+  // Each answer is held with the request it answers, so the charts never draw
+  // the old range while the new one is in flight, nor an answer that lands after
+  // its request was abandoned.
+  //
+  // `failed` is retained rather than folded into an empty result: a refused
+  // request and an empty window are different answers, and the hub has reason to
+  // refuse this one -- it caps how many history windows it builds concurrently.
+  // Rendered as an empty window, a 503 would misdirect the reader.
+  const [answer, setAnswer] = useState<{ query: string; data: History; failed: string } | null>(null)
+  const data = answer?.query === query ? answer.data : null
+  const failed = answer?.query === query ? answer.failed : ""
   // Where the brush has been dragged, so the axis reticks for the visible span
-  // rather than retaining the whole window's ticks.
-  const [zoom, setZoom] = useState<[number, number] | null>(null)
+  // rather than retaining the whole window's ticks. A new request starts unzoomed.
+  const [zoomed, setZoomed] = useState<{ query: string; range: [number, number] } | null>(null)
+  const zoom = zoomed?.query === query ? zoomed.range : null
   // Where the chart begins on screen, so its height can occupy the remainder.
   const [chartTop, setChartTop] = useState(0)
+  const [chartColumn, setChartColumn] = useState<HTMLDivElement | null>(null)
+  // Re-measured whenever anything above the column moves it, which this
+  // component does not render and so cannot see: the facts grid reflowing on a
+  // rotation, the header rewrapping when the status flips, the page's error line
+  // appearing. Each of those resizes one of the column's ancestors. `+ scrollY`,
+  // because getBoundingClientRect is measured from the viewport and a scrolled
+  // page would otherwise read a top that has moved.
+  useEffect(() => {
+    if (!chartColumn) return
+    const measure = () => setChartTop(chartColumn.getBoundingClientRect().top + scrollY)
+    const observer = new ResizeObserver(measure)
+    for (let el = chartColumn.parentElement; el; el = el.parentElement) observer.observe(el)
+    return () => observer.disconnect()
+  }, [chartColumn])
 
   useEffect(() => {
     let active = true
-    // The charts must not continue drawing the old range while the new one is in
-    // flight.
-    // oxlint-disable-next-line react/set-state-in-effect
-    setData(null)
-    // oxlint-disable-next-line react/set-state-in-effect
-    setZoom(null)
-    // oxlint-disable-next-line react/set-state-in-effect
-    setFailed("")
     // What this screen can resolve, in device pixels, which is the unit the line
     // is drawn in: a 1280-wide retina panel has 2560 of them for a day of minutes.
     // Read here rather than from a ref, since the hub only thins further, an
@@ -212,21 +343,17 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
     // to two thirds of every response and was never drawn.
     const points = Math.round(globalThis.innerWidth * (globalThis.devicePixelRatio || 1))
     const series = tab === "latency" ? "ping" : "metrics"
-    api<{ metrics: Point[]; ping: PingPoint[]; probes: Probes; loss?: Loss }>(
-      `/nodes/${node.id}/metrics?hours=${hours}&points=${points}&series=${series}`,
-    )
-      .then((next) => { if (active) setData(next) })
+    api<History>(`/nodes/${nodeId}/metrics?hours=${hours}&points=${points}&series=${series}`)
+      .then((next) => { if (active) setAnswer({ query, data: next, failed: "" }) })
       .catch((e: Error) => {
-        if (active) { setFailed(e.message); setData({ metrics: [], ping: [], probes: {} }) }
+        if (active) setAnswer({ query, data: { metrics: [], ping: [], probes: {} }, failed: e.message })
       })
     return () => { active = false }
-  }, [node.id, hours, tab, attempt])
+  }, [query, nodeId, hours, tab])
 
-  const m = node.metrics
   // One series per probe that reported, labelled from the names the samples
-  // arrived with. Memoised, as are the two below: the node prop changes every few
-  // seconds as live metrics arrive, and rebuilding the chart's data array on those
-  // renders would reset the brush.
+  // arrived with. Memoised, as are the two below: rebuilding the chart's data
+  // array on a render that leaves the data as it was would reset the brush.
   const pingSeries = useMemo(
     () =>
       [...new Set((data?.ping ?? []).map((p) => p.task_id))]
@@ -315,10 +442,8 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
   // change, which they do not. Hiding a probe or enabling despiking therefore
   // selects a `dataKey` rather than rebuilding the array.
   const pingRows = useMemo(() => {
-    const rows = new Map<
-      number,
-      { ts: number } & Record<string, number | [number, number] | null>
-    >()
+    type Row = { ts: number } & Record<string, number | [number, number] | null>
+    const rows = new Map<number, Row>()
     for (const s of pingSeries) {
       const windowSize = despikeWindow(s.points)
       const smoothed = despike(s.points.map((p) => p.latency), windowSize)
@@ -329,7 +454,7 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
       const lo = despike(s.points.map((p) => p.band?.[0] ?? p.latency), windowSize)
       const hi = despike(s.points.map((p) => p.band?.[1] ?? p.latency), windowSize)
       s.points.forEach((p, i) => {
-        const row = rows.get(p.ts) ?? { ts: p.ts * 1_000 }
+        const row: Row = rows.get(p.ts) ?? { ts: p.ts * 1_000 }
         row[`t${s.id}`] = p.latency
         row[`s${s.id}`] = smoothed[i]
         row[`l${s.id}`] = p.loss ?? 0
@@ -373,55 +498,7 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
   }
 
   return (
-    <div className="space-y-4">
-      {/* Wraps below the name on a phone, where the badges beside it would
-          leave a 320px screen two characters of it. */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <div className="flex min-w-0 items-center gap-2">
-          <Country node={node} />
-          <h2 className="truncate text-lg font-medium" title={node.name}>{node.name}</h2>
-        </div>
-        <Status node={node} />
-        {node.agent_version && (
-          <Badge className="font-normal">
-            agent {node.agent_version}
-          </Badge>
-        )}
-      </div>
-
-      {/* One flat grid of facts: one machine's spec sheet, where a box around
-          a single topic would be just a box. Three across at lg, two at md, one
-          on a phone -- a kernel version or a CPU model needs about 270px to
-          stay whole. */}
-      <dl className="grid gap-x-6 gap-y-3 md:grid-cols-2 lg:grid-cols-3">
-        <Fact label="系统" value={[osName(node.os), node.kernel].filter(Boolean).join(" · ")} />
-        <Fact
-          label="CPU"
-          value={node.cpu_name ? `${cpuName(node.cpu_name)} × ${node.cpu_cores}` : `${node.cpu_cores} 核`}
-        />
-        <Fact label="内存 / 硬盘" value={`${bytes(node.mem_total)} / ${bytes(node.disk_total)}`} />
-        <Fact
-          label="架构"
-          value={[node.arch, node.virt !== "none" ? node.virt : "", m ? `${m.procs} 进程` : ""]
-            .filter(Boolean)
-            .join(" · ")}
-        />
-        <Fact label="今日流量" value={`↓ ${bytes(node.day_rx)} · ↑ ${bytes(node.day_tx)}`} />
-        <Fact
-          label="续费"
-          value={[
-            node.price > 0
-              ? `${money(node.price, node.currency)} / ${cycle(node.billing_cycle)}`
-              : "免费",
-            node.expires_at ? `${node.expires_at} 到期` : FOREVER,
-          ].join(" · ")}
-        />
-      </dl>
-
-      {node.remark && (
-        <p className="rounded-md bg-muted px-3 py-2 text-sm whitespace-pre-wrap">{node.remark}</p>
-      )}
-
+    <>
       <div className="space-y-2 border-t pt-4">
         <div className="flex gap-1">
           {TABS.map((t) => (
@@ -474,13 +551,7 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
           // of chips on a desktop and two on a phone, so any fixed reservation is
           // wrong on one of them.
           <div
-            // `+ scrollY`, because getBoundingClientRect is measured from the
-            // viewport and this callback runs on every render; a live node
-            // re-renders every two seconds, so a scrolled page would re-derive the
-            // height from a top that has moved.
-            ref={(el) => {
-              if (el) setChartTop(el.getBoundingClientRect().top + scrollY)
-            }}
+            ref={setChartColumn}
             style={
               chartTop
                 ? { height: `calc(100svh - ${Math.round(chartTop)}px - 1rem)` }
@@ -520,7 +591,8 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
                       // milliseconds the hub stores.
                       formatter={(v, name, item) => {
                         const loss = Number(item?.payload?.[`l${String(item.dataKey).slice(1)}`] ?? 0)
-                        return [`${Math.round(Number(v))} ms${loss > 0 ? ` · 丢 ${loss}%` : ""}`, name]
+                        const dash = style(Number(String(item.dataKey).slice(1))).dash
+                        return swatched(`${Math.round(Number(v))} ms${loss > 0 ? ` · 丢 ${loss}%` : ""}`, name, item?.color, dash)
                       }}
                     />
                     {/* Behind the line, the range that bucket's answers
@@ -565,7 +637,7 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
                       tickFormatter={clockFor(hours)}
                       className="fill-muted"
                       stroke="var(--color-muted-foreground)"
-                      onChange={(r) => setZoom([r.startIndex ?? 0, r.endIndex ?? pingRows.length - 1])}
+                      onChange={(r) => setZoomed({ query, range: [r.startIndex ?? 0, r.endIndex ?? pingRows.length - 1] })}
                     />
                   </ComposedChart>
                 </ResponsiveContainer>
@@ -587,27 +659,19 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
                       onClick={() =>
                         setHiddenProbes((h) => (shown ? [...h, s.id] : h.filter((id) => id !== s.id)))
                       }
-                      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-opacity ${
-                        shown ? "" : "opacity-40"
-                      }`}
+                      // Switched off in the muted text colour rather than faded
+                      // as a whole: at 40% opacity the name would measure 2.6:1.
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors",
+                        !shown && "text-muted-foreground",
+                      )}
                     >
-                      {/* The swatch carries the same shade and dash as the line. */}
-                      <svg width="14" height="6" className="shrink-0" aria-hidden>
-                        <line
-                          x1="0"
-                          y1="3"
-                          x2="14"
-                          y2="3"
-                          stroke={style(s.id).stroke}
-                          strokeDasharray={style(s.id).dash}
-                          strokeWidth="2"
-                        />
-                      </svg>
+                      <Swatch stroke={style(s.id).stroke} dash={style(s.id).dash} className={cn(!shown && "opacity-40")} />
                       {s.name}
                       {/* The line is only what answered, so a probe dropping
                           half its packets draws like a healthy one. */}
                       {s.loss > 0 && (
-                        <span className="tnum opacity-60">
+                        <span className="tnum text-muted-foreground">
                           丢 {s.loss < 1 ? "<1" : Math.round(s.loss)}%
                         </span>
                       )}
@@ -639,12 +703,12 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
               own maximum, which is what an area chart does by default, puts
               127 MB of a 457 MB box at the top of the panel. The size is in the
               title because the axis top is claiming it. */}
-          <Panel title={`内存 · ${bytes(node.mem_total)}`}>
+          <Panel title={`内存 · ${bytes(memTotal)}`}>
             <ResponsiveContainer>
               <AreaChart data={chartRows}>
                 <CartesianGrid strokeDasharray="3 3" className="stroke-border" vertical={false} />
                 <XAxis {...timeAxis(chartRows)} />
-                <YAxis domain={[0, node.mem_total]} ticks={quarters(node.mem_total)} tickFormatter={axisBytes} {...VALUE_AXIS} />
+                <YAxis domain={[0, memTotal]} ticks={quarters(memTotal)} tickFormatter={axisBytes} {...VALUE_AXIS} />
                 <Tooltip {...TOOLTIP} formatter={(v) => bytes(Number(v))} />
                 <Area dataKey="mem_used" name="内存" stroke="var(--color-chart-2)" fill="var(--color-chart-2)" fillOpacity={0.15} {...RESOURCE_SERIES} />
               </AreaChart>
@@ -680,7 +744,7 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
                   formatter={(_, name, item) => {
                     const mean = item?.payload?.[`net_${item.dataKey}`]
                     const top = item?.payload?.[`net_${item.dataKey}_max`]
-                    return [top === undefined ? rate(mean) : `均值 ${rate(mean)} · 峰值 ${rate(top)}`, name]
+                    return swatched(top === undefined ? rate(mean) : `均值 ${rate(mean)} · 峰值 ${rate(top)}`, name, item?.color)
                   }}
                 />
                 {[
@@ -709,12 +773,12 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
           {/* The disk it is filling, for the same reason as memory: a node
               using 2.7% of its disk draws along the top of the panel when the
               axis tracks the window's own maximum. */}
-          <Panel title={`硬盘 · ${bytes(node.disk_total)}`}>
+          <Panel title={`硬盘 · ${bytes(diskTotal)}`}>
             <ResponsiveContainer>
               <AreaChart data={chartRows}>
                 <CartesianGrid strokeDasharray="3 3" className="stroke-border" vertical={false} />
                 <XAxis {...timeAxis(chartRows)} />
-                <YAxis domain={[0, node.disk_total]} ticks={quarters(node.disk_total)} tickFormatter={axisBytes} {...VALUE_AXIS} />
+                <YAxis domain={[0, diskTotal]} ticks={quarters(diskTotal)} tickFormatter={axisBytes} {...VALUE_AXIS} />
                 <Tooltip {...TOOLTIP} formatter={(v) => bytes(Number(v))} />
                 <Area dataKey="disk_used" name="硬盘" stroke="var(--color-chart-2)" fill="var(--color-chart-2)" fillOpacity={0.15} {...RESOURCE_SERIES} />
               </AreaChart>
@@ -722,6 +786,6 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
           </Panel>
         </div>
       )}
-    </div>
+    </>
   )
-}
+})

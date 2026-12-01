@@ -1,18 +1,18 @@
 const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"]
 
-const unitOf = (n: number) => Math.min(Math.floor(Math.log(n) / Math.log(1024)), UNITS.length - 1)
+const unitOf = (n: number, base: number) => Math.min(Math.floor(Math.log(n) / Math.log(base)), UNITS.length - 1)
 
 /**
  * 1024-based, as VPS dashboards and `df` report bytes, but labelled MB/GB the way
  * `df -h` and hosting plans write them. Three significant digits by default. Kept
  * in step with the theme's copy of this file.
  */
-export function bytes(n: number, digits?: number): string {
+export function bytes(n: number, digits?: number, base = 1024): string {
   // `< 1` rather than `< 0`: a fraction of a byte puts `unitOf` at -1 and prints
   // "512 undefined".
   if (!n || n < 1) return "0 B"
-  const i = unitOf(n)
-  const v = n / 1024 ** i
+  const i = unitOf(n, base)
+  const v = n / base ** i
   return `${v.toFixed(i === 0 ? 0 : (digits ?? (v >= 100 ? 0 : v >= 10 ? 1 : 2)))} ${UNITS[i]}`
 }
 
@@ -55,6 +55,25 @@ export function money(amount: number, currency: string): string {
     // unchecked when written through the API.
     return `${currency} ${amount.toFixed(2)}`.trim()
   }
+}
+
+/** Seconds from midnight as HH:MM:SS, and back; an empty or malformed box is midnight. */
+export const clockTime = (seconds: number) =>
+  [seconds / 3600, (seconds % 3600) / 60, seconds % 60].map((n) => String(Math.floor(n)).padStart(2, "0")).join(":")
+export function clockSeconds(text: string): number {
+  const [h = 0, m = 0, s = 0] = text.split(":").map(Number)
+  return [h, m, s].every(Number.isInteger) ? h * 3600 + m * 60 + s : 0
+}
+
+/** `date` (YYYY-MM-DD) plus whole months, a shorter month clamping to its last day as the hub's roll-over does. */
+export function addMonths(date: string, months: number): string {
+  const [y, m, d] = date.split("-").map(Number)
+  const at = new Date(0)
+  // Day 0 of the following month is the last day of the target one.
+  // setUTCFullYear, since Date.UTC would read a year below 100 as 19xx.
+  at.setUTCFullYear(y, m + months, 0)
+  at.setUTCDate(Math.min(d, at.getUTCDate()))
+  return at.toISOString().slice(0, 10)
 }
 
 // The hub stores these lengths under a name and any other as `<n>m`.

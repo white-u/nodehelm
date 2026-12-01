@@ -5,6 +5,7 @@ use super::*;
 /// Settings the panel may read. Secrets are deliberately excluded: the client can
 /// set the GitHub secret but never read it back.
 const READABLE_SETTINGS: &[&str] = &[
+    "timezone",
     "site_name",
     "public_page",
     "github_client_id",
@@ -192,7 +193,10 @@ pub async fn db_backup(_: Admin, State(app): State<Shared>) -> Response {
                 (header::CACHE_CONTROL, "no-store".to_owned()),
                 (
                     header::CONTENT_DISPOSITION,
-                    format!("attachment; filename=\"monitor-{}.db\"", Local::now().format("%Y%m%d-%H%M%S")),
+                    format!(
+                        "attachment; filename=\"monitor-{}.db\"",
+                        app.db.hub_zone().local(Utc::now()).format("%Y%m%d-%H%M%S")
+                    ),
                 ),
             ],
             axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file)),
@@ -426,6 +430,10 @@ pub async fn settings(
     // both stored names.
     out.insert("register_key".into(), json!(app.db.get("register_key").unwrap_or_default()));
     out.insert("register_left".into(), json!(register_left(&app)));
+    out.insert("timezone_default".into(), json!(crate::zone::DEFAULT));
+    out.insert("timezone_offset".into(), json!(app.db.hub_zone().offset(Utc::now()).local_minus_utc()));
+    out.insert("timezones".into(), json!(Zone::names()));
+    out.insert("timezones_unresolved".into(), json!(unresolved_zones(&app)));
     crate::notify::settings(&app, &mut out);
     Json(Value::Object(out))
 }
@@ -443,6 +451,9 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
     // skipped, which would write nothing while the response reported success.
     let Some(value) = value.as_str() else { return Some(format!("设置 {key} 的值格式不对")) };
     match key {
+        "timezone" if Zone::parse(value).is_none() && app.db.get("timezone").as_deref() != Some(value) => {
+            Some(zone_refusal("Hub 时区要填 IANA 时区名，如 Asia/Shanghai；留空为 Asia/Singapore").into())
+        }
         "theme" if !crate::frontend::selectable(app, value) => Some("主题没有安装".into()),
         // Housekeeping clamps whatever it reads, so an unparsable value would be
         // stored, echoed back, and silently mean the default indefinitely.
@@ -506,12 +517,23 @@ pub async fn save_settings(
     };
     let token = random_token();
     let token_hash = sha256(&token);
-    match app.db.save_panel_settings(
-        &caller,
-        &values,
-        password_hash.as_deref(),
-        (&token_hash, session_expiry()),
-    ) {
+    let update = || {
+        app.db.save_panel_settings(
+            &caller,
+            &values,
+            password_hash.as_deref(),
+            (&token_hash, session_expiry()),
+        )
+    };
+    let changes_timezone = map
+        .get("timezone")
+        .and_then(Value::as_str)
+        .is_some_and(|zone| app.db.get("timezone").as_deref().unwrap_or_default() != zone);
+    let saved = if changes_timezone { agent_ws::update_accounting(&app, None, update) } else { update() };
+    if changes_timezone && matches!(&saved, Ok(Some(_))) {
+        invalidate_snapshot(&app);
+    }
+    match saved {
         Ok(Some(true)) => with_cookies(Json(json!({"ok": true})), [session_cookie(&app, &headers, &token)]),
         Ok(Some(false)) => Json(json!({"ok": true})).into_response(),
         Ok(None) => answer(StatusCode::UNAUTHORIZED, "登录已失效，请重新登录"),

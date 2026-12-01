@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { DatabaseSync } from 'node:sqlite'
 import assert from 'node:assert/strict'
 const require=createRequire(process.env.PLAYWRIGHT_PACKAGE??import.meta.url)
 const {chromium}=require('playwright')
@@ -36,15 +37,59 @@ try {
   await createdRow.waitFor();await createdRow.getByRole('button',{name:'安装 Agent',exact:true}).click()
   await page.getByRole('dialog').getByRole('heading',{name:'模块迁移节点',exact:true}).waitFor()
   await page.keyboard.press('Escape')
-  await page.getByRole('row').filter({hasText:'模块迁移节点'}).getByRole('button',{name:'编辑节点',exact:true}).click()
+  // Older hubs allowed billing values that the current write API rejects.
+  const created=(await api('/api/nodes')).nodes[0]
+  const db=new DatabaseSync(directory+'/hub.db')
+  try {
+    db.exec('PRAGMA busy_timeout=5000')
+    db.prepare('UPDATE node SET currency=?, billing_cycle=?, expires_at=? WHERE id=?').run('US$', 'legacy-quarter', '', created.id)
+  } finally {
+    db.close()
+  }
+  await page.waitForFunction(async id=>{
+    const {nodes}=await (await fetch('/api/nodes')).json()
+    return nodes.some(node=>node.id===id&&node.currency==='US$'&&node.billing_cycle==='legacy-quarter')
+  },created.id,{polling:100})
+  await page.reload()
+  await createdRow.getByRole('button',{name:'编辑节点',exact:true}).click()
   dialog=page.getByRole('dialog');await field(dialog,'名称').fill('编辑后的节点')
   await dialog.getByRole('button',{name:'保存',exact:true}).click();await dialog.waitFor({state:'detached'})
-  let nodes=(await api('/api/nodes')).nodes;assert.equal(nodes.length,1);assert.equal(nodes[0].name,'编辑后的节点')
+  const nodes=(await api('/api/nodes')).nodes;assert.equal(nodes.length,1);assert.equal(nodes[0].name,'编辑后的节点')
+  assert.deepEqual([nodes[0].currency,nodes[0].billing_cycle,nodes[0].expires_at],['US$','legacy-quarter',''])
   await page.getByLabel('搜索节点',{exact:true}).fill('不存在的名称')
   assert.equal(await page.getByRole('row').filter({hasText:'编辑后的节点'}).count(),0)
   await page.getByLabel('搜索节点',{exact:true}).fill('')
   await page.getByRole('row').filter({hasText:'编辑后的节点'}).getByRole('button',{name:'续费设置',exact:true}).click()
-  await field(page.getByRole('dialog'),'价格').waitFor();await page.keyboard.press('Escape')
+  dialog=page.getByRole('dialog')
+  await field(dialog,'价格').waitFor()
+  assert.equal(await dialog.getByRole('tab',{name:'计费',exact:true}).getAttribute('aria-selected'),'true')
+  await dialog.getByLabel('到期时间',{exact:true}).fill('2027-01-31')
+  await field(dialog,'价格').fill('12.50')
+  await dialog.getByPlaceholder('USD',{exact:true}).fill('usd')
+  await dialog.getByRole('combobox').click()
+  await page.getByRole('option',{name:'月',exact:true}).click()
+  await dialog.getByLabel('周期长度',{exact:true}).fill('1')
+  await dialog.getByRole('button',{name:'续期',exact:true}).click()
+  assert.equal(await dialog.getByLabel('到期时间',{exact:true}).inputValue(),'2027-02-28')
+  await dialog.getByRole('tab',{name:'流量',exact:true}).click()
+  await dialog.getByLabel('每月额度 (GB)',{exact:true}).fill('2.5')
+  await dialog.getByRole('combobox',{name:'商家计量',exact:true}).click()
+  await page.getByRole('option',{name:'1 GB = 1000 MB',exact:true}).click()
+  await dialog.getByLabel('商家时区',{exact:true}).fill('Asia/Singapore')
+  await dialog.getByLabel('重置时刻',{exact:true}).fill('05:30:17')
+  await dialog.getByText('流量校正',{exact:true}).click()
+  await dialog.getByLabel('本月下行 (GB)',{exact:true}).fill('1.25')
+  await dialog.getByRole('button',{name:'保存',exact:true}).click()
+  await dialog.waitFor({state:'detached'})
+  const billing=(await api('/api/nodes')).nodes[0]
+  assert.deepEqual(
+    [billing.price,billing.currency,billing.billing_cycle,billing.expires_at,billing.traffic_base,billing.traffic_limit,billing.traffic_reset_time,billing.billing_timezone,billing.month_rx],
+    [12.5,'USD','monthly','2027-02-28',1000,2500000000,19817,'Asia/Singapore',1250000000],
+  )
+  const publicNodes=await (await fetch(base+'/api/nodes')).json()
+  assert.equal(publicNodes.nodes[0].traffic_base,1000)
+  assert(!Object.hasOwn(publicNodes.nodes[0],'billing_timezone'))
+  assert(!Object.hasOwn(publicNodes.nodes[0],'traffic_reset_time'))
   await section('延迟','/admin/ping');await page.getByRole('button',{name:'添加监控',exact:true}).click()
   dialog=page.getByRole('dialog');await field(dialog,'名称').fill('模块探测')
   await field(dialog,'目标地址').fill('example.com:443')
@@ -61,8 +106,9 @@ try {
   await page.waitForFunction(async(id)=>(await(await fetch('/api/settings')).json()).notify_latency_nodes===String(id),nodes[0].id)
   assert(!(await api('/api/nodes')).nodes[0].notify,'latency choice leaves offline alerts alone')
   await section('设置','/admin/settings');await field(page,'站点名称').fill('模块化后台')
+  await page.getByLabel('Hub 时区',{exact:true}).fill('Asia/Kathmandu')
   await page.getByRole('button',{name:'保存站点设置',exact:true}).click()
-  await page.waitForFunction(async()=>(await(await fetch('/api/settings')).json()).site_name==='模块化后台')
+  await page.waitForFunction(async()=>{const s=await(await fetch('/api/settings')).json();return s.site_name==='模块化后台'&&s.timezone==='Asia/Kathmandu'&&s.timezone_offset===20700})
   await section('安全','/admin/security');await page.getByRole('heading',{name:'GitHub 单点登录',exact:true}).waitFor()
   await page.getByRole('heading',{name:'登录会话',exact:true}).waitFor();await page.getByText('当前设备',{exact:true}).waitFor()
   await section('数据','/admin/data');await page.getByRole('heading',{name:'数据库',exact:true}).waitFor()

@@ -52,6 +52,7 @@ assert.deepEqual(trafficCorrection(shown, { ...shown, total_rx: "   " }), {})
 assert.deepEqual(trafficCorrection(shown, { ...shown, total_rx: "0" }), { total_rx: 0 })
 assert.deepEqual(trafficCorrection(shown, { ...shown, total_tx: "3" }), { total_tx: 3 * GIB })
 assert.deepEqual(trafficCorrection(shown, shown), {})
+assert.deepEqual(trafficCorrection(shown, { ...shown, total_rx: "1.25" }, 1000 ** 3), { total_rx: 1_250_000_000 })
 // A long IPv6 keeps two groups each side; short ones and IPv4 are left whole,
 // and a :: in what is kept survives.
 assert.equal(shortAddress("2605:52c0:1:ca9:be24:11ff:fe84:2c48"), "2605:52c0…fe84:2c48")

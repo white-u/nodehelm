@@ -14,6 +14,8 @@
 | [agent_ws.rs](agent_ws.rs) | 监控 Agent（[agent/](../agent/README.md)）的 WebSocket／JSON-RPC、连接和读数处理 |
 | [db/](db/mod.rs) | SQLite：`mod.rs` 结构、连接、锁、设置与会话；`migrate.rs` 迁移；`nodes.rs` 节点；`metrics.rs` 流量累计、指标及小时层、探测记录；`backup.rs` 数据库文件、备份、压缩与恢复；`tests.rs` 测试 |
 | [traffic_period.rs](traffic_period.rs) | 四时段归类、扩展表、历史读取与裁剪 |
+| [zone.rs](zone.rs) | Hub 与商家 IANA 时区、夏令时边界换算 |
+| [recurring.rs](recurring.rs) | 持续失败的日志节流与恢复记录 |
 | [management/mod.rs](management/mod.rs) | 管理开关、加密与身份、设置、端口流量与单实例配置导出、各模块快照位置（`module_state`）、路由组合 |
 | [management/enroll.rs](management/enroll.rs) | 登记绑定（核对执行机器与监控 Agent 的 boot ID）、解绑与放弃、组件文件分发 `FILES` 及生成的一行接入脚本 `enroll.sh` |
 | [management/tasks.rs](management/tasks.rs) | 状态读取、面板提交的普通任务（含两步操作中由后台排入的第二步）、组件轮询与回执、快照事件组合（模块事件由各模块提供）、组件静默与操作记录清理 |

@@ -50,6 +50,9 @@ export type Node = {
   traffic_limit: number
   traffic_mode: string
   traffic_reset_day: number
+  traffic_reset_time?: number
+  billing_timezone?: string
+  traffic_base?: 1000 | 1024
   total_rx: number
   total_tx: number
   month_rx: number
@@ -249,11 +252,12 @@ export const GIB = 1024 ** 3
 export function trafficCorrection(
   pristine: Record<string, string>,
   typed: Record<string, string>,
+  gb = GIB,
 ): Record<string, number> {
   return Object.fromEntries(
     Object.entries(changes(pristine, typed))
       .filter(([, value]) => String(value).trim() !== "")
-      .map(([key, value]) => [key, Math.round(Number(value) * GIB)]),
+      .map(([key, value]) => [key, Math.round(Number(value) * gb)]),
   )
 }
 

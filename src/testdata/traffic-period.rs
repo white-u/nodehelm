@@ -1,5 +1,5 @@
 use super::*;
-use chrono::{Days, TimeZone};
+use chrono::{Days, FixedOffset, TimeZone};
 
 fn setup() -> (Db, i64) {
     let db = Db::open(":memory:").unwrap();
@@ -12,18 +12,21 @@ fn setup() -> (Db, i64) {
     (db, node)
 }
 
-fn on(day: NaiveDate, hour: u32, minute: u32, second: u32) -> DateTime<Local> {
-    Local.with_ymd_and_hms(day.year(), day.month(), day.day(), hour, minute, second).single().unwrap()
+fn on(day: NaiveDate, hour: u32, minute: u32, second: u32) -> DateTime<FixedOffset> {
+    crate::zone::SGT
+        .with_ymd_and_hms(day.year(), day.month(), day.day(), hour, minute, second)
+        .single()
+        .unwrap()
 }
 
 fn report(db: &Db, node: i64, days: i64) -> serde_json::Value {
-    serde_json::to_value(db.traffic_periods(node, days, Local::now()).unwrap()).unwrap()
+    serde_json::to_value(db.traffic_periods(node, days, crate::zone::sgt_now()).unwrap()).unwrap()
 }
 
 #[test]
 fn four_periods_follow_sampling_boundaries_and_sum_recorded_bytes() {
     let (db, node) = setup();
-    let day = Local::now().date_naive() - Days::new(1);
+    let day = crate::zone::sgt_now().date_naive() - Days::new(1);
     db.accumulate(node, "boot", (100, 100), on(day, 0, 0, 0), None).unwrap();
     let samples = [
         (0, 0, 1, 0),
@@ -56,10 +59,32 @@ fn four_periods_follow_sampling_boundaries_and_sum_recorded_bytes() {
     assert!(shown["rows"][0]["total"].is_null());
 }
 
+/// The day and period are the hub zone's, whatever the process runs in: a
+/// reading at 02:00 UTC is 10:00 in Singapore, the default, and 19:00 the
+/// day before in Los Angeles.
+#[test]
+fn periods_follow_the_hub_zone() {
+    let (db, node) = setup();
+    let today = crate::zone::sgt_now().date_naive();
+    let at = |zone: &str| {
+        let utc = crate::zone::SGT.from_utc_datetime(&today.and_hms_opt(2, 0, 0).unwrap());
+        db.set("timezone", zone).unwrap();
+        db.accumulate(node, "boot", (0, 0), utc, None).unwrap();
+        db.accumulate(node, "boot", (100, 0), utc, None).unwrap();
+        db.conn().query_row("SELECT day, slot FROM fork_traffic_period", [], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })
+    };
+    assert_eq!(at("").unwrap(), (today.to_string(), 1), "unset is Singapore");
+    db.conn().execute("DELETE FROM fork_traffic_period", []).unwrap();
+    let la = (today - Days::new(1)).to_string();
+    assert_eq!(at("America/Los_Angeles").unwrap(), (la, 2));
+}
+
 #[test]
 fn delayed_old_reading_does_not_become_todays_future_period() {
     let (db, node) = setup();
-    let today = Local::now().date_naive();
+    let today = crate::zone::sgt_now().date_naive();
     let yesterday = today - Days::new(1);
     db.accumulate(node, "boot", (0, 0), on(yesterday, 23, 50, 0), None).unwrap();
     db.accumulate(node, "boot", (100, 100), on(today, 0, 10, 0), None).unwrap();
@@ -74,7 +99,7 @@ fn delayed_old_reading_does_not_become_todays_future_period() {
 #[test]
 fn invalid_period_slots_are_rejected_without_indexing_the_periods() {
     let (db, node) = setup();
-    let now = Local::now();
+    let now = crate::zone::sgt_now();
     db.accumulate(node, "boot", (0, 0), now, None).unwrap();
     db.accumulate(node, "boot", (100, 200), now, None).unwrap();
     db.conn().execute_batch("PRAGMA ignore_check_constraints=ON").unwrap();
@@ -87,7 +112,7 @@ fn invalid_period_slots_are_rejected_without_indexing_the_periods() {
 #[test]
 fn baseline_is_missing_history_but_observed_zero_is_a_record() {
     let (db, node) = setup();
-    let at = Local::now();
+    let at = crate::zone::sgt_now();
     db.accumulate(node, "first", (5000, 7000), at, None).unwrap();
     assert!(report(&db, node, 1)["summary"].is_null());
     db.accumulate(node, "first", (5000, 7000), at, None).unwrap();
@@ -103,7 +128,7 @@ fn baseline_is_missing_history_but_observed_zero_is_a_record() {
 #[test]
 fn unseen_reboot_books_catch_up_bytes_into_its_arrival_period_once() {
     let (db, node) = setup();
-    let day = Local::now().date_naive() - Days::new(1);
+    let day = crate::zone::sgt_now().date_naive() - Days::new(1);
     let seen = on(day, 7, 59, 0);
     db.accumulate(node, "old/iface", (1000, 2000), seen, None).unwrap();
     db.touch_seen(node, seen.timestamp(), &serde_json::Value::Null).unwrap();
@@ -126,7 +151,7 @@ fn unseen_reboot_books_catch_up_bytes_into_its_arrival_period_once() {
 
 #[test]
 fn an_unproven_reboot_or_interface_change_does_not_invent_period_history() {
-    let day = Local::now().date_naive() - Days::new(1);
+    let day = crate::zone::sgt_now().date_naive() - Days::new(1);
     let seen = on(day, 7, 59, 0);
     for (epoch, booted) in [
         ("new/iface", None),
@@ -145,7 +170,7 @@ fn an_unproven_reboot_or_interface_change_does_not_invent_period_history() {
 #[test]
 fn counter_realigning_does_not_invent_zero_in_a_new_period() {
     let (db, node) = setup();
-    let day = Local::now().date_naive() - Days::new(1);
+    let day = crate::zone::sgt_now().date_naive() - Days::new(1);
     db.accumulate(node, "boot", (0, 0), on(day, 7, 50, 0), None).unwrap();
     db.accumulate(node, "boot", (100, 200), on(day, 7, 59, 0), None).unwrap();
     db.accumulate(node, "boot", (10, 20), on(day, 8, 0, 0), None).unwrap();
@@ -160,7 +185,7 @@ fn counter_realigning_does_not_invent_zero_in_a_new_period() {
 #[test]
 fn zero_day_prune_clears_period_history_without_resetting_totals() {
     let (db, node) = setup();
-    let at = Local::now();
+    let at = crate::zone::sgt_now();
     db.accumulate(node, "boot", (0, 0), at, None).unwrap();
     db.accumulate(node, "boot", (100, 200), at, None).unwrap();
     db.prune(0).unwrap();
@@ -171,7 +196,7 @@ fn zero_day_prune_clears_period_history_without_resetting_totals() {
 #[test]
 fn period_failure_rolls_back_baseline_and_retry_books_once() {
     let (db, node) = setup();
-    let at = Local::now();
+    let at = crate::zone::sgt_now();
     db.accumulate(node, "boot", (100, 100), at, None).unwrap();
     db.accumulate(node, "boot", (200, 200), at, None).unwrap();
     db.conn()
@@ -193,7 +218,7 @@ fn period_failure_rolls_back_baseline_and_retry_books_once() {
 #[test]
 fn retention_uses_calendar_days_and_ignores_expired_late_samples() {
     let (db, node) = setup();
-    let today = Local::now().date_naive();
+    let today = crate::zone::sgt_now().date_naive();
     db.set("retention_days", "3").unwrap();
     let old = on(today - Days::new(3), 12, 0, 0);
     db.accumulate(node, "boot", (0, 0), old, None).unwrap();
@@ -215,7 +240,7 @@ fn retention_uses_calendar_days_and_ignores_expired_late_samples() {
 #[test]
 fn deleting_a_node_clears_history_and_a_new_node_gets_a_fresh_id() {
     let (db, node) = setup();
-    let at = Local::now();
+    let at = crate::zone::sgt_now();
     db.accumulate(node, "boot", (0, 0), at, None).unwrap();
     db.accumulate(node, "boot", (100, 200), at, None).unwrap();
     db.delete_node(node).unwrap();
@@ -228,7 +253,7 @@ fn deleting_a_node_clears_history_and_a_new_node_gets_a_fresh_id() {
 #[test]
 fn bucket_saturation_and_wide_summary_stay_nonnegative() {
     let (db, node) = setup();
-    let at = Local::now();
+    let at = crate::zone::sgt_now();
     db.accumulate(node, "boot", (0, 0), at, None).unwrap();
     db.accumulate(node, "boot", (1, 1), at, None).unwrap();
     db.conn().execute("UPDATE fork_traffic_period SET rx=?1,tx=?1", [i64::MAX - 1]).unwrap();
@@ -272,7 +297,7 @@ impl Drop for Scratch {
 #[test]
 fn fork_table_survives_restart_and_old_or_new_backup_restores() {
     let scratch = Scratch::new();
-    let at = Local::now();
+    let at = crate::zone::sgt_now();
     let node = {
         let db = Db::open(&scratch.database()).unwrap();
         let node = db.create_node(&Node { name: "n".into(), ..Default::default() }, "token").unwrap();
@@ -309,7 +334,7 @@ fn backup_refuses_invalid_fork_shapes_and_values_before_live_copy() {
     let scratch = Scratch::new();
     let db = Db::open(&scratch.database()).unwrap();
     let node = db.create_node(&Node { name: "n".into(), ..Default::default() }, "token").unwrap();
-    let at = Local::now();
+    let at = crate::zone::sgt_now();
     db.accumulate(node, "boot", (0, 0), at, None).unwrap();
     db.accumulate(node, "boot", (100, 200), at, None).unwrap();
     for bad in [

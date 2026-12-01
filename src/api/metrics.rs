@@ -46,7 +46,7 @@ pub async fn traffic_periods(
     let Ok(_permit) = HISTORY_GATE.try_acquire() else {
         return answer(StatusCode::SERVICE_UNAVAILABLE, "查询历史的请求太多，稍后再试");
     };
-    let now = Local::now();
+    let now = Utc::now();
     let report = tokio::task::spawn_blocking(move || app.db.traffic_periods(id, window.days, now)).await;
     match report.map_err(anyhow::Error::from).and_then(|r| r) {
         Ok(report) => ([(header::CACHE_CONTROL, "no-store, no-transform")], Json(report)).into_response(),
@@ -229,10 +229,21 @@ fn current<T>(app: &App, full: bool, read: impl FnOnce(&mut Frame) -> T) -> T {
     // resulting negative reads as young, pinning the panel to a stale frame until
     // real time catches up.
     if !(0..SNAPSHOT_TTL_MS).contains(&now.saturating_sub(frame.at)) {
-        let nodes = visible_nodes(app, full).unwrap_or_default();
-        // `admin` is included so the panel's first fetch and its stream share one
-        // cached frame.
-        let json = json!({"nodes": nodes, "admin": full}).to_string().into();
+        #[derive(Serialize)]
+        struct Snapshot<'a> {
+            admin: bool,
+            nodes: &'a [NodeView<'a>],
+        }
+
+        let serialize = |nodes: &[NodeView<'_>]| serde_json::to_string(&Snapshot { admin: full, nodes });
+        let json = match with_visible_nodes(app, full, serialize).and_then(|json| Ok(json?)) {
+            Ok(json) => json,
+            Err(err) => {
+                warn!("building node snapshot failed: {err:#}");
+                serialize(&[]).expect("an empty snapshot is serializable")
+            }
+        }
+        .into();
         *frame = Frame { at: now, json, gzip: None };
     }
     read(frame)
@@ -242,23 +253,29 @@ pub(super) fn live_snapshot(app: &App, full: bool) -> Utf8Bytes {
     current(app, full, |frame| frame.json.clone())
 }
 
-/// Whether `Accept-Encoding` lists gzip with a nonzero weight. A wildcard is
-/// not read as gzip: browsers name gzip itself, and any other request is still
-/// compressed by the compression layer.
-pub(super) fn accepts_gzip(headers: &HeaderMap) -> bool {
+/// Whether `Accept-Encoding` lists `coding` with a nonzero weight (`x-gzip`
+/// counting as gzip). Weights are not otherwise compared: browsers give none.
+/// A wildcard is not read as either coding: browsers name both, and any other
+/// request is still compressed by the compression layer.
+pub(crate) fn accepts(headers: &HeaderMap, coding: &str) -> bool {
     headers
         .get_all(header::ACCEPT_ENCODING)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
-        .any(|coding| {
-            let mut parts = coding.split(';').map(str::trim);
+        .any(|offered| {
+            let mut parts = offered.split(';').map(str::trim);
             let name = parts.next().unwrap_or_default();
             let weight = parts
                 .find_map(|p| p.strip_prefix("q=").or_else(|| p.strip_prefix("Q=")))
                 .map_or(1.0, |q| q.parse::<f32>().unwrap_or(0.0));
-            (name.eq_ignore_ascii_case("gzip") || name.eq_ignore_ascii_case("x-gzip")) && weight > 0.0
+            let gzip_alias = coding == "gzip" && name.eq_ignore_ascii_case("x-gzip");
+            (name.eq_ignore_ascii_case(coding) || gzip_alias) && weight > 0.0
         })
+}
+
+pub(super) fn accepts_gzip(headers: &HeaderMap) -> bool {
+    accepts(headers, "gzip")
 }
 
 /// The public frame gzipped, for streams opened with `?gzip` and for

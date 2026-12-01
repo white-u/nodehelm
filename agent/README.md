@@ -1,6 +1,6 @@
 # monitor-agent
 
-NodeHelm 后台的 Linux 监控 agent，源自 [monitor-probe/agent](https://github.com/monitor-probe/agent) v1.2.3（MIT）。采集本机指标，经 WebSocket 上报 hub。
+NodeHelm 后台的 Linux 监控 agent，源自 [monitor-probe/agent](https://github.com/monitor-probe/agent) v1.3.0（MIT）。采集本机指标，经 WebSocket 上报 hub。
 
 静态链接单文件，无运行时依赖，常驻内存数 MB。
 
@@ -70,7 +70,8 @@ monitor-agent --server https://your-hub --token <token>
 连接 hub 时逐个尝试解析出的地址，除最后一个外每个限 5 秒。网卡上只有内网 IPv4（NAT）时先连 hub 的
 IPv4：NAT 的公网地址不在网卡上，hub 只有看到一条 IPv4 连接才知道它。
 
-协议沿用上游，说明见上游文档站的[架构与协议](https://monitor-document.pages.dev/dev/architecture)。
+上报浮点数保留两位小数。Hub 声明支持后，Agent 在同一连接省略未变的容量、网卡选择和流量基线标识。
+较旧的 Hub 仍会收到完整字段。协议说明见上游文档站的[架构与协议](https://monitor-document.pages.dev/dev/architecture)。
 
 ## 构建
 

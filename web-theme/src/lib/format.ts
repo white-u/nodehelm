@@ -1,22 +1,31 @@
 const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"]
 
-const unitOf = (n: number) => Math.min(Math.floor(Math.log(n) / Math.log(1024)), UNITS.length - 1)
+const unitOf = (n: number, base = 1024) => Math.min(Math.floor(Math.log(n) / Math.log(base)), UNITS.length - 1)
+
+/**
+ * How the node's provider counts a GB (the hub's `traffic_base`): 1000 for one
+ * counting in thousands, else 1024, which is also what a hub predating the field
+ * means. Only the node's own traffic is written in it; rates, memory and disk,
+ * and totals across nodes stay 1024-based.
+ */
+export const baseOf = (node: { traffic_base?: number }) => (node.traffic_base === 1000 ? 1000 : 1024)
 
 /**
  * 1024-based, as VPS dashboards and `df` report bytes, but labelled MB/GB the way
  * `df -h` and hosting plans write them: no plan is sold as "1000 GiB", and the two
- * extra letters push the memory and traffic lines past their column.
+ * extra letters push the memory and traffic lines past their column. `base` 1000
+ * writes a node's traffic the way a provider counting in thousands does (`baseOf`).
  *
  * Three significant digits by default. Two decimals throughout would end the
  * card's lines in an ellipsis on a four-column grid; a pair sharing a unit
  * recovers them through pair() below.
  */
-export function bytes(n: number, digits?: number): string {
+export function bytes(n: number, digits?: number, base = 1024): string {
   // `< 1` rather than `< 0`: a fraction of a byte puts `unitOf` at -1 and prints
   // "512 undefined".
   if (!n || n < 1) return "0 B"
-  const i = unitOf(n)
-  const v = n / 1024 ** i
+  const i = unitOf(n, base)
+  const v = n / base ** i
   return `${v.toFixed(i === 0 ? 0 : (digits ?? (v >= 100 ? 0 : v >= 10 ? 1 : 2)))} ${UNITS[i]}`
 }
 
@@ -26,13 +35,13 @@ export function bytes(n: number, digits?: number): string {
  * the four-column grid provides, where separate units require 132px. A pair
  * spanning two units has nothing to save and falls back to bytes().
  */
-export function pair(used: number, total: number): string {
-  if (used > 0 && total > 0 && unitOf(used) === unitOf(total)) {
-    const i = unitOf(total)
-    const f = (n: number) => (n / 1024 ** i).toFixed(i === 0 ? 0 : 2)
+export function pair(used: number, total: number, base = 1024): string {
+  if (used > 0 && total > 0 && unitOf(used, base) === unitOf(total, base)) {
+    const i = unitOf(total, base)
+    const f = (n: number) => (n / base ** i).toFixed(i === 0 ? 0 : 2)
     return `${f(used)} / ${f(total)} ${UNITS[i]}`
   }
-  return `${bytes(used)} / ${bytes(total)}`
+  return `${bytes(used, undefined, base)} / ${bytes(total, undefined, base)}`
 }
 
 /**
@@ -372,6 +381,29 @@ function median(values: number[]): number {
  * dropped a minute ago as offline for eight hours. The browser's clock serves
  * only a hub from before `last_seen_ago`.
  */
+/**
+ * Whether the node has ever reported. One that has told the hub its shape --
+ * cores, memory, disk -- and the hub retains its traffic totals whether connected
+ * or not; one that never connected is the only case with nothing to show.
+ */
+export function deployed(node: { cpu_cores: number; mem_total: number }): boolean {
+  return node.cpu_cores > 0 || node.mem_total > 0
+}
+
+/**
+ * The line under the summary's node count. A node that never connected is
+ * counted apart from the offline ones, since its card reads 未接入 and it has no
+ * outage to report. Each part is returned whole, so the tile can keep a count
+ * beside its words where the line wraps.
+ */
+export function fleetParts(nodes: { online: boolean; cpu_cores: number; mem_total: number }[]): string[] {
+  if (nodes.length === 0) return ["暂无节点"]
+  const absent = nodes.filter((n) => !n.online && deployed(n)).length
+  const pending = nodes.filter((n) => !n.online && !deployed(n)).length
+  const parts = [absent > 0 ? `${absent} 个离线` : "", pending > 0 ? `${pending} 个未接入` : ""].filter(Boolean)
+  return parts.length > 0 ? parts : ["全部在线"]
+}
+
 export function sinceSeen(node: { last_seen: number; last_seen_ago?: number | null }): number {
   if (node.last_seen_ago !== undefined) return node.last_seen_ago ?? 0
   return node.last_seen ? Date.now() / 1000 - node.last_seen : 0

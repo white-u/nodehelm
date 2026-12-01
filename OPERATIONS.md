@@ -71,6 +71,8 @@ curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm
 
 后台更新后再更新节点：节点上 `sudo nodehelm upgrade` 同时升级管理组件和监控 Agent。监控 Agent 随后台发布并嵌入后台，后台「更新」页列出 agent 或管理组件与后台不一致的节点；未接入服务管理的节点用该页给出的升级命令。
 
+数据库版本 15 的节点带有重置时刻、商家时区和计量进制，从更早版本升级的节点取午夜重置、跟随 Hub 时区和 1024 进制。旧版后台读不了新版数据库，回退时使用升级前导出的备份。
+
 自建镜像时 [Dockerfile](Dockerfile) 使用预编译的两个架构二进制，不会从 Rust 源码构建；镜像使用 UID/GID `65534`，数据挂载必须可写，默认数据库路径为 `/data/monitor.db`。
 
 ## 通知
@@ -103,7 +105,9 @@ curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm
 
 完整迁移还应保存磁盘主题目录及 systemd 中的监听/站点设置；数据库备份不会打包外部主题文件。数据库包含设置、节点 token、会话等敏感数据，应限制访问。恢复操作会替换业务数据，先留存现状备份，再使用后台恢复入口；源码会先迁移并验证候选数据库，包含 fork 扩展表兼容性检查。
 
-日、账期与分时记录使用 hub 本地时间。容器默认 `TZ=UTC`，镜像包含 zoneinfo；要按其他时区记账，应在部署时显式设置，例如 `TZ=Asia/Singapore`。修改时区影响后续归类，不会重算旧分时记录。更改系统时间或时区也会影响之后的归类。
+设置页的「Hub 时区」决定今日用量、四时段历史和通知时间，留空为 `Asia/Singapore`；机器上读不到该时区时退回进程的 `TZ` 或主机时区，启动日志会提示。节点编辑的「流量」页按商家设置每月重置日、精确到秒的重置时刻、商家时区及 GB 换算进制。账期和到期日按商家时区计算，留空跟随 Hub。换算进制用于额度、校正、用量展示及告警，保存的流量以字节计。
+
+镜像内含 zoneinfo，主机部署需要安装 tzdata 才能使用 IANA 时区。修改 Hub 时区影响之后的日期和时段归类，旧记录保留原来的日期和时段。
 
 ## 密码与维护命令
 
@@ -137,7 +141,7 @@ sudo /opt/node-manager-hub/monitor-hub --db /var/lib/node-manager-hub/hub.db --r
 | 页面正常但节点不上线 | agent 服务、token、节点实际连接域名、WebSocket 升级、注册窗口是否有效 |
 | 添加节点被拒绝 | 使用 HTTPS 域名、`--site` 值、同源请求条件；查看返回错误和 hub 日志 |
 | 流量历史为空 | 是否刚建立基线、是否为管理员、是否超出保留范围；“未记录”不等于零 |
-| 时段看似错位 | hub 时区、容器 TZ、跨时段采样与断报补记规则 |
+| 时段看似错位 | 设置页 Hub 时区、主机 tzdata、跨时段采样与断报补记规则 |
 | 构建找不到静态资源 | 先构建 `web-admin` 与 `web-theme`，见 [开发文档](DEVELOPMENT.md) |
 | 更新失败 | Release 资产、校验文件、GitHub 连通性、服务日志及回滚结果 |
 

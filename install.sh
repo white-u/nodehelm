@@ -28,12 +28,13 @@ INTERVAL=""
 INSECURE=""
 UNINSTALL=""
 UPGRADE=""
+BINARY=""
 
 while [ $# -gt 0 ]; do
 	# A flag with no argument: under set -u, `$2` aborts with the shell's own
 	# message rather than the usage below, and `shift 2` cannot proceed.
 	case "$1" in
-	--server | --token | --register | --name | --iface | --interval)
+	--server | --token | --register | --name | --iface | --interval | --binary)
 		[ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; } ;;
 	esac
 	case "$1" in
@@ -43,6 +44,7 @@ while [ $# -gt 0 ]; do
 	--name) NAME="$2"; shift 2 ;;
 	--iface) IFACE="$2"; IFACE_SET=1; shift 2 ;;
 	--interval) INTERVAL="$2"; shift 2 ;;
+	--binary) BINARY="$2"; shift 2 ;;
 	--insecure) INSECURE=1; shift ;;
 	--uninstall) UNINSTALL=1; shift ;;
 	--upgrade) UPGRADE=1; shift ;;
@@ -62,7 +64,9 @@ if [ -n "$UNINSTALL" ]; then
 	rc-service monitor-agent stop 2>/dev/null || true
 	rc-update del monitor-agent default >/dev/null 2>&1 || true
 	systemctl disable --now monitor-agent 2>/dev/null || true
-	rm -f "$UNIT_FILE" "$RC_FILE" "$LOG_FILE" "$BIN" "$BIN.old" "$ENV_FILE"
+	rm -f "$UNIT_FILE" "$RC_FILE" "$LOG_FILE" "$BIN" "$BIN.old" "$ENV_FILE" \
+		"$UNIT_FILE".install-* "$RC_FILE".install-*
+	rm -rf "$ROOT"/.install-*
 	systemctl daemon-reload 2>/dev/null || true
 	userdel monitor-agent 2>/dev/null || deluser monitor-agent 2>/dev/null || true
 	rmdir "$ROOT" 2>/dev/null || true
@@ -89,12 +93,14 @@ if [ -n "$UPGRADE" ]; then
 fi
 
 [ -n "$SERVER" ] && { [ -n "$TOKEN" ] || [ -n "$REGISTER" ]; } || {
-	echo "usage: install.sh --server URL (--token TOKEN | --register KEY) [--interval SECONDS] [--iface LIST] [--insecure]" >&2
-	echo "       install.sh --upgrade [--iface LIST] [--interval SECONDS]" >&2
+	echo "usage: install.sh --server URL (--token TOKEN | --register KEY) [--interval SECONDS] [--iface LIST] [--binary FILE] [--insecure]" >&2
+	echo "       install.sh --upgrade [--iface LIST] [--interval SECONDS] [--binary FILE]" >&2
 	echo "       install.sh --uninstall" >&2
 	echo "--name NAME names the node --register creates, which is otherwise named after its id. < > \" ' are dropped from it; the panel renames a node freely" >&2
+	echo "--binary FILE installs an agent already placed on this machine instead of downloading it from the hub" >&2
 	exit 2
 }
+[ -z "$BINARY" ] || [ -f "$BINARY" ] || { echo "--binary: no file at $BINARY" >&2; exit 2; }
 # Names the node a registration creates. A token belongs to a node that already
 # has a name, which the panel changes; silently dropping the flag there would
 # read as a rename that never happened.
@@ -201,8 +207,8 @@ http://*)
 			exit 2
 		}
 		echo "warning: --insecure over plain HTTP to $SERVER" >&2
-		echo "         the token and every report travel in the clear, and the binary" >&2
-		echo "         installed below is fetched over the same unverified channel" >&2
+		echo "         the token and every report travel in the clear" >&2
+		[ -n "$BINARY" ] || echo "         and the binary installed below is fetched over the same unverified channel" >&2
 	fi
 	;;
 # Anything else is refused rather than left to curl: ftp:// or the agent's own
@@ -212,12 +218,20 @@ http://*)
 	exit 2
 	;;
 esac
-if command -v systemctl >/dev/null; then
+# systemd by the test sd_booted(3) performs, OpenRC by the runlevel it records
+# once booted: either may be installed where it is not the running init (WSL, a
+# container), and every service call below would fail there after the key is
+# spent. Decided before
+# the download and the registration for the same reason.
+if [ -d /run/systemd/system ]; then
 	INIT=systemd
-elif command -v rc-update >/dev/null; then
+elif [ -e /run/openrc/softlevel ] && command -v rc-update >/dev/null; then
 	INIT=openrc
 else
-	echo "this installer needs systemd or OpenRC" >&2
+	echo "this installer needs systemd or OpenRC running as the init system" >&2
+	if command -v systemctl >/dev/null || command -v rc-update >/dev/null; then
+		echo "one is installed but did not boot this machine, as in WSL or a container" >&2
+	fi
 	exit 1
 fi
 
@@ -248,22 +262,103 @@ esac
 # hub it already talks to: an IPv6-only or blocked machine cannot resolve
 # github.com.
 URL="${SERVER%/}/agent/$ARCH"
-TMP="$(mktemp)"
-trap 'rm -f "$TMP"' EXIT
 
-echo "downloading monitor-agent ($ARCH)"
-# A refusal is shown with the hub's own reason, which --fail would discard.
-# A progress bar on a terminal; quiet in logs and unattended runs.
-if [ -t 2 ]; then PROGRESS=--progress-bar; else PROGRESS=--silent; fi
-CODE=$(curl "$PROGRESS" -SL --max-time 300 -w '%{http_code}' "$URL" -o "$TMP") || exit 1
-[ "$CODE" = 200 ] ||
-	{ printf 'download failed (HTTP %s): %s\n' "$CODE" "$(head -n 1 "$TMP" | cut -c1-500)" >&2; exit 1; }
-# A reverse proxy or CDN can answer 200 with something other than the program,
-# such as its own error page. Checked before the running agent is stopped, so a
-# batch run through such a proxy leaves each machine on the agent it had, rather
-# than on bytes that cannot start while this script reports success.
+# Everything this install writes is written while the running agent still
+# serves, into a directory of this run's own beside the final names, the
+# download included and the binary before the registration: a full disk then
+# ends the script before a key is spent or the agent is stopped, and what
+# follows the stop is renames, which need no space. A run that stops early
+# leaves nothing behind, and a concurrent one cannot remove what this one
+# staged.
+install -d -m 0755 "$ROOT"
+# A run killed outright leaves its staging behind: a directory holding a whole
+# binary, and a service definition beside the final one. Those untouched for a
+# day belong to no live run.
+find "$ROOT" -maxdepth 1 -name '.install-*' -mmin +1440 -exec rm -rf {} \; 2>/dev/null || true
+find /etc/systemd/system /etc/init.d -maxdepth 1 -name 'monitor-agent*.install-*' -mmin +1440 \
+	-exec rm -f {} \; 2>/dev/null || true
+STAGE="" SERVICE_NEW="" SERVICE_OLD="" KEEP_RECOVERY=""
+# Staged files are removed on any exit before they take their final names, and
+# $ROOT once nothing is left in it. Until the stop below a signal is turned into
+# an exit, since dash runs no EXIT trap for a signal that kills it; from the
+# stop on, signals are ignored (see there).
+trap '
+	rm -f ${SERVICE_NEW:+"$SERVICE_NEW"}
+	if [ -z "$KEEP_RECOVERY" ]; then
+		rm -f ${SERVICE_OLD:+"$SERVICE_OLD"}
+		[ -z "$STAGE" ] || rm -rf "$STAGE"
+	fi
+	rmdir "$ROOT" 2>/dev/null || true
+' EXIT
+trap 'exit 1' HUP INT TERM
+STAGE=$(mktemp -d "$ROOT/.install-XXXXXX")
+TMP="$STAGE/monitor-agent"
+
+# A machine whose link to the hub cannot carry the binary in time installs one
+# uploaded beforehand: registration and the service then need only a few small
+# requests. It is copied, so the file given is left as it was and may be $BIN
+# itself.
+if [ -n "$BINARY" ]; then
+	echo "installing $BINARY instead of downloading"
+	cp "$BINARY" "$TMP"
+else
+	echo "downloading monitor-agent ($ARCH)"
+	# A connection cut before any byte arrived is retried too: some networks
+	# reset a share of TLS handshakes to a CDN, which a second attempt usually
+	# gets through, and such a cut costs about a second. Exit codes 16, 18, 35,
+	# 52, 55, 56 and 92 are those cuts, 16 and 92 being their HTTP/2 form. One
+	# that breaks off mid-transfer means a link too slow for the binary, where
+	# each retry would wait minutes for the same end, so it stops at once; it and
+	# cuts that outlast the retries both end with a pointer to --binary. A
+	# refused connection, an unresolved name, a bad certificate or the 300 s
+	# limit before any reply stop at once as well. The download precedes the
+	# registration, so a retry spends nothing.
+	if [ -t 2 ]; then PROGRESS=--progress-bar; else PROGRESS=--silent; fi
+	TRIES=0
+	while :; do
+		RC=0 WHY=""
+		OUT=$(curl "$PROGRESS" -SL --max-time 300 -w '%{http_code} %{size_download}' "$URL" -o "$TMP") || RC=$?
+		CODE=${OUT% *} GOT=${OUT#* }
+		case "$RC:$CODE:$GOT" in
+		0:503:*) WHY="the hub is temporarily unavailable" ;;
+		16:*:0 | 18:*:0 | 35:*:0 | 52:*:0 | 55:*:0 | 56:*:0 | 92:*:0) WHY="the connection to the hub was cut" ;;
+		*) break ;;
+		esac
+		[ "$TRIES" -lt 5 ] || break
+		TRIES=$((TRIES + 1))
+		echo "$WHY; retrying in 5 seconds"
+		sleep 5
+	done
+	if [ "$RC" != 0 ]; then
+		# Cut on every try, or broken off after the body began.
+		case "$RC:$CODE:${WHY:+cut}" in
+		*:cut | 16:200: | 18:200: | 28:200: | 56:200: | 92:200:)
+			echo "the link to the hub did not carry the download; download $URL on a machine that can reach the Hub, upload it here and rerun with --binary FILE" >&2 ;;
+		esac
+		exit 1
+	fi
+	[ "$CODE" = 200 ] ||
+		{ printf 'download failed (HTTP %s): %s\n' "$CODE" "$(head -n 1 "$TMP" | cut -c1-500)" >&2; exit 1; }
+fi
+# Check for a Linux executable before replacing the running agent.
 [ "$(head -c 4 "$TMP")" = "$(printf '\177ELF')" ] ||
-	{ echo "the download is not a Linux executable: $(head -n 1 "$TMP" | tr -cd '[:print:]' | cut -c1-200)" >&2; exit 1; }
+	{ echo "${BINARY:-the download} is not a Linux executable: $(head -n 1 "$TMP" | tr -cd '[:print:]' | cut -c1-200)" >&2; exit 1; }
+# e_machine, as the hub checks what it serves: a file uploaded for the other
+# architecture is refused here, before a key is spent or the old agent stops.
+case "$ARCH:$(od -An -tu2 -j18 -N2 "$TMP" | tr -d ' ')" in
+x86_64:62 | aarch64:183) ;;
+*) echo "${BINARY:-the download} is not built for $ARCH; use monitor-agent-$ARCH-unknown-linux-musl" >&2; exit 1 ;;
+esac
+
+# Kept until the new binary has proved it starts; see not_started. Never over
+# an existing copy: a run that died before that check left an unproven binary
+# in $BIN, and the copy is the one that ran before it. A hard link: $BIN is
+# replaced by a rename, which leaves this inode as it was, and a link takes no
+# space.
+if [ -f "$BIN" ] && [ ! -f "$BIN.old" ]; then
+	ln "$BIN" "$STAGE/old" 2>/dev/null || cp "$BIN" "$STAGE/old"
+fi
+chmod 0755 "$TMP"
 
 # Downloaded before the registration below, because that step spends a node: the
 # key returns a token and the panel gains a row, while the env file recording it
@@ -320,34 +415,6 @@ if [ -z "$TOKEN" ]; then
 	fi
 fi
 
-# Stop an agent already running here before replacing its binary. The service
-# name is fixed, so a reinstall could never start a second copy, but without this
-# the new binary lands beneath a live process and only the restart at the end
-# picks it up. Stopping first also means the copy does not depend on `install`
-# unlinking rather than failing with ETXTBSY. Placed after the download, so a
-# node that cannot fetch the binary keeps running.
-if [ "$INIT" = openrc ]; then
-	rc-service monitor-agent stop 2>/dev/null || true
-else
-	systemctl stop monitor-agent 2>/dev/null || true
-	# An agent installed before the fixed user ran under DynamicUser=, and while
-	# it runs nss-systemd resolves its transient user of the same name: the check
-	# above passes, and useradd refuses the name as taken. Stopping the unit
-	# releases that user, so the fixed one is created here. Should that fail, the
-	# old binary and unit are still in place and are started again.
-	id -u monitor-agent >/dev/null 2>&1 || add_user || {
-		systemctl start monitor-agent 2>/dev/null || true
-		echo "cannot create the system user monitor-agent" >&2
-		exit 1
-	}
-fi
-install -d -m 0755 "$ROOT"
-# Kept until the new binary has proved it starts; see not_started. Never over
-# an existing copy: a run that died before that check left an unproven binary
-# in $BIN, and the copy is the one that ran before it.
-[ ! -f "$BIN" ] || [ -f "$BIN.old" ] || cp "$BIN" "$BIN.old"
-install -m 0755 "$TMP" "$BIN"
-
 # The token lives in a root-only environment file rather than the unit, keeping
 # it out of `systemctl cat` and the world-readable journal. 0600 root is what
 # keeps it private, since $ROOT itself is readable and holds the binaries. Set in
@@ -355,32 +422,19 @@ install -m 0755 "$TMP" "$BIN"
 # with `systemctl cat` and need not be 0600.
 (
 	umask 077
-	cat >"$ENV_FILE" <<ENV
+	cat >"$STAGE/agent.env" <<ENV
 MONITOR_SERVER=$SERVER
 MONITOR_TOKEN=$TOKEN
 ENV
-	[ -z "$IFACE" ] || printf 'MONITOR_IFACE=%s\n' "$IFACE" >>"$ENV_FILE"
+	[ -z "$IFACE" ] || printf 'MONITOR_IFACE=%s\n' "$IFACE" >>"$STAGE/agent.env"
 )
 
-# The new agent is not running. The binary it replaced is put back and started
-# again, so a failed upgrade leaves the machine reporting as before; the unit
-# and env file just written suit that binary as well, since an upgrade keeps the
-# token and the settings. A first install has nothing to put back.
-not_started() {
-	echo "monitor-agent did not start; see: $1" >&2
-	[ -f "$BIN.old" ] || exit 1
-	mv -f "$BIN.old" "$BIN"
-	if [ "$INIT" = openrc ]; then
-		rc-service monitor-agent restart >/dev/null 2>&1 || true
-	else
-		systemctl restart monitor-agent || true
-	fi
-	echo "the previous monitor-agent binary is back in place and was restarted" >&2
-	exit 1
-}
-
+# The service definition is staged beside its final name for the reason the
+# files above are: /etc commonly shares a disk with $ROOT.
 if [ "$INIT" = openrc ]; then
-	cat >"$RC_FILE" <<RC
+	SERVICE_FILE="$RC_FILE"
+	SERVICE_NEW=$(mktemp "$RC_FILE.install-XXXXXX")
+	cat >"$SERVICE_NEW" <<RC
 #!/sbin/openrc-run
 description="monitor agent"
 command="$BIN"
@@ -406,21 +460,10 @@ start_pre() {
 	set +a
 }
 RC
-	chmod 0755 "$RC_FILE"
-	rc-update add monitor-agent default >/dev/null
-	rc-service monitor-agent restart
-	# supervise-daemon reports the service started while it respawns an agent
-	# that exits at once, so the process itself is what is looked for, inside
-	# the respawn delay. pidof rather than pgrep -x, which BusyBox matches
-	# against the full path.
-	sleep 3
-	pidof monitor-agent >/dev/null || not_started "$LOG_FILE"
-	rm -f "$BIN.old"
-	echo "monitor-agent installed; follow it with: tail -f $LOG_FILE"
-	exit 0
-fi
-
-cat >"$UNIT_FILE" <<UNIT
+else
+	SERVICE_FILE="$UNIT_FILE"
+	SERVICE_NEW=$(mktemp "$UNIT_FILE.install-XXXXXX")
+	cat >"$SERVICE_NEW" <<UNIT
 [Unit]
 Description=monitor agent
 After=network-online.target
@@ -445,20 +488,139 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 # AF_NETLINK is how getifaddrs(3) obtains this host's own addresses from the
-# kernel; without it the agent reports none.
-RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK
+# kernel; without it the agent reports none. AF_UNIX is what if_nametoindex(3)
+# opens to read a nameserver such as fe80::1%wlan0 in resolv.conf; without it
+# musl skips that nameserver, and when it is the only one every lookup fails
+# with "Try again".
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
 MemoryMax=64M
 
 [Install]
 WantedBy=multi-user.target
 UNIT
+	chmod 0644 "$SERVICE_NEW"
+fi
+ENV_OLD=""
+if [ -f "$ENV_FILE" ]; then
+	ENV_OLD="$STAGE/agent.env.old"
+	ln "$ENV_FILE" "$ENV_OLD"
+fi
+if [ -f "$SERVICE_FILE" ]; then
+	SERVICE_OLD="$SERVICE_NEW.old"
+	ln "$SERVICE_FILE" "$SERVICE_OLD"
+fi
 
-systemctl daemon-reload
-systemctl enable monitor-agent >/dev/null
+HAD_AGENT=""
+if [ -f "$BIN" ] || [ -f "$BIN.old" ]; then
+	HAD_AGENT=1
+fi
+BIN_REPLACED="" ENV_REPLACED="" SERVICE_REPLACED=""
+
+# Stop an agent already running here before replacing its binary. The service
+# name is fixed, so a reinstall could never start a second copy, but without this
+# the new binary lands beneath a live process and only the restart at the end
+# picks it up. Placed after every write above, so a node that cannot fetch or
+# store the new files keeps running.
+#
+# From here to the health check the agent is down or unproven, and an
+# interrupted run would leave it so. Signals that would end or pause the run are
+# ignored until it ends, and a failed command no longer ends it: the health
+# check settles every step, reporting a running agent or rolling back. Output
+# can fail too, once the terminal has gone or a pipe reader has died.
+trap '' HUP INT QUIT TERM TSTP PIPE
+set +e
+if [ "$INIT" = openrc ]; then
+	rc-service monitor-agent stop 2>/dev/null || true
+else
+	systemctl stop monitor-agent 2>/dev/null || true
+	# An agent installed before the fixed user ran under DynamicUser=, and while
+	# it runs nss-systemd resolves its transient user of the same name: the check
+	# above passes, and useradd refuses the name as taken. Stopping the unit
+	# releases that user, so the fixed one is created here. Should that fail, the
+	# old binary and unit are still in place and are started again.
+	id -u monitor-agent >/dev/null 2>&1 || add_user || {
+		systemctl start monitor-agent 2>/dev/null || true
+		echo "cannot create the system user monitor-agent" >&2
+		exit 1
+	}
+fi
+# Only restore files that were replaced. Otherwise a hard-link backup and
+# its destination are still the same file, which mv refuses to overwrite.
+restore_agent() {
+	if [ -n "$BIN_REPLACED" ] || { [ ! -f "$BIN" ] && [ -f "$BIN.old" ]; }; then
+		mv -f "$BIN.old" "$BIN" || return 1
+	fi
+	if [ -n "$ENV_REPLACED" ]; then
+		if [ -n "$ENV_OLD" ]; then
+			mv -f "$ENV_OLD" "$ENV_FILE" || return 1
+		else
+			rm -f "$ENV_FILE" || return 1
+		fi
+	fi
+	if [ -n "$SERVICE_REPLACED" ]; then
+		if [ -n "$SERVICE_OLD" ]; then
+			mv -f "$SERVICE_OLD" "$SERVICE_FILE" || return 1
+		else
+			rm -f "$SERVICE_FILE" || return 1
+		fi
+	fi
+}
+
+restart_previous_agent() {
+	if [ "$INIT" = openrc ]; then
+		rc-service monitor-agent restart >/dev/null 2>&1
+	else
+		systemctl daemon-reload && systemctl restart monitor-agent
+	fi
+}
+
+not_started() {
+	echo "monitor-agent did not start; see: $1" >&2
+	if [ -n "$HAD_AGENT" ]; then
+		if ! restore_agent; then
+			KEEP_RECOVERY=1
+			echo "could not restore the previous agent; remaining backups were kept:" >&2
+			for backup in "$BIN.old" "$ENV_OLD" "$SERVICE_OLD"; do
+				[ ! -f "$backup" ] || printf '  %s\n' "$backup" >&2
+			done
+		elif restart_previous_agent; then
+			echo "the previous monitor-agent files are back in place and the restart command succeeded" >&2
+		else
+			echo "the previous monitor-agent files are back in place, but the restart command failed" >&2
+		fi
+	fi
+	exit 1
+}
+
+if ! { { [ ! -f "$STAGE/old" ] || mv -f "$STAGE/old" "$BIN.old"; } &&
+	mv -f "$TMP" "$BIN" && BIN_REPLACED=1 &&
+	mv -f "$STAGE/agent.env" "$ENV_FILE" && ENV_REPLACED=1 &&
+	mv -f "$SERVICE_NEW" "$SERVICE_FILE" && SERVICE_REPLACED=1; }; then
+	echo "the new files could not be renamed into place" >&2
+	not_started "the message above"
+fi
+
+if [ "$INIT" = openrc ]; then
+	# Executable only under its final name, so a staged copy left by a killed
+	# run is never taken for a service.
+	chmod 0755 "$RC_FILE" && rc-update add monitor-agent default >/dev/null &&
+		rc-service monitor-agent restart || not_started "$LOG_FILE"
+	# supervise-daemon reports the service started while it respawns an agent
+	# that exits at once, so the process itself is what is looked for, inside
+	# the respawn delay. pidof rather than pgrep -x, which BusyBox matches
+	# against the full path.
+	sleep 3
+	pidof monitor-agent >/dev/null || not_started "$LOG_FILE"
+	rm -f "$BIN.old"
+	echo "monitor-agent installed; follow it with: tail -f $LOG_FILE"
+	exit 0
+fi
+
 # restart rather than `enable --now`: --now leaves an already-running service
 # untouched, so reinstalling over a live agent would keep the old binary
 # running.
-systemctl restart monitor-agent
+systemctl daemon-reload && systemctl enable monitor-agent >/dev/null &&
+	systemctl restart monitor-agent || not_started "journalctl -u monitor-agent -n 20"
 # Type=simple counts the service started once it is forked, so `restart` above
 # succeeds also for one that fails at once -- a user it cannot resolve
 # (217/USER), a binary that exits -- and is then restarted every RestartSec.

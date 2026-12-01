@@ -177,6 +177,15 @@ fn migrate_to_13(conn: &Connection) -> Result<()> {
     add_column(conn, "node", "ip_other TEXT NOT NULL DEFAULT ''")
 }
 
+fn migrate_to_14(conn: &Connection) -> Result<()> {
+    add_column(conn, "node", "traffic_reset_time INTEGER NOT NULL DEFAULT 0")?;
+    add_column(conn, "node", "billing_timezone TEXT NOT NULL DEFAULT ''")
+}
+
+fn migrate_to_15(conn: &Connection) -> Result<()> {
+    add_column(conn, "node", "traffic_base INTEGER NOT NULL DEFAULT 1024")
+}
+
 /// Brings a database already in service up to `SCHEMA_VERSION` and stamps it.
 /// `from` is its current version, so a fresh file passes `SCHEMA_VERSION` and
 /// receives only the stamp.
@@ -228,6 +237,12 @@ pub(super) fn migrate(conn: &Connection, from: i64) -> Result<()> {
     }
     if from < 13 {
         migrate_to_13(&tx)?;
+    }
+    if from < 14 {
+        migrate_to_14(&tx)?;
+    }
+    if from < 15 {
+        migrate_to_15(&tx)?;
     }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;

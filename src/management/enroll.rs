@@ -42,7 +42,7 @@ pub struct Enrollment {
 /// last report is not used: the machine may since have been reinstalled.
 fn live_boot_id(app: &crate::App, node: i64) -> Option<String> {
     let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
-    let reported = agents.get(&node)?.metrics["boot_id"].as_str()?;
+    let reported = agents.get(&node)?.metrics.as_ref()?.boot_id()?;
     Some(reported.split('/').next()?.to_owned()).filter(|id| !id.is_empty())
 }
 pub async fn enroll(State(app): State<Shared>, Json(input): Json<Enrollment>) -> Response {

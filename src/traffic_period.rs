@@ -1,8 +1,10 @@
 //! The fork's four-period history. It shares the existing counter deltas, not
 //! the mutable day/month totals. No upstream migration number is consumed.
+//! Days and periods are the hub zone's (`Db::hub_zone`), the calendar of the
+//! day counter beside them; times arrive already in it.
 
 use anyhow::Result;
-use chrono::{DateTime, Days, Local, NaiveDate, Timelike};
+use chrono::{DateTime, Days, FixedOffset, NaiveDate, Timelike, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -23,6 +25,17 @@ pub fn slot(hour: u32) -> usize {
         14..=19 => 2,
         _ => 3,
     }
+}
+
+/// When the period `at` falls in ends, `at` being in `zone`.
+pub fn next_boundary(at: DateTime<FixedOffset>, zone: &crate::zone::Zone) -> DateTime<Utc> {
+    let day = at.date_naive();
+    let wall = if let Some(hour) = [8, 14, 20].into_iter().find(|&hour| hour > at.hour()) {
+        day.and_hms_opt(hour, 0, 0).expect("a traffic slot starts on a valid hour")
+    } else {
+        day.succ_opt().expect("a current date").and_time(chrono::NaiveTime::MIN)
+    };
+    zone.instant(wall)
 }
 
 pub fn since(today: NaiveDate, days: i64) -> NaiveDate {
@@ -96,7 +109,7 @@ pub fn ensure(conn: &Connection) -> Result<()> {
 }
 
 /// The caller owns the transaction containing the counter baseline update.
-pub fn record(conn: &Connection, node: i64, at: DateTime<Local>, delta: (i64, i64)) -> Result<()> {
+pub fn record(conn: &Connection, node: i64, at: DateTime<FixedOffset>, delta: (i64, i64)) -> Result<()> {
     let day = at.date_naive().to_string();
     let slot = slot(at.hour()) as i64;
     let old: (i64, i64) = conn
@@ -145,7 +158,13 @@ pub struct Report {
     summary: Option<Bytes>,
 }
 
-pub fn read(conn: &Connection, node: i64, days: i64, retention: i64, now: DateTime<Local>) -> Result<Report> {
+pub fn read(
+    conn: &Connection,
+    node: i64,
+    days: i64,
+    retention: i64,
+    now: DateTime<FixedOffset>,
+) -> Result<Report> {
     let days = days.min(retention);
     let today = now.date_naive();
     let since = since(today, days).to_string();

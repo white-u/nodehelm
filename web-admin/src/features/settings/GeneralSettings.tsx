@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { Settings, Upload } from "lucide-react"
 import { toast } from "sonner"
 
@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api"
 import { Field, SwitchRow } from "@/features/shared/controls"
 
-export type Settings = Record<string, string | boolean | number>
+export type Settings = Record<string, string | boolean | number | string[] | [string, string | null][]>
 
 // Two pages write settings, and each loads only what it displays.
 export function useSettings() {
@@ -34,7 +34,7 @@ export function useSettings() {
         const fresh = await api<Settings>("/settings")
         setS((old) => {
           const next = { ...old }
-          for (const key of [...Object.keys(patch), "your_address"]) next[key] = fresh[key]
+          for (const key of [...Object.keys(patch), "your_address", "timezone_offset", "timezones_unresolved"]) next[key] = fresh[key]
           for (const [key, value] of Object.entries(fresh)) if (key.endsWith("_set")) next[key] = value
           return next
         })
@@ -104,6 +104,7 @@ async function siteIcons(file: File) {
 export function SettingsTab({ onSaved }: { onSaved: () => void }) {
   const { s, set, save } = useSettings()
   const iconPicker = useRef<HTMLInputElement>(null)
+  const zoneList = useId()
   if (!s) return null
   const cdnOnly = s.origin_cdn_only === "on"
   // Applied on its own, as soon as a file is picked: a picked file is already a
@@ -148,6 +149,10 @@ export function SettingsTab({ onSaved }: { onSaved: () => void }) {
               onChange={(e) => set("retention_days", e.target.value)}
               placeholder="30"
             />
+          </Field>
+          <Field label="Hub 时区" hint={Array.isArray(s.timezones_unresolved) && s.timezones_unresolved.some(([name, node]) => name === (s.timezone || s.timezone_default) && node === null) ? "此时区不可用，当前跟随系统" : undefined}>
+            <Input aria-label="Hub 时区" list={zoneList} maxLength={64} value={String(s.timezone ?? "")} onChange={(e) => set("timezone", e.target.value)} placeholder={`默认 ${s.timezone_default ?? "Asia/Singapore"}`} spellCheck={false} />
+            <datalist id={zoneList}>{Array.isArray(s.timezones) && s.timezones.map((zone) => <option key={String(zone)} value={String(zone)} />)}</datalist>
           </Field>
           <Field label="站点图标" hint="标签页、书签和手机主屏幕上的图标，选好即生效，换主题也保留">
             <div className="flex items-center gap-2">
@@ -237,6 +242,7 @@ export function SettingsTab({ onSaved }: { onSaved: () => void }) {
             onClick={() =>
               save({
                 site_name: String(s.site_name ?? ""),
+                timezone: String(s.timezone ?? "").trim(),
                 // `||` rather than `??`: an emptied box saves the default, ""
                 // being the one value this key's write path refuses.
                 retention_days: String(s.retention_days || "30"),

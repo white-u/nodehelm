@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react"
+import { memo, useEffect, useRef, useState, type CSSProperties, type Ref } from "react"
 import { ArrowDown, ArrowUp } from "lucide-react"
 import {
   siAlmalinux, siAlpinelinux, siArchlinux, siCentos, siDebian, siFedora, siLinux, siOpensuse, siRedhat,
@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { Meter } from "@/components/Meter"
 import type { Node } from "@/lib/api"
-import { bytes, daysUntil, FOREVER, osName, pair, percent, rate, sinceSeen, uptime } from "@/lib/format"
+import { baseOf, bytes, daysUntil, deployed, FOREVER, osName, pair, percent, rate, sinceSeen, uptime } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 // Emitted as files and fetched on first use, so a page carries only the flags its
@@ -54,13 +54,6 @@ function monthUsage(node: Node): number {
     default:
       return rx + tx
   }
-}
-
-// A node that has reported once has told the hub its shape -- cores, memory,
-// disk -- and the hub retains its traffic totals whether connected or not. A node
-// that never connected is the only case with nothing to show.
-function deployed(node: Node) {
-  return node.cpu_cores > 0 || node.mem_total > 0
 }
 
 /**
@@ -138,8 +131,8 @@ function OsIcon({ os }: { os: string }) {
 // node is billed against.
 function trafficFoot(node: Node) {
   return node.traffic_limit > 0
-    ? pair(monthUsage(node), node.traffic_limit)
-    : `${bytes(monthUsage(node))} / ${FOREVER}`
+    ? pair(monthUsage(node), node.traffic_limit, baseOf(node))
+    : `${bytes(monthUsage(node), undefined, baseOf(node))} / ${FOREVER}`
 }
 
 // No date means nothing expires: a permanent host, or one with no renewal set. A
@@ -158,12 +151,47 @@ function Expiry({ node }: { node: Node }) {
   )
 }
 
-export function NodeCard({ node, onOpen }: { node: Node; onOpen: () => void }) {
+/**
+ * A card that holds still while it is off screen. Every frame replaces every
+ * node while a screen shows a dozen cards, and rendering all of them would cost
+ * the list 204 ms per frame against 57 at 200 nodes in desktop Chromium, 847
+ * against 228 with its CPU slowed fourfold. One outside the viewport, or the
+ * half screen above and below it, keeps the node it last showed and catches up
+ * as it nears. A jump rather than a scroll (Home, a find-in-page match) shows the
+ * held data for the frame before the observer reports, and find-in-page, print
+ * and a screen reader read it as it was when the card left.
+ */
+export function NodeCard({ node, onOpen }: { node: Node; onOpen: (id: number) => void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [near, setNear] = useState(true)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const watch = new IntersectionObserver(
+      // The last entry: a card that left and returned before a busy main thread
+      // took the callback arrives as both, oldest first.
+      (entries) => setNear(entries[entries.length - 1].isIntersecting),
+      { rootMargin: "50% 0px" },
+    )
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [])
+  const [shown, setShown] = useState(node)
+  if (near && shown !== node) setShown(node)
+  return <LiveCard ref={ref} node={shown} onOpen={onOpen} />
+}
+
+const LiveCard = memo(function LiveCard({ node, onOpen, ref }: {
+  node: Node
+  onOpen: (id: number) => void
+  ref: Ref<HTMLDivElement>
+}) {
   const m = node.metrics
 
   return (
     <Card
-      onClick={onOpen}
+      ref={ref}
+      onClick={() => onOpen(node.id)}
       // min-w-0: a grid item sizes to its content unless told otherwise, and the
       // OS line below does not wrap, so on a phone the card would grow past its
       // column and scroll the page sideways. The truncate inside only takes effect
@@ -171,7 +199,7 @@ export function NodeCard({ node, onOpen }: { node: Node; onOpen: () => void }) {
       className="min-w-0 cursor-pointer gap-0 p-4 transition-colors hover:border-ring"
       role="button"
       tabIndex={0}
-      onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen())}
+      onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen(node.id))}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
@@ -237,11 +265,11 @@ export function NodeCard({ node, onOpen }: { node: Node; onOpen: () => void }) {
             </span>
             <span className="tnum inline-flex items-center gap-1.5 text-muted-foreground">
               <ArrowDown className="size-3" />
-              {bytes(node.total_rx)}
+              {bytes(node.total_rx, undefined, baseOf(node))}
             </span>
             <span className="tnum inline-flex items-center gap-1.5 text-muted-foreground">
               <ArrowUp className="size-3" />
-              {bytes(node.total_tx)}
+              {bytes(node.total_tx, undefined, baseOf(node))}
             </span>
           </div>
         </>
@@ -254,4 +282,4 @@ export function NodeCard({ node, onOpen }: { node: Node; onOpen: () => void }) {
       )}
     </Card>
   )
-}
+})

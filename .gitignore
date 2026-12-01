@@ -9,6 +9,10 @@
 *.db-wal
 .env
 
+# 系统与编辑器文件
+.DS_Store
+/.idea/
+
 # 私有文档与本地 AI 配置，不进开源仓库
 /docs/
 /CLAUDE.md

@@ -450,10 +450,11 @@ fn vacuum_gives_the_deleted_pages_back_to_the_filesystem() {
     }
     let _ = db.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     let fat = on_disk(&scratch.0);
-    // Folded first, as the hourly pass does: minute rows outlive the window
-    // until their hour is folded. Dated past the lateness allowance so the
-    // last hour counts as complete.
+    // The later row confirms all earlier hours before pruning.
+    let later = node(&db, 2);
+    db.insert_metric(later, now + 2 * 3_600, &sample).unwrap();
     db.roll_up(now + 3 * 3_600, 1).unwrap();
+    db.delete_node(later).unwrap();
     db.prune(0).unwrap();
 
     let freed = db.vacuum().unwrap();
@@ -563,20 +564,20 @@ fn traffic_survives_a_reboot_instead_of_resetting() {
     let id = node(&db, 1);
 
     // The first report only establishes the baseline.
-    let t = db.accumulate(id, "boot-a", (5_000, 3_000), Local::now(), None).unwrap();
+    let t = db.accumulate(id, "boot-a", (5_000, 3_000), crate::zone::sgt_now(), None).unwrap();
     assert_eq!((t.total_rx, t.total_tx), (0, 0));
 
-    let t = db.accumulate(id, "boot-a", (9_000, 6_000), Local::now(), None).unwrap();
+    let t = db.accumulate(id, "boot-a", (9_000, 6_000), crate::zone::sgt_now(), None).unwrap();
     assert_eq!((t.total_rx, t.total_tx), (4_000, 3_000));
 
     // Reboot: a new boot_id with counters restarting near zero. The total must
     // not fall back to the fresh value, and the 700 bytes moved before the
     // first report are not booked, nothing having measured them.
-    let t = db.accumulate(id, "boot-b", (700, 400), Local::now(), None).unwrap();
+    let t = db.accumulate(id, "boot-b", (700, 400), crate::zone::sgt_now(), None).unwrap();
     assert_eq!((t.total_rx, t.total_tx), (4_000, 3_000), "a reboot must not reset the total");
 
     // Counting resumes from the new baseline.
-    let t = db.accumulate(id, "boot-b", (1_700, 900), Local::now(), None).unwrap();
+    let t = db.accumulate(id, "boot-b", (1_700, 900), crate::zone::sgt_now(), None).unwrap();
     assert_eq!((t.total_rx, t.total_tx), (5_000, 3_500));
     assert_eq!((t.month_rx, t.month_tx), (5_000, 3_500));
 }
@@ -591,15 +592,16 @@ fn two_machines_sharing_one_token_cannot_inflate_the_total() {
     let id = node(&db, 1);
     let (a, b) = (100_000_000_000, 80_000_000_000); // two lifetime counters
 
-    db.accumulate(id, "boot-a", (a, a), Local::now(), None).unwrap();
-    let t = db.accumulate(id, "boot-a", (a + 1_000, a + 1_000), Local::now(), None).unwrap();
+    db.accumulate(id, "boot-a", (a, a), crate::zone::sgt_now(), None).unwrap();
+    let t = db.accumulate(id, "boot-a", (a + 1_000, a + 1_000), crate::zone::sgt_now(), None).unwrap();
     assert_eq!(t.total_rx, 1_000, "the real machine's own traffic still counts");
 
     // Every swap presents a boot_id with no baseline, so every swap books
     // nothing.
     for round in 0..3 {
-        db.accumulate(id, "boot-b", (b + round, b + round), Local::now(), None).unwrap();
-        db.accumulate(id, "boot-a", (a + 1_000 + round, a + 1_000 + round), Local::now(), None).unwrap();
+        db.accumulate(id, "boot-b", (b + round, b + round), crate::zone::sgt_now(), None).unwrap();
+        db.accumulate(id, "boot-a", (a + 1_000 + round, a + 1_000 + round), crate::zone::sgt_now(), None)
+            .unwrap();
     }
     let t = db.all_traffic()[&id].clone();
     assert!(t.total_rx < 10_000, "six swaps booked {} bytes, not a lifetime counter", t.total_rx);
@@ -612,7 +614,7 @@ fn two_machines_sharing_one_token_cannot_inflate_the_total() {
 fn a_reboot_after_the_node_was_last_seen_books_the_counters_since_boot() {
     let db = db();
     let id = node(&db, 1);
-    let now = Local::now();
+    let now = crate::zone::sgt_now();
     let total = |epoch: &str, counters: i64, booted: i64| {
         db.accumulate(id, epoch, (counters, counters), now, Some(booted)).unwrap().total_rx
     };
@@ -628,27 +630,27 @@ fn a_reboot_after_the_node_was_last_seen_books_the_counters_since_boot() {
 fn a_shrinking_reading_re_aligns_instead_of_re_counting_history() {
     let db = db();
     let id = node(&db, 1);
-    db.accumulate(id, "boot-a", (10_000, 10_000), Local::now(), None).unwrap();
-    let t = db.accumulate(id, "boot-a", (12_000, 12_000), Local::now(), None).unwrap();
+    db.accumulate(id, "boot-a", (10_000, 10_000), crate::zone::sgt_now(), None).unwrap();
+    let t = db.accumulate(id, "boot-a", (12_000, 12_000), crate::zone::sgt_now(), None).unwrap();
     assert_eq!((t.total_rx, t.total_tx), (2_000, 2_000));
 
     // The same boot with a reduced reading: an interface included in the sum
     // has gone, so this is the remainder of the machine's history rather than
     // new bytes.
-    let t = db.accumulate(id, "boot-a", (500, 500), Local::now(), None).unwrap();
+    let t = db.accumulate(id, "boot-a", (500, 500), crate::zone::sgt_now(), None).unwrap();
     assert_eq!((t.total_rx, t.total_tx), (2_000, 2_000));
 
     // Aligned to the smaller baseline, counting resumes from there.
-    let t = db.accumulate(id, "boot-a", (900, 900), Local::now(), None).unwrap();
+    let t = db.accumulate(id, "boot-a", (900, 900), crate::zone::sgt_now(), None).unwrap();
     assert_eq!((t.total_rx, t.total_tx), (2_400, 2_400));
 
     // A new boot realigns identically, for the same reason: it has no baseline
     // either.
-    let t = db.accumulate(id, "boot-b", (300, 300), Local::now(), None).unwrap();
+    let t = db.accumulate(id, "boot-b", (300, 300), crate::zone::sgt_now(), None).unwrap();
     assert_eq!((t.total_rx, t.total_tx), (2_400, 2_400));
 
     // One direction shrinking does not deprive the other of its increment.
-    let t = db.accumulate(id, "boot-b", (100, 900), Local::now(), None).unwrap();
+    let t = db.accumulate(id, "boot-b", (100, 900), crate::zone::sgt_now(), None).unwrap();
     assert_eq!((t.total_rx, t.total_tx), (2_400, 3_000));
 }
 
@@ -659,21 +661,21 @@ fn a_shrinking_reading_re_aligns_instead_of_re_counting_history() {
 fn day_and_month_restart_independently_while_the_total_keeps_climbing() {
     let db = db();
     let id = node(&db, 1);
-    db.accumulate(id, "boot-a", (0, 0), Local::now(), None).unwrap();
-    let t = db.accumulate(id, "boot-a", (8_000, 4_000), Local::now(), None).unwrap();
+    db.accumulate(id, "boot-a", (0, 0), crate::zone::sgt_now(), None).unwrap();
+    let t = db.accumulate(id, "boot-a", (8_000, 4_000), crate::zone::sgt_now(), None).unwrap();
     assert_eq!((t.day_rx, t.day_tx), (8_000, 4_000));
     assert_eq!((t.month_rx, t.month_tx), (8_000, 4_000));
 
     // Midnight passes, forced through the stored date the rollover reads.
     db.conn().execute("UPDATE traffic SET day_start='1999-01-01' WHERE node_id=?1", [id]).unwrap();
-    let t = db.accumulate(id, "boot-a", (9_500, 4_600), Local::now(), None).unwrap();
+    let t = db.accumulate(id, "boot-a", (9_500, 4_600), crate::zone::sgt_now(), None).unwrap();
     assert_eq!((t.day_rx, t.day_tx), (1_500, 600), "a new day counts only this report's delta");
     assert_eq!(t.month_rx, 9_500, "the month is not a day");
     assert_eq!(t.total_rx, 9_500, "and the total is neither");
 
     // The billing period then rolls over, partway through that same day.
     db.conn().execute("UPDATE traffic SET month_start='1999-01-01' WHERE node_id=?1", [id]).unwrap();
-    let t = db.accumulate(id, "boot-a", (10_000, 4_700), Local::now(), None).unwrap();
+    let t = db.accumulate(id, "boot-a", (10_000, 4_700), crate::zone::sgt_now(), None).unwrap();
     assert_eq!((t.month_rx, t.month_tx), (500, 100), "a new period counts only this report's delta");
     assert_eq!((t.day_rx, t.day_tx), (2_000, 700), "the day carries on across a billing rollover");
     assert_eq!(t.total_rx, 10_000, "lifetime total is untouched by either rollover");
@@ -689,7 +691,7 @@ fn a_reading_is_never_booked_into_a_period_already_left() {
     use chrono::TimeZone;
     let db = db();
     let id = node(&db, 20);
-    let on = |d: u32| Local.with_ymd_and_hms(2026, 9, d, 12, 0, 0).unwrap();
+    let on = |d: u32| crate::zone::SGT.with_ymd_and_hms(2026, 9, d, 12, 0, 0).unwrap();
     db.accumulate(id, "boot-a", (1_000, 0), on(24), None).unwrap();
     db.accumulate(id, "boot-a", (3_000, 0), on(24), None).unwrap();
     let t = db.accumulate(id, "boot-a", (3_500, 0), on(23), None).unwrap();
@@ -705,13 +707,16 @@ fn a_reading_is_never_booked_into_a_period_already_left() {
     // A correction stamps the current period; a reading from the one before,
     // held over the boundary, lands on top of it rather than discarding it.
     db.set_traffic(id, &TrafficPatch { month_rx: Some(10_000), ..Default::default() }).unwrap();
-    let t = db.accumulate(id, "boot-a", (4_500, 0), Local::now() - chrono::Duration::days(40), None).unwrap();
+    let t = db
+        .accumulate(id, "boot-a", (4_500, 0), crate::zone::sgt_now() - chrono::Duration::days(40), None)
+        .unwrap();
     assert_eq!(t.month_rx, 10_500, "the correction survives a reading dated before it");
 
     // A clock a year ahead stamps its own day and period. Once it is stepped
     // back, the next reading returns the row to today.
-    db.accumulate(id, "boot-a", (5_000, 0), Local::now() + chrono::Duration::days(365), None).unwrap();
-    db.accumulate(id, "boot-a", (5_200, 0), Local::now(), None).unwrap();
+    db.accumulate(id, "boot-a", (5_000, 0), crate::zone::sgt_now() + chrono::Duration::days(365), None)
+        .unwrap();
+    db.accumulate(id, "boot-a", (5_200, 0), crate::zone::sgt_now(), None).unwrap();
     let t = db.all_traffic().remove(&id).unwrap();
     assert_eq!((t.day_rx, t.month_rx), (200, 200), "today reads what moved today, not zero");
 }
@@ -723,8 +728,8 @@ fn a_reading_is_never_booked_into_a_period_already_left() {
 fn a_node_that_went_quiet_before_a_boundary_reads_as_zero_this_period() {
     let db = db();
     let id = node(&db, 1);
-    db.accumulate(id, "boot-a", (0, 0), Local::now(), None).unwrap();
-    db.accumulate(id, "boot-a", (8_000, 4_000), Local::now(), None).unwrap();
+    db.accumulate(id, "boot-a", (0, 0), crate::zone::sgt_now(), None).unwrap();
+    db.accumulate(id, "boot-a", (8_000, 4_000), crate::zone::sgt_now(), None).unwrap();
     assert_eq!(db.all_traffic()[&id].day_rx, 8_000, "still today, so it still counts");
 
     // Offline across both boundaries, with no report to restart either.
@@ -734,7 +739,7 @@ fn a_node_that_went_quiet_before_a_boundary_reads_as_zero_this_period() {
     let t = db.all_traffic()[&id].clone();
     assert_eq!((t.day_rx, t.day_tx), (0, 0), "yesterday's bytes are not today's");
     assert_eq!((t.month_rx, t.month_tx), (0, 0), "last period's bytes are not this period's");
-    assert_eq!(t.month_start, period_start(Local::now().date_naive(), 1).to_string());
+    assert_eq!(t.month_start, period_start(crate::zone::sgt_now().date_naive(), 1).to_string());
     assert_eq!((t.total_rx, t.total_tx), (8_000, 4_000), "the lifetime total never resets");
 }
 
@@ -774,7 +779,7 @@ fn deleting_a_node_takes_its_data_with_it() {
         ..Default::default()
     };
     let task = db.save_ping_task(&probe(vec![id])).unwrap();
-    db.accumulate(id, "b", (10, 10), Local::now(), None).unwrap();
+    db.accumulate(id, "b", (10, 10), crate::zone::sgt_now(), None).unwrap();
     db.insert_metric(id, 1, &serde_json::json!({"cpu": 1.0})).unwrap();
     db.insert_pings(id, &[(task, 1, 42)]).unwrap();
     db.delete_node(id).unwrap();
@@ -903,9 +908,15 @@ fn a_result_left_by_a_deleted_probe_does_not_stop_the_rollup() {
     let hour = (now - 3 * 3_600).div_euclid(3_600) * 3_600;
     db.conn().execute("INSERT INTO ping_record VALUES (?1, 999, ?2, 42)", params![id, hour]).unwrap();
     db.insert_metric(id, hour, &serde_json::json!({"cpu": 1.0})).unwrap();
+    db.insert_metric(id, now - 60, &serde_json::json!({"cpu": 1.0})).unwrap();
     assert!(db.roll_up(now, 1).unwrap() > 0);
-    let span = Span { since: hour, step: 3_600, hourly: true };
-    assert_eq!(db.metrics(id, span).unwrap().len(), 1, "the hour is folded");
+    let folded: i64 = db
+        .conn()
+        .query_row("SELECT count(*) FROM metric_hour WHERE node_id=?1 AND ts=?2", params![id, hour], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(folded, 1, "the hour is folded");
 }
 
 /// Counted directly from the table rather than read back through
@@ -992,7 +1003,7 @@ fn the_address_seen_in_the_other_family_survives_a_hello() {
 fn a_month_correction_is_stamped_with_the_period_it_was_made_in() {
     let db = db();
     let id = node(&db, 1);
-    db.accumulate(id, "boot-a", (0, 0), Local::now(), None).unwrap();
+    db.accumulate(id, "boot-a", (0, 0), crate::zone::sgt_now(), None).unwrap();
     // A node silent since before its reset day still holds the old period.
     db.conn().execute("UPDATE traffic SET month_start='1999-01-01' WHERE node_id=?1", [id]).unwrap();
 
@@ -1009,7 +1020,7 @@ fn a_month_correction_is_stamped_with_the_period_it_was_made_in() {
     let t = db.all_traffic().remove(&id).unwrap();
     assert_eq!((t.month_rx, t.month_tx), (300, 100), "the correction reads back as this period's");
 
-    let t = db.accumulate(id, "boot-a", (500, 50), Local::now(), None).unwrap();
+    let t = db.accumulate(id, "boot-a", (500, 50), crate::zone::sgt_now(), None).unwrap();
     assert_eq!((t.month_rx, t.month_tx), (800, 150), "and the next report adds to it");
     assert_eq!((t.total_rx, t.total_tx), (4_500, 2_050));
 }
@@ -1035,8 +1046,8 @@ fn partial_edits_keep_other_settings_and_live_counters() {
     assert_eq!(n.price, 0.0);
     assert_eq!(n.expires_at, None);
 
-    db.accumulate(id, "boot", (0, 0), Local::now(), None).unwrap();
-    db.accumulate(id, "boot", (120_000, 10_000), Local::now(), None).unwrap();
+    db.accumulate(id, "boot", (0, 0), crate::zone::sgt_now(), None).unwrap();
+    db.accumulate(id, "boot", (120_000, 10_000), crate::zone::sgt_now(), None).unwrap();
     db.set_traffic(id, &TrafficPatch { month_tx: Some(3_000), ..Default::default() }).unwrap();
     let t = db.all_traffic().remove(&id).unwrap();
     assert_eq!((t.total_rx, t.total_tx, t.month_rx, t.month_tx), (120_000, 10_000, 120_000, 3_000));
@@ -1165,6 +1176,9 @@ fn the_hourly_tier_draws_what_the_minute_rows_would() {
         .unwrap();
     }
     let end = start + 6 * 3_600;
+    // A later row on another node establishes the end of the fixture.
+    let later = node(&db, 1);
+    db.insert_metric(later, end, &serde_json::json!({"cpu": 1.0})).unwrap();
 
     let compare = |step: i64| {
         let hourly = Span { since: start, step, hourly: true };
@@ -1257,8 +1271,8 @@ fn a_backup_from_before_the_hourly_tier_restores() {
 fn prune_drops_history_but_never_traffic_totals() {
     let db = db();
     let id = node(&db, 1);
-    db.accumulate(id, "b", (100, 100), Local::now(), None).unwrap();
-    db.accumulate(id, "b", (900, 900), Local::now(), None).unwrap();
+    db.accumulate(id, "b", (100, 100), crate::zone::sgt_now(), None).unwrap();
+    db.accumulate(id, "b", (900, 900), crate::zone::sgt_now(), None).unwrap();
     let old = Utc::now().timestamp() - 40 * 86_400;
     db.insert_metric(id, old, &serde_json::json!({"cpu": 1.0})).unwrap();
     db.insert_metric(id, Utc::now().timestamp(), &serde_json::json!({"cpu": 2.0})).unwrap();
@@ -1706,4 +1720,71 @@ fn a_node_cannot_be_given_more_probes_than_the_agent_will_run() {
     // Editing an existing probe does not count as adding one.
     let first = db.ping_tasks().unwrap()[0].id;
     save(first, vec![id]).expect("an existing probe can still be edited at the cap");
+}
+
+#[test]
+fn a_clock_running_fast_leaves_no_gap_in_the_hourly_tier() {
+    // The hub restarts at `t` on a clock 8 hours fast, then NTP corrects
+    // it and the agents report for 12 hours, folded on the hour: once with
+    // ten hours of history before the restart, once on a fresh install.
+    let t = 472_224 * 3_600;
+    for history in [10, 0] {
+        let db = db();
+        let id = node(&db, 1);
+        let row = |ts: i64| db.insert_metric(id, ts, &serde_json::json!({"cpu": 5.0})).unwrap();
+        let watermark = || rolled(&db.conn()).unwrap();
+        (0..history * 60).for_each(|m| row(t - history * 3_600 + m * 60));
+        if history > 0 {
+            db.roll_up(t, 30).unwrap();
+        }
+        // On a fresh install this is the first pass, with no rows yet.
+        db.roll_up(t + 8 * 3_600, 30).unwrap();
+        assert!(watermark().is_none_or(|w| w <= t), "{history}: folded no hour ahead of the rows");
+        for m in 0..12 * 60 {
+            row(t + m * 60);
+            if m % 60 == 59 {
+                db.roll_up(t + m * 60 + 60, 30).unwrap();
+            }
+        }
+        let since = t - history.min(3) * 3_600;
+        let wide = db.metrics(id, Span { since, step: 3_600, hourly: true }).unwrap();
+        let drawn: Vec<(i64, i64)> =
+            wide.iter().map(|p| (p["ts"].as_i64().unwrap(), p["minutes"].as_i64().unwrap())).collect();
+        let want: Vec<(i64, i64)> = (-history.min(3)..12).map(|h| (t + h * 3_600, 60)).collect();
+        assert_eq!(drawn, want, "{history}: every hour drawn whole");
+        let folded: i64 = db
+            .conn()
+            .query_row("SELECT count(*) FROM metric_hour WHERE ts >= ?1", [t], |r| r.get(0))
+            .unwrap();
+        assert_eq!(folded, 10, "{history}: the hours after the restart are in the tier");
+
+        // A clock far behind moves nothing back.
+        let held = watermark();
+        assert_eq!(db.roll_up(0, 30).unwrap(), 0);
+        assert_eq!(watermark(), held);
+    }
+}
+
+/// A fleet silent for months resumes in a step per stretch of empty hours,
+/// not a transaction per hour it missed.
+#[test]
+fn a_long_silence_is_crossed_in_one_step() {
+    let db = db();
+    let id = node(&db, 1);
+    let t = 472_224 * 3_600;
+    (0..60).for_each(|m| db.insert_metric(id, t - 3_600 + m * 60, &serde_json::json!({"cpu": 1.0})).unwrap());
+    let back = t + 100 * 86_400;
+    (0..120).for_each(|m| db.insert_metric(id, back + m * 60, &serde_json::json!({"cpu": 2.0})).unwrap());
+    // The hour before the silence, the silence itself, the first hour back.
+    assert_eq!(db.roll_up(back + 2 * 3_600 + LATE, 365).unwrap(), 3);
+    let hours: Vec<i64> = db
+        .conn()
+        .prepare("SELECT ts FROM metric_hour ORDER BY ts")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(hours, [t - 3_600, back]);
+    assert_eq!(rolled(&db.conn()).unwrap(), Some(back + 3_600));
 }

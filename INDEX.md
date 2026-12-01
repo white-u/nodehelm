@@ -41,6 +41,6 @@
 
 ## 相关项目
 
-监控 Agent 源码在 [agent/](agent/)，派生自 `monitor-probe/agent` v1.2.3（MIT），随后台发布并嵌入后台。默认主题源码在 [web-theme/](web-theme/README.md)，派生自 `monitor-probe/monitor-theme-default` v1.4.2（MIT），随后台发布并嵌入后台；它只调用 README 中列出的主题契约接口。
+监控部分同步自 `monitor-probe/monitor` v1.6.0（MIT）。[监控 Agent](agent/README.md) 采用 `monitor-probe/agent` v1.3.0 源码，[默认主题](web-theme/README.md) 同步至 `monitor-probe/monitor-theme-default` v1.5.0（MIT）。Agent 和默认主题均随后台发布并嵌入后台，主题接口见其 README。
 
 新增或移动文件时维护对应模块索引；本页维护导航，使用说明放在上表对应文档中。

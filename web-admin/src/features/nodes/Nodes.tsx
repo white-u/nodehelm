@@ -12,7 +12,7 @@ import { api, inGroup, type Node } from "@/lib/api"
 import { bytes, FOREVER, money, uptime } from "@/lib/format"
 import { useDragOrder, DragHandle, copy, Command, ConfirmDialog } from "@/features/shared/controls"
 import { Addresses, searchNodes, useGroupFilter, GroupFilter, NodeSearch, nameText } from "@/features/nodes/NodeControls"
-import { GroupDialog, CreateNode, NodeForm, BillingForm } from "@/features/nodes/NodeForms"
+import { GroupDialog, CreateNode, NodeForm } from "@/features/nodes/NodeForms"
 import { uninstallCommand, useRegisterWindow, RegisterDialog, InstallDialog } from "@/features/nodes/AgentInstall"
 import { useSettings } from "@/features/settings/GeneralSettings"
 
@@ -176,10 +176,10 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
                     limit to a second line rather than splitting a figure. */}
                 <TableCell className="tnum text-sm whitespace-normal">
                   <span className={`whitespace-nowrap ${trafficTone(n, warnAt)}`}>
-                    {bytes(n.month_used)}
+                    {bytes(n.month_used, undefined, n.traffic_base)}
                   </span>{" "}
                   <span className="whitespace-nowrap text-muted-foreground">
-                    / {n.traffic_limit > 0 ? bytes(n.traffic_limit) : FOREVER}
+                    / {n.traffic_limit > 0 ? bytes(n.traffic_limit, undefined, n.traffic_base) : FOREVER}
                   </span>
                   <div>
                     <Button variant="ghost" size="sm" className="h-7 px-1.5 text-xs text-muted-foreground" onClick={() => setTrafficHistory(n)}>
@@ -242,7 +242,7 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
       )}
       {grouping && <GroupDialog nodes={drag.order} onClose={() => setGrouping(false)} onSaved={refresh} />}
       {billing && (
-        <BillingForm node={billing} onClose={() => setBilling(null)} onSaved={refresh} />
+        <NodeForm node={billing} nodes={nodes} initialTab="billing" onClose={() => setBilling(null)} onSaved={refresh} />
       )}
       {trafficHistory && <TrafficHistory node={trafficHistory} onClose={() => setTrafficHistory(null)} />}
       {registering && <RegisterDialog site={site} reg={reg} onClose={() => { setRegistering(false); refresh() }} />}
