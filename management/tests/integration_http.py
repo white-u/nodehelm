@@ -23,7 +23,7 @@ def maximum_snapshot():
     state['runtime']={str(r['port']):'active' for r in state['resources']}
     modules={m:{'installed':True,'resources':[],'revision':'e'*64,'blocked':False,'runtime':{}} for m in ('sb','fw','pm')}
     modules['sb']['resources']=[dict(name=name,host=host,port=20000+i,public_port=20000+i,protocol='reality',sni=host,psk='',uuid='12345678-1234-4234-8234-123456789abc',private_key=key,public_key=key,short_id='a'*8) for i in range(64)]
-    modules['fw']['resources']=[dict(name=name,port=30000+i,target_host='192.0.2.1',target_port=65535) for i in range(64)]
+    modules['fw']['resources']=[dict(name=name,port=30000+i,target_host=host,target_port=65535) for i in range(64)]
     modules['pm']['resources']=[dict(name=name,port=10000+i,quota_gb=8589934591,quota_mode='in_out',reset_day=31,expiry_date='2099-12-31',egress_mbps=10000) for i in range(64)]
     modules['pm']['usage']={str(10000+i):dict(rx=9223372036854775807,tx=9223372036854775807,sampled_at=1793850000,period_start='2026-10-31',alert='quota_reached') for i in range(64)}
     for m in ('sb','fw'):modules[m]['runtime']={str(r['port']):'active' for r in modules[m]['resources']}
@@ -188,7 +188,7 @@ def main():
                 assert state['operations'][0]['status']=='succeeded' and state['operations'][0]['message']=='已卸载模块'
                 large=maximum_snapshot()
                 payload={'snapshot':large,'result':None}
-                # The largest report a component can send (about 252 KiB since the original PM rows went), under the 512 KiB limit.
+                # A full report includes the longest supported FW hostnames and fits under the 512 KiB limit.
                 assert 200*1024 < len(json.dumps(payload).encode()) < 512*1024
                 call('/api/management-agent/v1/poll',payload,credential=credential,anonymous=True)
                 large_op={'id':uuid.uuid4().hex,'module':'fw','action':'check','revision':'e'*64,'payload':{'port':30000}}

@@ -168,6 +168,46 @@ class ModuleTests(unittest.TestCase):
             self.assertEqual(d.prepare('apply', before, after, item), {})
             command.assert_not_called()
 
+    def test_fw_applies_domain_lookup_checks_and_keeps_the_hostname(self):
+        driver = fw.Driver()
+        item = fw.resource({'name': 'FW', 'port': 12345, 'target_port': 12345, 'target_host': 'Relay.Example.com'})
+        before, after = {'resources': []}, {'resources': [item]}
+        with patch.object(CoreDriver, 'prepare', return_value={}), patch('fw.command') as command, \
+                patch('fw.socket.getaddrinfo') as resolve:
+            command.return_value.stdout = b'192.0.2.2'
+            resolve.return_value = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('192.0.2.1', 12345))]
+            self.assertEqual(driver.prepare('apply', before, after, item), {})
+            resolve.assert_called_once_with('relay.example.com', 12345, type=socket.SOCK_STREAM)
+            self.assertIn('remote = "relay.example.com:12345"', driver.config(item))
+            for answer, code in [('192.0.2.2', 'target_loop'), ('169.254.169.254', 'target_address')]:
+                with self.subTest(answer=answer):
+                    # A later valid-looking answer can still be unsafe even if the first is usable.
+                    resolve.return_value = [resolve.return_value[0], (socket.AF_INET, socket.SOCK_STREAM, 6, '', (answer, 12345))]
+                    with self.assertRaises(Rejected) as failure:
+                        driver.prepare('apply', before, after, item)
+                    self.assertEqual(failure.exception.code, code)
+            resolve.side_effect = socket.gaierror(socket.EAI_NONAME, 'lookup failed')
+            with self.assertRaises(Rejected) as failure:
+                driver.prepare('apply', before, after, item)
+            self.assertEqual(failure.exception.code, 'target_dns')
+
+    def test_fw_tcp_check_uses_the_current_domain_address(self):
+        driver = fw.Driver()
+        item = {'port': 12345, 'target_port': 12346, 'target_host': 'relay.example.com'}
+        with patch('fw.socket.getaddrinfo', side_effect=[
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('192.0.2.1', 12346))],
+            [(socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('2001:db8::2', 12346, 0, 0))],
+        ]), patch('fw.socket.create_connection') as connect:
+            driver.check_target(item)
+            driver.check_target(item)
+        self.assertEqual([call.args[0] for call in connect.call_args_list], [('192.0.2.1', 12346), ('2001:db8::2', 12346)])
+        with patch('fw.socket.getaddrinfo', return_value=[
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('2001:db8::2', 12346, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('192.0.2.1', 12346)),
+        ]), patch('fw.socket.create_connection', side_effect=[OSError, MagicMock()]) as connect:
+            driver.check_target(item)
+        self.assertEqual([call.args[0] for call in connect.call_args_list], [('192.0.2.1', 12346), ('2001:db8::2', 12346)])
+
     def test_tls_keeps_uuid_and_hands_certificates_to_the_sandbox(self):
         d=sb.Driver(); item={'protocol':'tls','port':443,'sni':'node.example.com','psk':''}
         first=d.complete(dict(item),None)

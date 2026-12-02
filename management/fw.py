@@ -1,9 +1,11 @@
 """FW (Realm): TCP/UDP forwarding fields, instance config and service template."""
 import ipaddress
+import re
 import socket
+import time
 from controller import Controller
 from core_driver import CoreDriver, command
-from protocol import Rejected, Spec, fields, name, port
+from protocol import Rejected, Spec, address, fields, name, port
 from storage import private_directory
 
 
@@ -11,13 +13,58 @@ def resource(value):
     fields(value, {'port', 'name', 'target_host', 'target_port'})
     listen = port(value.get('port'))
     label = name(value.get('name', ''))
-    try: target = str(ipaddress.IPv4Address(value.get('target_host', '')))
-    except (ValueError, TypeError): raise Rejected('目标必须为有效 IPv4 地址') from None
-    ip = ipaddress.ip_address(target)
-    if ip.is_unspecified or ip.is_multicast or ip.is_link_local:
-        raise Rejected('目标不能为未指定、组播或链路本地地址')
+    try:
+        target = address(value.get('target_host', ''))
+    except Rejected:
+        raise Rejected('目标必须为有效的域名或 IPv4 地址') from None
+    if ':' in target:
+        raise Rejected('目标必须为有效的域名或 IPv4 地址')
+    try:
+        ip = ipaddress.IPv4Address(target)
+    except ValueError:
+        # Keep alternate IPv4 notations out of the domain name path.
+        if re.fullmatch(r'(?:[0-9]+|0x[0-9a-f]+)(?:\.(?:[0-9]+|0x[0-9a-f]+))*', target):
+            raise Rejected('目标必须为有效的域名或 IPv4 地址') from None
+    else:
+        check_address(ip)
     target_port = port(value.get('target_port', listen), '目标端口须为 1–65535')
     return dict(port=listen, name=label, target_host=target, target_port=target_port)
+
+
+def check_address(ip):
+    if ip.is_unspecified or ip.is_multicast or ip.is_link_local:
+        raise Rejected('目标不能为未指定、组播或链路本地地址', 'target_address')
+
+
+def checked_targets(item):
+    host, target_port = item['target_host'], item['target_port']
+    try:
+        targets = [ipaddress.IPv4Address(host)]
+    except ValueError:
+        try:
+            answers = socket.getaddrinfo(host, target_port, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            raise Rejected('转发目标域名无法解析，请检查域名与 VPS DNS', 'target_dns') from None
+        if not answers:
+            raise Rejected('转发目标域名无法解析，请检查域名与 VPS DNS', 'target_dns')
+        targets = []
+        for answer in answers:
+            ip = ipaddress.ip_address(answer[4][0])
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            check_address(ip)
+            targets.append(ip)
+
+    if target_port == item['port']:
+        # The listener binds IPv4 only. Check every IPv4 answer for a loop.
+        ipv4 = [ip for ip in targets if isinstance(ip, ipaddress.IPv4Address)]
+        local = any(ip.is_loopback for ip in ipv4)
+        if not local and ipv4:
+            interfaces = command('hostname', '-I').stdout.decode().split()
+            local = any(str(ip) in interfaces for ip in ipv4)
+        if local:
+            raise Rejected('转发目标不能指向自身同一监听端口', 'target_loop')
+    return targets
 
 
 SPEC = Spec('fw', frozenset({'install', 'apply', 'delete', 'check', 'core_upgrade', 'core_rollback', 'core_uninstall'}),
@@ -63,22 +110,25 @@ WantedBy=multi-user.target
 
     def prepare(self, action, before, after, payload):
         backup = super().prepare(action, before, after, payload)
-        if action != 'apply': return backup
-        item = next(r for r in after['resources'] if r['port'] == payload['port'])
-        # A local self-loop is always an error, not a usable forwarding rule.
-        if item['target_port'] == item['port']:
-            target = item['target_host']
-            local = ipaddress.IPv4Address(target).is_loopback
-            if not local:
-                local = target in command('hostname', '-I').stdout.decode().split()
-            if local:
-                raise Rejected('转发目标不能指向自身同一监听端口', 'target_loop')
+        if action == 'apply':
+            item = next(r for r in after['resources'] if r['port'] == payload['port'])
+            checked_targets(item)
         return backup
 
     def check_target(self, item):
-        try:
-            with socket.create_connection((item['target_host'], item['target_port']), timeout=5): pass
-        except OSError: raise Rejected('目标 TCP 连接失败，请检查目标服务或网络', 'target_unreachable') from None
+        # Try IPv4 first so a stalled IPv6 answer cannot use the whole time budget.
+        targets = sorted(dict.fromkeys(checked_targets(item)), key=lambda ip: ip.version)
+        deadline = time.monotonic() + 5
+        for ip in targets:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                with socket.create_connection((str(ip), item['target_port']), timeout=remaining):
+                    return
+            except OSError:
+                continue
+        raise Rejected('目标 TCP 连接失败，请检查目标服务或网络', 'target_unreachable')
 
 
 def controller(root):

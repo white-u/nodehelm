@@ -1506,6 +1506,28 @@ mod tests {
     }
 
     #[test]
+    fn domain_targets_link_by_name_and_are_probed_as_configured() {
+        let mut backend = node(2, "backend", "192.0.2.2");
+        backend.ip = "Relay.Example.com".into();
+        let managed = HashMap::from([
+            (1, snapshot(&[], &[(100, "relay.example.com", 200), (101, "external.example.com", 443)])),
+            (2, snapshot(&[], &[(200, "192.0.2.3", 443)])),
+        ]);
+        let graph = derive(
+            &[node(1, "entry", "192.0.2.1"), backend],
+            &managed,
+            &HashSet::new(),
+            &HashSet::new(),
+            &Layout::default(),
+        );
+        assert_eq!(graph.edges[0].to, "n:2");
+        assert_eq!(graph.edges[0].target, "relay.example.com:200");
+        assert_eq!(graph.edges[0].service, Some("realm 转发"));
+        assert_eq!(graph.edges[1].to, "h:external.example.com");
+        assert_eq!(graph.edges[1].target, "external.example.com:443");
+    }
+
+    #[test]
     fn localhost_ipv6_loopback_and_the_nodes_own_ipv6_stay_on_the_source() {
         let mut relay = node(1, "relay", "10.0.0.2");
         relay.ipv6 = "2001:db8::2".into();

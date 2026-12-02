@@ -245,12 +245,16 @@ try {
   assert.match(await ssRow.getByLabel('客户端配置内容').textContent(),/^ss:\/\/2022-blake3-aes-128-gcm:/)
 
   await select('fw');await instances.getByRole('button',{name:'新增转发规则',exact:true}).click()
-  await editor.getByLabel('监听端口',{exact:true}).fill('23456');await editor.getByLabel('目标 IPv4 地址',{exact:true}).fill('invalid-target')
+  await editor.getByLabel('监听端口',{exact:true}).fill('23456')
+  const forwardTarget=editor.getByLabel('目标地址（域名或 IPv4）',{exact:true})
+  await forwardTarget.fill('https://relay.example.com')
   const rejected=page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/operations'))
   await editor.getByRole('button',{name:'保存并应用',exact:true}).click();await accept();assert.equal((await rejected).status(),400)
-  assert.equal(await editor.getByLabel('目标 IPv4 地址',{exact:true}).inputValue(),'invalid-target')
-  await editor.getByLabel('目标 IPv4 地址',{exact:true}).fill('192.0.2.1');task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}))
+  assert.equal(await forwardTarget.inputValue(),'https://relay.example.com')
+  await forwardTarget.fill('relay.example.com');task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}))
+  assert.equal(task.request.payload.target_host,'relay.example.com')
   snapshot.modules.fw.resources=[task.request.payload];snapshot.modules.fw.runtime={'23456':'active'};await finish(task)
+  await instances.getByTestId('instance-23456').getByText(/relay\.example\.com:/).waitFor()
 
   const savedPolicies=snapshot.modules.pm.resources
   snapshot.modules.pm.resources=[snapshot,...Object.values(snapshot.modules).filter(view=>view!==snapshot.modules.pm)].flatMap(view=>view.resources.filter(resource=>resource.port>=1024&&view.runtime[resource.port]==='active').map(resource=>({name:resource.name,port:resource.port,quota_gb:0,quota_mode:'in_out',reset_day:0,expiry_date:'',egress_mbps:0})))

@@ -330,7 +330,29 @@
   "payload": {
    "port": 8080,
    "name": "forward",
-   "target_host": "example.com",
+   "target_host": "Relay.Example.com",
+   "target_port": 80
+  },
+  "valid": true
+ },
+ {
+  "module": "fw",
+  "action": "apply",
+  "payload": {
+   "port": 8080,
+   "name": "forward",
+   "target_host": "0x7f.1",
+   "target_port": 80
+  },
+  "valid": false
+ },
+ {
+  "module": "fw",
+  "action": "apply",
+  "payload": {
+   "port": 8080,
+   "name": "forward",
+   "target_host": "relay.example.com:80",
    "target_port": 80
   },
   "valid": false

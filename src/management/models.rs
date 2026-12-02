@@ -128,10 +128,25 @@ fn sb(value: &Value, snapshot: bool) -> Result<()> {
 }
 
 fn fw(value: &Value, _snapshot: bool) -> Result<()> {
-    let Ok(ip) = string(value, "target_host").parse::<std::net::Ipv4Addr>() else {
-        refuse!("目标必须为 IPv4 地址")
-    };
-    if ip.is_unspecified() || ip.is_multicast() || ip.is_link_local() || !port(&value["target_port"]) {
+    let target = string(value, "target_host");
+    if let Ok(ip) = target.parse::<std::net::Ipv4Addr>() {
+        if ip.is_unspecified() || ip.is_multicast() || ip.is_link_local() {
+            refuse!("目标不能为未指定、组播或链路本地地址");
+        }
+    } else if !host(target)
+        || target.contains(':')
+        || target.split('.').all(|label| {
+            // getaddrinfo may interpret these as IPv4 literals with alternate notation.
+            label.bytes().all(|c| c.is_ascii_digit())
+                || label
+                    .strip_prefix("0x")
+                    .or_else(|| label.strip_prefix("0X"))
+                    .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|c| c.is_ascii_hexdigit()))
+        })
+    {
+        refuse!("目标必须为有效的域名或 IPv4 地址");
+    }
+    if !port(&value["target_port"]) {
         refuse!("转发目标或端口无效");
     }
     Ok(())

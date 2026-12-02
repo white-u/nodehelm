@@ -666,7 +666,7 @@ async fn tcp_check_history_keeps_the_rule_port_through_completion_and_expiry() {
             "fw".into(),
             serde_json::from_value(json!({
                 "installed":true,"revision":revision,"blocked":false,"resources":[
-                    {"name":"first","port":23456,"target_host":"203.0.113.1","target_port":80},
+                    {"name":"first","port":23456,"target_host":"relay.example.com","target_port":80},
                     {"name":"second","port":23457,"target_host":"203.0.113.1","target_port":81}
                 ]
             }))
@@ -676,9 +676,16 @@ async fn tcp_check_history_keeps_the_rule_port_through_completion_and_expiry() {
     };
     let read = || status(Admin, f.state(), Path(f.node));
     body(report(None).await).await;
-    for (id, port, expected_status, expected_message) in [
-        ("1", 23456, "checked", "目标 TCP 可达，UDP 和公网入口需单独验证"),
-        ("2", 23457, "cancelled", "发送前已过期"),
+    for (id, port, expected_status, code, expected_message) in [
+        ("1", 23456, "checked", None, "目标 TCP 可达，UDP 和公网入口需单独验证"),
+        ("2", 23457, "cancelled", None, "发送前已过期"),
+        (
+            "3",
+            23456,
+            "rejected",
+            Some("target_dns"),
+            "请求被拒绝，请刷新配置并检查 VPS 状态：转发目标域名无法解析，请检查域名与 VPS DNS",
+        ),
     ] {
         let id = id.repeat(32);
         let operation = Operation {
@@ -693,7 +700,7 @@ async fn tcp_check_history_keeps_the_rule_port_through_completion_and_expiry() {
         body(submit(Admin, f.state(), Path(f.node), Json(operation)).await).await;
         let queued = body(read().await).await;
         assert_eq!(queued["operations"][0]["message"], format!("端口 {port}"));
-        if expected_status == "checked" {
+        if expected_status != "cancelled" {
             assert_eq!(body(report(None).await).await["task"]["request"]["id"], id);
             let delivered = body(read().await).await;
             assert_eq!(delivered["operations"][0]["status"], "delivered");
@@ -701,8 +708,8 @@ async fn tcp_check_history_keeps_the_rule_port_through_completion_and_expiry() {
             body(
                 report(Some(Receipt {
                     id,
-                    status: "checked".into(),
-                    code: None,
+                    status: expected_status.into(),
+                    code: code.map(str::to_owned),
                     message: "untrusted agent text".into(),
                     revision: String::new(),
                 }))
