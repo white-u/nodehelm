@@ -217,6 +217,29 @@ export function chains(edges: LinkEdge[]) {
   return [...started, ...found.filter((path) => !led.has(path[0].from))]
 }
 
+/** Hops drawn as one line: same ends and kind, like two forwards from A to B. */
+export function bundles(edges: LinkEdge[]) {
+  const groups = new Map<string, LinkEdge[]>()
+  for (const e of edges) {
+    const id = `${e.from}>${e.to}>${e.auto ? "auto" : e.ping ? "ping" : "manual"}`
+    groups.set(id, [...(groups.get(id) ?? []), e])
+  }
+  return [...groups.values()]
+}
+
+export function bundleOf(edges: LinkEdge[], key: string) {
+  return bundles(edges).find((group) => group.some((e) => e.key === key)) ?? []
+}
+
+const RANK: Record<LinkState, number> = { ok: 0, unknown: 1, high: 2, down: 3 }
+
+/** The hop a bundled line shows: the worst off, then the slowest. */
+function lead(group: LinkEdge[]) {
+  const worse = (a: LinkEdge, b: LinkEdge) =>
+    RANK[hopState(b)] - RANK[hopState(a)] || (b.latency ?? -1) - (a.latency ?? -1)
+  return group.reduce((a, b) => (worse(a, b) > 0 ? b : a))
+}
+
 /** The chains through a card or hop, and everything on them. */
 export function through(paths: LinkEdge[][], edges: LinkEdge[], key: string) {
   const on = (e: LinkEdge) => e.key === key || e.from === key || e.to === key
@@ -338,10 +361,15 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
   const [hover, setHover] = useState<string | null>(null)
   const moved = useRef(false)
   const position = (key: string) => positions[key] ?? [PAD, PAD]
-  const tall = heights(nodes, edges)
+  // Viewing, parallel hops share a line; editing keeps each one to pick.
+  const groups = editing ? edges.map((e) => [e]) : bundles(edges)
+  // A line keeps its first hop's key as states change; it shows the worst hop.
+  const drawn = groups.map((group) => ({ ...lead(group), key: group[0].key }))
+  const members = new Map(drawn.map((e, i) => [e.key, groups[i]]))
+  const tall = heights(nodes, drawn)
   const cardsRight = Math.max(0, ...nodes.map((n) => position(n.key)[0] + CARD_W))
   const cardsBottom = Math.max(0, ...nodes.map((n) => position(n.key)[1] + tall.get(n.key)!))
-  const endpoints = edges.map((e) => {
+  const endpoints = drawn.map((e) => {
     const ax = position(e.from)[0] + CARD_W
     const bx = position(e.to)[0]
     return { e, ax, bx, detour: bx - ax < DIRECT_GAP }
@@ -357,13 +385,15 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
   // Outside editing, keep the chains under the pointer, else the selected ones, in the foreground.
   const routes = editing ? [] : chains(edges)
   const focus = editing ? null : hover ?? selected
-  const lit = focus ? through(routes, edges, focus).keys : null
-  const dim = (key: string) => lit !== null && !lit.has(key)
+  const focused = focus ? groups.find((group) => group.some((e) => e.key === focus)) ?? [{ key: focus }] : []
+  const lit = focus ? new Set(focused.flatMap(({ key }) => [...through(routes, edges, key).keys])) : null
+  const dim = (key: string) => lit !== null && !(members.get(key) ?? [{ key }]).some((e) => lit.has(e.key))
+  const picked = (key: string) => (members.get(key) ?? []).some((e) => e.key === selected)
   const point = (e: React.PointerEvent) => {
     const r = ref.current!.getBoundingClientRect()
     return [e.clientX - r.left, e.clientY - r.top] as const
   }
-  const y = ports(edges, at, tall)
+  const y = ports(drawn, at, tall)
   let lane = cardsBottom + inset
   const paths: ({ e: LinkEdge } & LinkRoute)[] = []
   for (const { e, ax, bx, detour } of endpoints) {
@@ -468,10 +498,10 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
               return (
                 <g key={e.key} opacity={dim(e.key) ? 0.18 : 1}>
                   <path d={d} fill="none" stroke={STROKE[state]} strokeLinejoin="round"
-                    opacity={alarm || selected === e.key ? 1 : 0.85}
+                    opacity={alarm || picked(e.key) ? 1 : 0.85}
                     markerEnd={`url(#${marker}-${state})`}
                     filter={alarm && !dim(e.key) ? `url(#${marker}-glow)` : undefined}
-                    strokeWidth={selected === e.key ? 2.6 : alarm ? 2.2 : 1.3} strokeDasharray={e.auto ? undefined : e.ping ? "2 4" : "5 4"} />
+                    strokeWidth={picked(e.key) ? 2.6 : alarm ? 2.2 : 1.3} strokeDasharray={e.auto ? undefined : e.ping ? "2 4" : "5 4"} />
                   {/* Traffic flowing along a healthy forwarding rule. */}
                   {e.auto && state === "ok" && !editing && !still && (
                     <circle r={2} fill="#bae6fd" opacity={0.85}><animateMotion dur="3.2s" repeatCount="indefinite" path={d} /></circle>
@@ -566,7 +596,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
           {paths.map(({ e, label: [x, y] }) => {
             const state = hopState(e)
             const delegated = usesAlternateMeasurer(e)
-            const notices = edgeNotices(e)
+            const notices = members.get(e.key)!.flatMap(edgeNotices)
             const result = e.pending ? "待保存"
               : forwardingBlocked(e) ? "异常"
               : e.probe_paused || e.issue === "over_limit" ? "暂停"
@@ -580,20 +610,21 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
               <Tag
                 key={e.key}
                 type={onSelect ? "button" : undefined}
-                aria-label={onSelect ? hopSummary(e, names, sources.get(e.measurer)) : undefined}
-                aria-pressed={onSelect ? selected === e.key : undefined}
+                aria-label={onSelect ? members.get(e.key)!.map((m) => hopSummary(m, names, sources.get(m.measurer))).join("；") : undefined}
+                aria-pressed={onSelect ? picked(e.key) : undefined}
                 onClick={onSelect ? () => onSelect(e.key) : undefined}
                 {...hovering(e.key)}
                 style={{
                   left: x, top: y, color: FIGURE[state],
-                  borderColor: selected === e.key ? "#38bdf8" : alarm ? `${FIGURE[state]}99` : "#334155",
+                  borderColor: picked(e.key) ? "#38bdf8" : alarm ? `${FIGURE[state]}99` : "#334155",
                   boxShadow: alarm ? `0 0 10px -2px ${FIGURE[state]}99` : undefined,
                 }}
-                className={`absolute z-10 inline-flex h-5 -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border px-2 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums ${selected === e.key ? "bg-slate-800" : "bg-slate-950/90"} ${dim(e.key) ? "opacity-40 hover:opacity-100 focus-visible:opacity-100" : ""} ${focusClass}`}
+                className={`absolute z-10 inline-flex h-5 -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border px-2 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums ${picked(e.key) ? "bg-slate-800" : "bg-slate-950/90"} ${dim(e.key) ? "opacity-40 hover:opacity-100 focus-visible:opacity-100" : ""} ${focusClass}`}
               >
                 <span>{result}</span>
                 {state !== "unknown" && !delegated && !forwardingBlocked(e) && !!e.loss && e.loss < 100 &&
                   <span className={state === "down" ? "text-red-300" : "text-amber-300"}>{e.loss}%</span>}
+                {members.get(e.key)!.length > 1 && <span className="font-normal text-slate-400">×{members.get(e.key)!.length}</span>}
                 {notices.length > 0 && <TriangleAlert aria-hidden="true" className="size-3 shrink-0 text-amber-300" />}
               </Tag>
             )
@@ -606,7 +637,11 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
             return (edge || node) && (
               <div role="tooltip" className="pointer-events-none absolute z-30 w-max max-w-md rounded-lg border border-slate-600 bg-slate-900/95 px-3 py-2 text-xs leading-6 text-slate-200 shadow-2xl"
                 style={{ left: Math.max(8, Math.min(ax - (edge ? 40 : 0), width - 456)), ...(below ? { top: ay + (edge ? 14 : 0) } : { bottom: height - ay + 14 }) }}>
-                {edge ? <HopTip e={edge.e} names={names} source={sources.get(edge.e.measurer)} />
+                {edge ? members.get(edge.e.key)!.map((m, i) => (
+                  <div key={m.key} className={i ? "mt-1.5 border-t border-slate-700 pt-1.5" : ""}>
+                    <HopTip e={m} names={names} source={sources.get(m.measurer)} titled={i === 0} />
+                  </div>
+                ))
                   : <CardTip n={node!} routes={routes} names={names} showAddress={showAddress} />}
               </div>
             )
@@ -646,10 +681,10 @@ function hopSummary(e: LinkEdge, names: Map<string, string>, source?: MeasuringN
   ].filter(Boolean).join(" · ")
 }
 
-function HopTip({ e, names, source }: { e: LinkEdge; names: Map<string, string>; source?: MeasuringNode }) {
+function HopTip({ e, names, source, titled }: { e: LinkEdge; names: Map<string, string>; source?: MeasuringNode; titled: boolean }) {
   return (
     <>
-      <p className="font-medium text-slate-100">{names.get(e.from) ?? e.from} → {names.get(e.to) ?? e.to}</p>
+      {titled && <p className="font-medium text-slate-100">{names.get(e.from) ?? e.from} → {names.get(e.to) ?? e.to}</p>}
       <p className="text-slate-400">{hopKind(e, source)}{e.auto && e.name ? ` · 规则「${e.name}」` : ""}</p>
       <p>{hopResult(e, source)}</p>
       {edgeNotices(e).map((notice) => <p key={notice} className="text-amber-300">{notice}</p>)}

@@ -10,7 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { ConfirmDialog, Field } from "@/features/shared/controls"
 import { api, ApiError, type Node } from "@/lib/api"
 import {
-  autoPositions, Canvas, chains, edgeNotices, handshake, latencyText, measurementName, MODULES, Stats, TONE,
+  autoPositions, bundleOf, Canvas, chains, edgeNotices, handshake, latencyText, measurementName, MODULES, Stats, TONE,
   usesAlternateMeasurer, validTcpPort,
   type LinkEdge, type LinkNode,
 } from "./LinkCanvas"
@@ -327,8 +327,9 @@ function AddEdgePanel({ value, monitored, externals, services, onChange, onConne
   )
 }
 
-function EdgePanel({ edge, nodes, monitored, editing, draft, setDraft, onClose }: {
-  edge: LinkEdge
+/** One hop, or the parallel hops drawn as its line, such as two forwards from A to B. */
+function EdgePanel({ edges, nodes, monitored, editing, draft, setDraft, onClose }: {
+  edges: LinkEdge[]
   nodes: LinkNode[]
   monitored: Node[]
   editing: boolean
@@ -336,14 +337,11 @@ function EdgePanel({ edge, nodes, monitored, editing, draft, setDraft, onClose }
   setDraft: (d: Layout) => void
   onClose: () => void
 }) {
+  const [edge] = edges
   const name = (key: string) => nodes.find((n) => n.key === key)?.name ?? key
   const manual = !edge.auto ? draft.edges.find((e) => `m:${e.id}` === edge.key) : undefined
   const update = (patch: Partial<ManualEdge>) =>
     manual && setDraft({ ...draft, edges: draft.edges.map((e) => (e.id === manual.id ? { ...e, ...patch } : e)) })
-  const measurement = monitored.find((n) => n.id === edge.measurer) ?? nodes.find((n) => n.id === edge.measurer)
-  const measurerOnline = edge.measurer_online ?? measurement?.online
-  const delegated = usesAlternateMeasurer(edge)
-  const status = handshake(edge, measurement)
   const services = nodes.find((n) => n.key === edge.to)?.services.filter((service) => service.running === true) ?? []
   return (
     <div className="space-y-4">
@@ -363,6 +361,19 @@ function EdgePanel({ edge, nodes, monitored, editing, draft, setDraft, onClose }
           {edge.ping ? "来自「延迟」页的监控，在那里修改；在「链路起点」中取消勾选即可移除。" : "由 realm 转发规则生成，修改规则后自动更新。"}
         </p>
       )}
+      {edges.map((e) => <HopFacts key={e.key} edge={e} nodes={nodes} monitored={monitored} titled={edges.length > 1} />)}
+    </div>
+  )
+}
+
+function HopFacts({ edge, nodes, monitored, titled }: { edge: LinkEdge; nodes: LinkNode[]; monitored: Node[]; titled: boolean }) {
+  const measurement = monitored.find((n) => n.id === edge.measurer) ?? nodes.find((n) => n.id === edge.measurer)
+  const measurerOnline = edge.measurer_online ?? measurement?.online
+  const delegated = usesAlternateMeasurer(edge)
+  const status = handshake(edge, measurement)
+  return (
+    <div className={titled ? "space-y-3 border-t pt-3" : "space-y-4"}>
+      {titled && <h4 className="text-sm font-medium tnum">{edge.auto ? `监听 ${edge.listen} → ${edge.port}` : `目标端口 ${edge.port}`}</h4>}
       <dl className="grid grid-cols-[5rem_1fr] gap-x-3 gap-y-1.5 text-sm">
         {edge.auto && <><dt className="text-muted-foreground">转发规则</dt><dd>{edge.name || "—"}（监听 {edge.listen}）</dd></>}
         {edge.ping && <><dt className="text-muted-foreground">来源</dt><dd className="wrap-anywhere">延迟监控「{edge.name}」</dd></>}
@@ -740,7 +751,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
       </Button>
     </div>
   ) : selectedEdge ? (
-    <EdgePanel edge={selectedEdge} nodes={view.nodes} monitored={availableNodes} editing={editing} draft={draft ?? graph.layout} setDraft={setDraft} onClose={() => setSelected(null)} />
+    <EdgePanel edges={editing ? [selectedEdge] : bundleOf(view.edges, selectedEdge.key)} nodes={view.nodes} monitored={availableNodes} editing={editing} draft={draft ?? graph.layout} setDraft={setDraft} onClose={() => setSelected(null)} />
   ) : selectedNode ? (
     <NodePanel node={selectedNode} editing={editing} draft={draft ?? graph.layout} setDraft={setDraft}
       onClose={() => setSelected(null)} onSelect={setSelected} onConnectFrom={editing && availableNodes.length > 0 ? beginEdge : undefined} />

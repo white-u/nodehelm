@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Globe, X } from "lucide-react"
 
 import {
-  autoPositions, Canvas, chains, edgeNotices, handshake, latencyText, measurementName, MODULES, region,
+  autoPositions, bundleOf, Canvas, chains, edgeNotices, handshake, latencyText, measurementName, MODULES, region,
   Stats, TONE, usesAlternateMeasurer, type LinkEdge, type LinkNode, type MeasuringNode,
 } from "@/components/LinkCanvas"
 import { FLAGS } from "@/components/NodeCard"
@@ -37,28 +37,38 @@ function Facts({ rows }: { rows: [string, React.ReactNode, string?][] }) {
   )
 }
 
+function HopFacts({ edge, graph, measurers, titled }: { edge: LinkEdge; graph: LinkGraph; measurers: readonly MeasuringNode[]; titled: boolean }) {
+  const source = measurers.find((n) => n.id === edge.measurer) ?? graph.nodes.find((n) => n.id === edge.measurer)
+  const delegated = usesAlternateMeasurer(edge)
+  const status = handshake(edge, source)
+  const rows: [string, React.ReactNode, string?][] = [
+    ["类型", edge.auto ? "realm 转发" : edge.ping ? `延迟监控「${edge.name}」` : "手动测量"],
+    ...edge.ping ? [] : [["目标端口", String(edge.port)] as [string, string]],
+    ["测量节点", `${measurementName(edge, source)}${delegated ? "（代测）" : ""}`],
+    ["测量结果", status.text, TONE[status.state]],
+    ["延迟中位数", `${latencyText(edge)}${edge.baseline !== null ? `（平时 ${edge.baseline} ms）` : ""}`],
+    ["握手失败率", edge.loss === null ? "—" : `${edge.loss}%`],
+  ]
+  if (edge.listen !== undefined) rows.splice(1, 0, ["监听端口", String(edge.listen)])
+  return (
+    <div className={titled ? "space-y-2 border-t pt-3" : "space-y-2"}>
+      {titled && <h4 className="text-sm font-medium tabular-nums">{edge.auto ? `监听 ${edge.listen} → ${edge.port}` : `目标端口 ${edge.port}`}</h4>}
+      <Facts rows={rows} />
+      {delegated && <p className="text-xs text-muted-foreground">实际起点的 TCP 可达性待确认。</p>}
+      {edgeNotices(edge).map((notice) => <p key={notice} className="text-sm text-amber-700 dark:text-amber-400">{notice}</p>)}
+    </div>
+  )
+}
+
 function Detail({ graph, selected, measurers }: { graph: LinkGraph; selected: string; measurers: readonly MeasuringNode[] }) {
   const name = (key: string) => graph.nodes.find((n) => n.key === key)?.name ?? key
-  const edge = graph.edges.find((e) => e.key === selected)
-  if (edge) {
-    const source = measurers.find((n) => n.id === edge.measurer) ?? graph.nodes.find((n) => n.id === edge.measurer)
-    const delegated = usesAlternateMeasurer(edge)
-    const status = handshake(edge, source)
-    const rows: [string, React.ReactNode, string?][] = [
-      ["类型", edge.auto ? "realm 转发" : edge.ping ? `延迟监控「${edge.name}」` : "手动测量"],
-      ...edge.ping ? [] : [["目标端口", String(edge.port)] as [string, string]],
-      ["测量节点", `${measurementName(edge, source)}${delegated ? "（代测）" : ""}`],
-      ["测量结果", status.text, TONE[status.state]],
-      ["延迟中位数", `${latencyText(edge)}${edge.baseline !== null ? `（平时 ${edge.baseline} ms）` : ""}`],
-      ["握手失败率", edge.loss === null ? "—" : `${edge.loss}%`],
-    ]
-    if (edge.listen !== undefined) rows.splice(1, 0, ["监听端口", String(edge.listen)])
+  // Parallel hops drawn as one line, such as two forwards from A to B, show together.
+  const hops = bundleOf(graph.edges, selected)
+  if (hops.length) {
     return (
       <>
-        <h3 className="pr-8 font-medium wrap-anywhere">{name(edge.from)} → {name(edge.to)}</h3>
-        <Facts rows={rows} />
-        {delegated && <p className="text-xs text-muted-foreground">实际起点的 TCP 可达性待确认。</p>}
-        {edgeNotices(edge).map((notice) => <p key={notice} className="text-sm text-amber-700 dark:text-amber-400">{notice}</p>)}
+        <h3 className="pr-8 font-medium wrap-anywhere">{name(hops[0].from)} → {name(hops[0].to)}</h3>
+        {hops.map((edge) => <HopFacts key={edge.key} edge={edge} graph={graph} measurers={measurers} titled={hops.length > 1} />)}
       </>
     )
   }

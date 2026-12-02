@@ -17,7 +17,7 @@ const vite = await createServer({
 })
 
 try {
-  const { autoPositions, awaitingMeasurer, Canvas, CARD_W, chains, handshake, latencyText, Stats, through, totalOf, usesAlternateMeasurer, validTcpPort } =
+  const { autoPositions, awaitingMeasurer, bundleOf, bundles, Canvas, CARD_W, chains, handshake, latencyText, Stats, through, totalOf, usesAlternateMeasurer, validTcpPort } =
     await vite.ssrLoadModule("/src/features/links/LinkCanvas.tsx")
   for (const port of [1, 443, 65535]) assert.equal(validTcpPort(port), true)
   for (const port of [0, -1, 65536, 22.5, NaN, Infinity]) assert.equal(validTcpPort(port), false)
@@ -162,7 +162,8 @@ try {
     markup.matchAll(/<button[^>]*aria-label="[^"]*目标端口 (\d+)[^"]*"[^>]*style="left:[\d.]+px;top:([\d.]+)px[;"]/g),
     ([, port, y]) => [Number(port), Number(y)],
   ))
-  const drawPair = (placed, edges) => renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: pair, positions: placed, edges }))
+  // Editing keeps every hop to pick; viewing draws parallel ones as one line.
+  const drawPair = (placed, edges, editing = true) => renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: pair, positions: placed, edges, editing }))
   const detours = (markup) => Array.from(markup.matchAll(/ d="M[\d.,]+ H([\d.]+) V([\d.]+) H([\d.]+) V([\d.]+)(?: H[\d.]+)?"/g),
     ([, departure, lane, approach, arrival]) => [Number(departure), Number(lane), Number(approach), Number(arrival)])
   const canvasSize = (markup) => markup.match(/<svg[^>]*class="pointer-events-none absolute inset-0" width="(\d+)" height="(\d+)"/).slice(1).map(Number)
@@ -178,6 +179,14 @@ try {
   assert.notEqual(returnPaths[0][0], returnPaths[1][0], "parallel returns leave the source on separate tracks")
   assert.notEqual(returnPaths[0][2], returnPaths[1][2], "parallel returns approach the target on separate tracks")
   assert.ok(returnPaths.every(([departure, lane, approach]) => departure < width && approach >= 0 && lane + 12 <= height))
+
+  const viewed = drawPair(positions, bidirectional, false)
+  assert.deepEqual([...labelRows(viewed).keys()], [22, 65535], "the two returns from 2 to 1 share a line, labelled by the worse one")
+  assert.match(viewed, /aria-label="[^"]*目标端口 443[^"]*；[^"]*目标端口 65535/)
+  assert.match(viewed, />×2</)
+  const fanned = [hop("b1", "n:2", "n:3", 777, 6661), hop("b2", "n:2", "n:4", 888, 6662)]
+  assert.equal(bundles(fanned).length, 2, "hops to different nodes stay separate lines")
+  assert.equal(bundleOf(bidirectional, "reverse2").length, 2)
 
   // A position saved at the canvas origin needs room even when the adjacent cards are nearly touching.
   const close = drawPair({ "n:1": [0, 36], "n:2": [196, 36] }, [forward, reverse])
