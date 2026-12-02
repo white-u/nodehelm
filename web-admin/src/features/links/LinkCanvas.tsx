@@ -2,7 +2,7 @@
 // theme (web-theme/src/components/LinkCanvas.tsx); keep the two copies equal.
 // Each passes in how it draws a flag.
 
-import { Globe, LogIn, MapPin, Maximize2, Minimize2, Radio, Server, Shuffle, TriangleAlert } from "lucide-react"
+import { Globe, Maximize2, Minimize2, Radio, Server, TriangleAlert } from "lucide-react"
 import { useEffect, useId, useRef, useState } from "react"
 
 // ---- what /api/links returns ----
@@ -70,13 +70,10 @@ export const TONE: Record<LinkState, string> = {
 // so that only the ones needing attention carry colour.
 const STROKE: Record<LinkState, string> = { ok: "#64748b", high: "#fcd34d", down: "#f87171", unknown: "#475569" }
 const FIGURE: Record<LinkState, string> = { ok: "#6ee7b7", high: "#fcd34d", down: "#fca5a5", unknown: "#94a3b8" }
-const ROLES = {
+// Cards look by what they are, not by a part guessed from the hops around them.
+const KINDS: Record<LinkNode["kind"], { text: string; color: string; icon: typeof Server }> = {
   origin: { text: "起点", color: "#f472b6", icon: Radio },
-  monitor: { text: "监控节点", color: "#64748b", icon: Server },
-  entry: { text: "入口", color: "#f59e0b", icon: LogIn },
-  relay: { text: "中转", color: "#10b981", icon: Shuffle },
-  landing: { text: "落地", color: "#38bdf8", icon: MapPin },
-  endpoint: { text: "入口／落地", color: "#38bdf8", icon: MapPin },
+  node: { text: "", color: "#38bdf8", icon: Server },
   external: { text: "外部", color: "#a78bfa", icon: Globe },
   target: { text: "地址", color: "#64748b", icon: Globe },
 }
@@ -143,17 +140,6 @@ export function region(code: string) {
 
 function canFollowForward(edge: LinkEdge) {
   return edge.issue !== "ambiguous_target" && edge.service !== "Snell" && edge.service !== "singbox"
-}
-
-/** A card's part in the chains it is on. */
-function roleOf(n: LinkNode, edges: LinkEdge[]): keyof typeof ROLES {
-  if (n.kind !== "node") return n.kind
-  // Users reaching an entry from a region keep it an entry.
-  const into = edges.filter((e) => e.to === n.key && !e.ping)
-  const out = edges.filter((e) => e.from === n.key)
-  if (!into.length) return out.length ? "entry" : "monitor"
-  if (!out.length) return "landing"
-  return out.some((e) => e.auto && into.some((prev) => canFollowForward(prev) && prev.port === e.listen)) ? "relay" : "endpoint"
 }
 
 // ---- layout ----
@@ -500,15 +486,15 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
           </svg>
           {nodes.map((n) => {
             const [x, y] = at(n.key)
-            const role = ROLES[roleOf(n, edges)]
-            const Icon = role.icon
+            const look = KINDS[n.kind]
+            const Icon = look.icon
             const into = edges.filter((e) => e.to === n.key).map(hopState)
             const failing = into.filter((state) => state === "down").length
             const slow = into.filter((state) => state === "high").length
             const picked = selected === n.key
-            const border = picked ? "#7dd3fc" : failing ? "#f8717199" : slow ? "#fcd34d99" : `${role.color}59`
+            const border = picked ? "#7dd3fc" : failing ? "#f8717199" : slow ? "#fcd34d99" : `${look.color}59`
             const glow = picked ? "0 0 0 1px #7dd3fc66, 0 0 24px -6px #38bdf8"
-              : failing ? "0 0 18px -6px #f87171" : slow ? "0 0 18px -6px #fcd34d" : `0 8px 22px -18px ${role.color}`
+              : failing ? "0 0 18px -6px #f87171" : slow ? "0 0 18px -6px #fcd34d" : `0 8px 22px -18px ${look.color}`
             const Tag = onSelect ? "button" : "div"
             const movable = editing && onMove
             return (
@@ -523,7 +509,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
                     // A pill-ended start; a "full" radius would shrink the right corners with it.
                     borderRadius: n.kind === "origin" ? `${(tall.get(n.key) ?? CARD_H) / 2}px 12px 12px ${(tall.get(n.key) ?? CARD_H) / 2}px` : undefined,
                     borderColor: border,
-                    background: `linear-gradient(135deg, ${role.color}29, transparent 65%), #0b1220`,
+                    background: `linear-gradient(135deg, ${look.color}29, transparent 65%), #0b1220`,
                     boxShadow: `inset 0 1px 0 #ffffff0d, ${glow}`,
                   }}
                   onClick={onSelect ? (e) => { if (e.detail === 0 || !moved.current) onSelect(n.key) } : undefined}
@@ -543,15 +529,17 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
                     </span>
                   )}
                   <span aria-hidden="true" className={`grid size-7 shrink-0 place-items-center ${n.kind === "origin" ? "rounded-full" : "rounded-lg"}`}
-                    style={{ color: role.color, background: `${role.color}2e`, boxShadow: `inset 0 0 0 1px ${role.color}73` }}>
+                    style={{ color: look.color, background: `${look.color}2e`, boxShadow: `inset 0 0 0 1px ${look.color}73` }}>
                     <Icon className="size-4" />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] font-semibold">{n.name}</span>
-                    <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-slate-400">
-                      {n.country && <span className="flex shrink-0 scale-75 origin-left -mr-1">{flag(n.country)}</span>}
-                      <span className="truncate">{n.label || role.text}</span>
-                    </span>
+                    {(n.country || n.label || look.text) && (
+                      <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-slate-400">
+                        {n.country && <span className="flex shrink-0 scale-75 origin-left -mr-1">{flag(n.country)}</span>}
+                        <span className="truncate">{n.label || look.text}</span>
+                      </span>
+                    )}
                   </span>
                   {n.online !== undefined && (
                     <span className={`size-2 shrink-0 rounded-full ${n.online ? "bg-emerald-400 shadow-[0_0_6px_#34d399]" : "bg-slate-500"}`} />
@@ -619,7 +607,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
               <div role="tooltip" className="pointer-events-none absolute z-30 w-max max-w-md rounded-lg border border-slate-600 bg-slate-900/95 px-3 py-2 text-xs leading-6 text-slate-200 shadow-2xl"
                 style={{ left: Math.max(8, Math.min(ax - (edge ? 40 : 0), width - 456)), ...(below ? { top: ay + (edge ? 14 : 0) } : { bottom: height - ay + 14 }) }}>
                 {edge ? <HopTip e={edge.e} names={names} source={sources.get(edge.e.measurer)} />
-                  : <CardTip n={node!} edges={edges} routes={routes} names={names} showAddress={showAddress} />}
+                  : <CardTip n={node!} routes={routes} names={names} showAddress={showAddress} />}
               </div>
             )
           })()}
@@ -678,11 +666,10 @@ function routeText(path: LinkEdge[]): { text: string; state: LinkState } {
   return { text: total.state === "high" ? `${total.text} 偏高` : total.text, state: total.state }
 }
 
-function CardTip({ n, edges, routes, names, showAddress }: {
-  n: LinkNode; edges: LinkEdge[]; routes: LinkEdge[][]; names: Map<string, string>; showAddress: boolean
+function CardTip({ n, routes, names, showAddress }: {
+  n: LinkNode; routes: LinkEdge[][]; names: Map<string, string>; showAddress: boolean
 }) {
-  const role = ROLES[roleOf(n, edges)]
-  const about = [role.text, region(n.country), n.label, n.online === undefined ? "" : n.online ? "在线" : "离线"].filter(Boolean).join(" · ")
+  const about = [KINDS[n.kind].text, region(n.country), n.label, n.online === undefined ? "" : n.online ? "在线" : "离线"].filter(Boolean).join(" · ")
   // A start lists every route it leads, with each route's whole estimate.
   const own = n.kind === "origin" ? routes.filter((path) => path[0].from === n.key) : []
   return (

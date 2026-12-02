@@ -131,7 +131,6 @@ function compareLayouts(base: Layout, draft: Layout, latest: Layout,
   }
 }
 
-const LOSS = { some: "#f59e0b", most: "#ef4444" }
 const NEW_EXTERNAL = "new-external"
 const PORT_ERROR = "端口须为 1–65535 之间的整数。"
 
@@ -200,95 +199,6 @@ function merged(graph: LinkGraph, draft: Layout, monitored: Node[]): { nodes: Li
   // Match the Hub's key order so opening the editor preserves automatic card positions.
   const ordered = [...nodes.keys()].sort().map((key) => nodes.get(key)!)
   return { nodes: ordered, edges: edges.filter((e) => nodes.has(e.from) && nodes.has(e.to)) }
-}
-
-// ---- history ----
-
-type Point = { ts: number; latency: number | null; loss: number; lo: number | null; hi: number }
-type HistoryData = { now: number; step: number; points: Point[] }
-
-/** `series` is the history path under `/links`, per link probe or first hop. */
-function History({ series }: { series: string }) {
-  const [hours, setHours] = useState(24)
-  const key = `${series}:${hours}`
-  // Tagged with what they answer, so a switch shows loading rather than the last range.
-  const [loaded, setLoaded] = useState<{ key: string; data?: HistoryData; error?: string } | null>(null)
-  const [retry, setRetry] = useState(0)
-  const shown = loaded?.key === key ? loaded : null
-  const points = shown?.data?.points ?? []
-  useEffect(() => {
-    let live = true
-    let timer: ReturnType<typeof setTimeout>
-    async function read() {
-      try {
-        const data = await api<HistoryData>(`/links/${series}/history?hours=${hours}`)
-        if (live) setLoaded({ key, data })
-      } catch (err) {
-        if (live) setLoaded({ key, error: (err as Error).message })
-      }
-      if (live) timer = setTimeout(read, 30_000)
-    }
-    void read()
-    return () => { live = false; clearTimeout(timer) }
-  }, [series, hours, key, retry])
-  const W = 280, H = 96
-  const answered = points.filter((p) => p.latency !== null)
-  const top = Math.max(10, ...answered.map((p) => p.latency!)) * 1.15
-  const span = hours * 3600
-  // On the hub's clock, which stamped the samples, not this browser's.
-  const x = (ts: number) => Math.max(1, ((ts - ((shown?.data?.now ?? 0) - span)) / span) * (W - 2))
-  const y = (latency: number) => H - (latency / top) * H
-  const segments: { ts: number; latency: number }[][] = []
-  for (const p of points) {
-    if (p.latency === null) continue
-    const last = segments.at(-1)
-    const dot = { ts: p.ts, latency: p.latency }
-    if (last && p.ts - last[last.length - 1].ts === shown?.data?.step) last.push(dot)
-    else segments.push([dot])
-  }
-  return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between">
-        <span className="text-sm font-medium">TCP 延迟历史</span>
-        <div className="inline-flex rounded-md bg-muted p-0.5 text-xs">
-          {[1, 24, 168].map((h) => (
-            <button key={h} aria-pressed={hours === h} onClick={() => setHours(h)}
-              className={`rounded px-2 py-0.5 ${hours === h ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}>
-              {h === 168 ? "7 天" : `${h} 小时`}
-            </button>
-          ))}
-        </div>
-      </div>
-      {shown?.error ? (
-        <div role="alert" className="space-y-1 text-sm">
-          <p className="text-destructive">历史读取失败 · {shown.error}</p>
-          <Button size="sm" variant="outline" onClick={() => { setLoaded(null); setRetry((r) => r + 1) }}>重试</Button>
-        </div>
-      ) : !shown?.data ? (
-        <div aria-label="正在读取历史" className="h-24 animate-pulse rounded bg-muted" />
-      ) : points.length === 0 ? (
-        <p className="rounded-md bg-muted/50 px-3 py-5 text-sm text-muted-foreground">所选时段暂无测量记录。</p>
-      ) : !answered.length ? (
-        <p className="rounded-md bg-muted/50 px-3 py-4 text-sm">所选时段的 TCP 握手均失败，请检查目标端口是否监听、是否允许测量节点连接。</p>
-      ) : (
-        <>
-        <svg viewBox={`0 0 ${W} ${H + 8}`} className="w-full" role="img" aria-label="延迟历史">
-          <text x={0} y={9} className="fill-muted-foreground text-[9px]">{Math.round(top)} ms</text>
-          {points.filter((p) => p.loss > 0).map((p) => (
-            <rect key={p.ts} x={x(p.ts) - 1} y={H + 2} width={2} height={6} fill={p.loss >= 50 ? LOSS.most : LOSS.some} />
-          ))}
-          {segments.map((dots) => dots.length === 1
-            ? <circle key={dots[0].ts} cx={x(dots[0].ts)} cy={y(dots[0].latency)} r={2} fill="currentColor" />
-            : <polyline key={dots[0].ts} points={dots.map((p) => `${x(p.ts)},${y(p.latency)}`).join(" ")} fill="none" stroke="currentColor" strokeWidth={1.5} />)}
-        </svg>
-        <div className="flex justify-between text-xs text-muted-foreground"><span>{hours === 168 ? "7 天" : `${hours} 小时`}前</span><span>现在</span></div>
-        </>
-      )}
-      {!!answered.length && points.some((p) => p.loss > 0) && (
-        <p className="text-xs text-muted-foreground">底部标记握手失败的时段，红色表示失败比例达到 50%。</p>
-      )}
-    </div>
-  )
 }
 
 // ---- side panel ----
@@ -469,12 +379,11 @@ function EdgePanel({ edge, nodes, monitored, editing, draft, setDraft, onClose }
       </dl>
       {delegated && !edge.pending && <p className="text-xs text-muted-foreground">实际起点的 TCP 可达性待确认。</p>}
       {edgeNotices(edge).map((notice) => <p key={notice} className="rounded-md bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">{notice}</p>)}
-      {edge.pending ? (
+      {edge.pending && (
         <p className="text-xs text-muted-foreground">
           {measurerOnline === false ? "保存拓扑后，测量节点上线时开始测量。" : "保存拓扑后开始测量。"}
         </p>
-      ) : edge.ping ? <History series={`pings/${edge.measurer}/${edge.ping.task}`} />
-        : edge.probe !== null && <History series={`probes/${edge.probe}`} />}
+      )}
     </div>
   )
 }
@@ -578,7 +487,7 @@ function StartsPanel({ draft, candidates, setDraft, onClose }: {
   return (
     <div className="space-y-4">
       <PanelTitle title="链路起点" onClose={onClose} />
-      <p className="text-xs text-muted-foreground">「延迟」页的监控代表一个地区，入口机测到它的延迟即该地区用户到入口的延迟。</p>
+      <p className="text-xs text-muted-foreground">「延迟」页的监控代表一个地区，线路首个节点测到它的延迟即该地区用户到该节点的延迟。</p>
       {candidates.length ? (
         <ul className="space-y-2 text-sm">
           {candidates.map((c) => (
@@ -590,7 +499,7 @@ function StartsPanel({ draft, candidates, setDraft, onClose }: {
             </li>
           ))}
         </ul>
-      ) : <p className="text-sm text-muted-foreground">没有入口机运行「延迟」页的监控。</p>}
+      ) : <p className="text-sm text-muted-foreground">没有线路首个节点运行「延迟」页的监控。</p>}
     </div>
   )
 }

@@ -16,12 +16,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::Result;
 use axum::{
-    extract::{Path, Query, State},
+    extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::warn;
@@ -1328,57 +1328,6 @@ pub async fn save_layout(_: Admin, State(app): State<Shared>, Json(input): Json<
         Err(e) if e.is::<LayoutChanged>() => answer(StatusCode::CONFLICT, e.to_string()),
         Err(e) => fail(e),
     }
-}
-
-#[derive(Deserialize)]
-pub struct HistoryQuery {
-    #[serde(default = "day")]
-    hours: i64,
-}
-fn day() -> i64 {
-    24
-}
-
-/// One series' samples over the last `hours`, at most a week, in about 240
-/// buckets: average of the answers and the share lost.
-fn history_of(series: Series, app: &App, hours: i64) -> Result<Value> {
-    let hours = hours.clamp(1, KEEP / 3_600);
-    let now = chrono::Utc::now().timestamp();
-    let step = (hours * 3_600 / 240).max(series.interval());
-    let points: Vec<Value> = series
-        .buckets(&app.db.conn(), now - hours * 3_600, step)?
-        .into_iter()
-        .map(|(ts, latency, loss, lo, hi)| json!({"ts": ts, "latency": latency, "loss": loss, "lo": lo, "hi": hi}))
-        .collect();
-    Ok(json!({"now": now, "step": step, "points": points}))
-}
-
-pub async fn history(
-    _: Admin,
-    State(app): State<Shared>,
-    Path(probe): Path<i64>,
-    Query(q): Query<HistoryQuery>,
-) -> Response {
-    super::response(tokio::task::block_in_place(|| history_of(Series::Link(probe), &app, q.hours)))
-}
-
-/// A first hop's history, from the latency probe it is drawn from.
-pub async fn ping_history(
-    _: Admin,
-    State(app): State<Shared>,
-    Path((node, task)): Path<(i64, i64)>,
-    Query(q): Query<HistoryQuery>,
-) -> Response {
-    let result = tokio::task::block_in_place(|| {
-        let interval = app
-            .db
-            .conn()
-            .query_row("SELECT interval FROM ping_task WHERE id=?1", [task], |r| r.get(0))
-            .optional()?
-            .unwrap_or(INTERVAL);
-        history_of(Series::Ping { node, task, interval }, &app, q.hours)
-    });
-    super::response(result)
 }
 
 #[cfg(test)]

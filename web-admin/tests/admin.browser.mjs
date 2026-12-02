@@ -141,23 +141,7 @@ try {
   assert.ok(edge.probe > 0)
   assert.equal(edge.measurer_online, false)
   await page.getByRole('region', {name:'拓扑详情'}).getByText('等待测量节点上线', {exact:true}).waitFor()
-  await page.getByText('所选时段暂无测量记录。', {exact:true}).waitFor()
-  const samples = new DatabaseSync(directory + '/hub.db')
-  try {
-    const insert = samples.prepare('INSERT INTO link_record(probe, ts, latency) VALUES(?, ?, ?)')
-    const now = Math.floor(Date.now()/1000)
-    insert.run(edge.probe, now-300, -1)
-    await page.route('**/api/links/probes/*/history?hours=1', route => route.fulfill({status:503, body:'暂时不可用'}), {times:1})
-    await page.getByRole('button', {name:'1 小时', exact:true}).click()
-    await page.getByRole('alert').filter({hasText:'历史读取失败'}).waitFor()
-    await page.getByRole('button', {name:'重试', exact:true}).click()
-    await page.getByText('所选时段的 TCP 握手均失败', {exact:false}).waitFor()
-    insert.run(edge.probe, now-60, 18)
-    await page.getByRole('button', {name:'24 小时', exact:true}).click()
-    await page.getByRole('img', {name:'延迟历史'}).waitFor()
-  } finally {
-    samples.close()
-  }
+  assert.equal(await page.getByText('TCP 延迟历史').count(), 0, 'hop details carry no history chart')
   await page.reload()
   await page.locator('[data-card]').getByText(nodes[0].name, {exact: true}).waitFor()
   await page.locator('[data-card]').getByText('测试落地', {exact: true}).waitFor()
@@ -302,11 +286,6 @@ try {
   await page.route('**/api/links', route => route.fulfill({
     json:{...links, nodes:[...links.nodes, relay, rawTarget], edges:[...links.edges, reverse, entry, realm]},
   }))
-  const failedHistory = `**/api/links/probes/${realm.probe}/history?hours=*`
-  const diagnosticTime = Math.floor(Date.now()/1000)
-  await page.route(failedHistory, route => route.fulfill({json:{
-    now:diagnosticTime, step:360, points:[{ts:diagnosticTime-60, latency:null, loss:100, lo:null, hi:null}],
-  }}))
   const details = page.getByRole('region', {name:'拓扑详情'})
   async function pickFailedHop() {
     // The topology is the overview; a hop on it opens its own details.
@@ -333,7 +312,6 @@ try {
   await page.setViewportSize({width:390,height:844})
   await page.reload()
   await pickFailedHop()
-  await page.getByText('所选时段的 TCP 握手均失败', {exact:false}).waitFor()
   await page.setViewportSize({width:1280,height:900})
   for (const port of [2222, 2200]) {
     const label = page.getByRole('region', {name:'链路拓扑'}).getByRole('button', {name:new RegExp('手动测量 · 目标端口 ' + port + ' ·')})
@@ -365,7 +343,6 @@ try {
   await details.getByRole('heading', {name:'测试落地'}).waitFor()
   await checkDelegatedHop()
   await page.unroute('**/api/links')
-  await page.unroute(failedHistory)
   await page.goto(base + '/admin/links')
   await section('通知','/admin/notify');await page.getByRole('heading',{name:'通知渠道',exact:true}).waitFor()
   assert.equal(await field(page,'端口流量阈值（%）').inputValue(),'50,80,100')
