@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Globe, X } from "lucide-react"
 
 import {
-  autoPositions, bundleOf, Canvas, chains, edgeNotices, handshake, latencyText, measurementName, MODULES, region,
+  autoPositions, bundleOf, Canvas, chains, drawnNodes, edgeNotices, handshake, latencyText, measurementName, MODULES, region,
   Stats, TONE, usesAlternateMeasurer, type LinkEdge, type LinkNode, type MeasuringNode,
 } from "@/components/LinkCanvas"
 import { FLAGS } from "@/components/NodeCard"
@@ -18,6 +18,7 @@ type LinkGraph = {
   layout: { positions: Record<string, [number, number]> }
   nodes: LinkNode[]
   edges: LinkEdge[]
+  ignored: LinkEdge[]
   interval: number
   window: number
 }
@@ -106,7 +107,7 @@ export function Links({ onSessionExpired, measurers = [] }: { onSessionExpired: 
       try {
         const next = await api<LinkGraph>("/links")
         if (!live) return
-        setGraph(next)
+        setGraph({ ...next, nodes: drawnNodes(next.nodes, next.edges, next.ignored) })
         setError("")
       } catch (err) {
         if (!live) return

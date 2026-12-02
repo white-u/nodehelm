@@ -107,6 +107,10 @@ pub struct Layout {
     /// Latency monitors drawn as chain starts, by task id. None until chosen.
     #[serde(default)]
     starts: Vec<i64>,
+    /// Forwarding and start hops left out, by hop key: neither drawn, measured
+    /// nor alerted on.
+    #[serde(default)]
+    ignored: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -176,6 +180,7 @@ impl Layout {
             && self.edges == other.edges
             && self.positions == other.positions
             && self.starts == other.starts
+            && self.ignored == other.ignored
     }
 
     fn validate(&self, nodes: &HashSet<i64>, tasks: &HashSet<i64>) -> Result<()> {
@@ -183,6 +188,7 @@ impl Layout {
             || self.edges.len() > MAX_EDGES
             || self.positions.len() > 1_000
             || self.starts.len() > 50
+            || self.ignored.len() > MAX_EDGES
         {
             refuse!("拓扑内容过多");
         }
@@ -231,6 +237,13 @@ impl Layout {
         for id in &self.starts {
             if !tasks.contains(id) || !starts.insert(id) {
                 refuse!("链路起点已不存在或重复，请核对最新拓扑");
+            }
+        }
+        let mut ignored = HashSet::new();
+        for key in &self.ignored {
+            let derived = key.len() <= 64 && (key.starts_with("a:") || key.starts_with("p:"));
+            if !derived || !ignored.insert(key) {
+                refuse!("忽略的连线无效或重复，请核对最新拓扑");
             }
         }
         for (key, [x, y]) in &self.positions {
@@ -459,6 +472,8 @@ struct Graph {
     edges: Vec<GraphEdge>,
     /// Latency monitors that can start a chain, chosen or not.
     candidates: Vec<StartOption>,
+    /// Hops the layout leaves out, kept to be listed and restored.
+    ignored: Vec<GraphEdge>,
 }
 
 /// The address a hop to a monitored node dials: the first the panel shows.
@@ -576,26 +591,40 @@ fn derive(
 ) -> Graph {
     let by_id: HashMap<i64, &Node> = nodes.iter().map(|n| (n.id, n)).collect();
     // Service aliases identify only their configured client port, unlike a node's own address.
-    let mut index: HashMap<String, Vec<(i64, Option<u16>)>> = HashMap::new();
+    // Each entry also says how sure it is: an address on the node's own
+    // interface, set by hand or configured for a service is the node's, while
+    // one only seen on its connection may be an exit it shares, such as a NAT
+    // box reaching the hub through another node.
+    let mut index: HashMap<String, Vec<(i64, Option<u16>, bool)>> = HashMap::new();
     for n in nodes {
-        for a in [&n.ip, &n.ip_other, &n.ipv4, &n.ipv6, &n.ipv4_pin, &n.ipv6_pin] {
+        let addresses = [(&n.ipv4, true), (&n.ipv6, true), (&n.ipv4_pin, true), (&n.ipv6_pin, true)]
+            .into_iter()
+            .chain([(&n.ip, false), (&n.ip_other, false)]);
+        for (a, own) in addresses {
             if !a.is_empty() {
-                index.entry(a.to_ascii_lowercase()).or_default().push((n.id, None));
+                index.entry(a.to_ascii_lowercase()).or_default().push((n.id, None, own));
             }
         }
         if let Some(m) = managed.get(&n.id) {
             for s in m.services.iter().filter(|s| !s.host.is_empty()) {
-                index.entry(s.host.to_ascii_lowercase()).or_default().push((n.id, Some(s.client_port())));
+                index.entry(s.host.to_ascii_lowercase()).or_default().push((
+                    n.id,
+                    Some(s.client_port()),
+                    true,
+                ));
             }
         }
     }
     let owners = |host: &str, port: u16| {
-        index
+        let found: Vec<(i64, bool)> = index
             .get(host)
             .into_iter()
             .flatten()
-            .filter_map(|&(id, mapped)| mapped.is_none_or(|mapped| mapped == port).then_some(id))
-            .collect::<BTreeSet<_>>()
+            .filter(|&&(_, mapped, _)| mapped.is_none_or(|mapped| mapped == port))
+            .map(|&(id, _, own)| (id, own))
+            .collect();
+        let sure = found.iter().any(|&(_, own)| own);
+        found.into_iter().filter(|&(_, own)| own || !sure).map(|(id, _)| id).collect::<BTreeSet<_>>()
     };
     let stale = |source: bool, to: Option<i64>| {
         let target = to.is_some_and(|id| pending.contains(&id) || managed.get(&id).is_some_and(|m| !m.fresh));
@@ -676,8 +705,13 @@ fn derive(
             Some(("x", id)) => (None, layout.externals.iter().find(|x| x.id == id).map(|x| x.host.clone())),
             _ => (None, None),
         };
-        let ambiguous = destination.is_some()
-            && address.as_ref().is_some_and(|host| owners(&host.to_ascii_lowercase(), e.port).len() > 1);
+        // The address dialled must be this node's alone: a NAT box can show the
+        // exit it shares with the node actually owning that address.
+        let ambiguous = destination.is_some_and(|id| {
+            address
+                .as_ref()
+                .is_some_and(|host| owners(&host.to_ascii_lowercase(), e.port) != BTreeSet::from([id]))
+        });
         let service = address
             .as_deref()
             .filter(|_| !ambiguous)
@@ -783,7 +817,7 @@ fn derive(
             })
         })
         .collect();
-    Graph { nodes: graph_nodes, edges, candidates: Vec::new() }
+    Graph { nodes: graph_nodes, edges, candidates: Vec::new(), ignored: Vec::new() }
 }
 
 /// Marks derived hops that lie on a cycle: traffic would circle between relays.
@@ -925,7 +959,12 @@ fn build(app: &App, input: Option<Layout>) -> Result<(Graph, Layout)> {
         let (managed, pending) = managed(&tx)?;
         let mut graph = derive(&nodes, &managed, &pending, &online, &layout);
         add_starts(&mut graph, &online, &layout, &probes);
+        // Taken out before probes are reconciled, so an ignored hop's probe goes too.
+        (graph.ignored, graph.edges) =
+            std::mem::take(&mut graph.edges).into_iter().partition(|e| layout.ignored.contains(&e.key));
         if let Some(previous) = previous {
+            // A hop whose rule or start is gone is no longer ignored, unless unknown rules may bring it back.
+            layout.ignored.retain(|key| !pending.is_empty() || graph.ignored.iter().any(|e| &e.key == key));
             let drawn: HashSet<&str> = graph.nodes.iter().map(|n| n.key.as_str()).collect();
             layout.positions.retain(|key, _| {
                 if drawn.contains(key.as_str()) {
@@ -1291,7 +1330,7 @@ pub fn tick(app: &App, online: &HashSet<i64>, armed: bool, now: i64) -> Result<V
 
 fn view(app: &App, (graph, layout): (Graph, Layout)) -> Result<Value> {
     let now = chrono::Utc::now().timestamp();
-    let Graph { nodes, mut edges, candidates } = graph;
+    let Graph { nodes, mut edges, candidates, ignored } = graph;
     let mut done: HashMap<Series, Status> = HashMap::new();
     for e in &mut edges {
         e.status = match Series::of(e) {
@@ -1313,7 +1352,7 @@ fn view(app: &App, (graph, layout): (Graph, Layout)) -> Result<Value> {
         };
     }
     Ok(json!({"rev": layout.rev, "layout": layout, "nodes": nodes, "edges": edges, "candidates": candidates,
-               "interval": INTERVAL, "window": WINDOW}))
+               "ignored": ignored, "interval": INTERVAL, "window": WINDOW}))
 }
 
 pub async fn links(_: Admin, State(app): State<Shared>) -> Response {
@@ -1435,6 +1474,24 @@ mod tests {
             assert_eq!((manual.issue, manual.service), (Some("ambiguous_target"), None));
             nodes.swap(1, 2);
         }
+
+        // A node owning an address on its interface takes it from one that only
+        // connects from it, such as a NAT box leaving through that node.
+        nodes[1].ipv4 = "2.2.2.2".into();
+        let g = derive(&nodes, &managed, &HashSet::new(), &HashSet::new(), &layout);
+        let auto = g.edges.iter().find(|e| e.key == "a:1:100").unwrap();
+        let owner = if nodes[1].id == 2 { "n:2" } else { "n:3" };
+        assert_eq!((auto.to.as_str(), auto.issue), (owner, None));
+        // A manual hop to the NAT box would dial the owner's address instead.
+        let to_nat = Layout {
+            edges: vec![ManualEdge {
+                to: if owner == "n:2" { "n:3".into() } else { "n:2".into() },
+                ..layout.edges[0].clone()
+            }],
+            ..Layout::default()
+        };
+        let g = derive(&nodes, &managed, &HashSet::new(), &HashSet::new(), &to_nat);
+        assert_eq!(g.edges.iter().find(|e| e.key == "m:shared").unwrap().issue, Some("ambiguous_target"));
     }
 
     #[test]
@@ -1920,12 +1977,25 @@ mod tests {
             assert!(stale.edges.iter().all(|edge| edge.management_stale == Some("source")));
         }
 
+        // An ignored rule is left out: neither drawn nor probed, but listed to restore.
+        let (_, base) = build(&app, None).unwrap();
+        let ignore = Layout { ignored: vec![format!("a:{id}:10002")], ..base };
+        let (graph, saved) = build(&app, Some(ignore)).unwrap();
+        assert!(graph.edges.iter().all(|e| e.listen != Some(10002)));
+        assert_eq!(graph.ignored.iter().map(|e| e.listen).collect::<Vec<_>>(), [Some(10002)]);
+        assert_eq!(tasks_for(&app.db, id).unwrap().len(), 1, "the ignored rule's probe is removed");
+        let invalid = Layout { ignored: vec!["m:1".into()], ..saved.clone() };
+        assert!(build(&app, Some(invalid)).is_err(), "only derived hops are ignored");
+        let (graph, base) = build(&app, Some(Layout { ignored: Vec::new(), ..saved })).unwrap();
+        assert!(graph.ignored.is_empty() && graph.edges.iter().any(|e| e.listen == Some(10002)));
+        assert_eq!(tasks_for(&app.db, id).unwrap().len(), 2);
+
         let positions = BTreeMap::from([
             (format!("n:{id}"), [1.0, 2.0]),
             ("h:8.8.8.8".into(), [4.0, 8.0]),
             ("h:9.9.9.9".into(), [5.0, 10.0]),
         ]);
-        let layout = Layout { positions: positions.clone(), ..Default::default() };
+        let layout = Layout { positions: positions.clone(), ..base };
         let (graph, _) = build(&app, Some(layout)).unwrap();
         let kept = graph.edges.iter().find(|e| e.listen == Some(10001)).unwrap().probe.unwrap();
         let removed = graph.edges.iter().find(|e| e.listen == Some(10002)).unwrap().probe.unwrap();

@@ -87,6 +87,8 @@ export const ROW = 72
 export const PAD = 36
 const GAP = COL - CARD_W
 const DIRECT_GAP = 96
+/** The room between stacked cards for a hop and its label to pass through. */
+const STACK_GAP = 40
 /** Room per hop on a card edge, so labels of hops sharing a card stay apart. */
 const LANE = 22
 
@@ -217,6 +219,13 @@ export function chains(edges: LinkEdge[]) {
   return [...started, ...found.filter((path) => !led.has(path[0].from))]
 }
 
+/** The cards to draw: ones whose every hop is ignored go with their hops. */
+export function drawnNodes(nodes: LinkNode[], edges: LinkEdge[], ignored: LinkEdge[] = []) {
+  const used = new Set(edges.flatMap((e) => [e.from, e.to]))
+  const left = new Set(ignored.flatMap((e) => [e.from, e.to]))
+  return nodes.filter((n) => used.has(n.key) || !left.has(n.key) || n.kind === "external")
+}
+
 /** Hops drawn as one line: same ends and kind, like two forwards from A to B. */
 export function bundles(edges: LinkEdge[]) {
   const groups = new Map<string, LinkEdge[]>()
@@ -309,6 +318,20 @@ function route(ax: number, ay: number, bx: number, by: number): LinkRoute {
   }
 }
 
+/** Out of the bottom (or top) of one card and into the next one stacked under (or over) it. */
+function stackedRoute(ax: number, ay: number, bx: number, by: number): LinkRoute {
+  const mid = (ay + by) / 2
+  const dx = bx - ax
+  if (Math.abs(dx) < 1) return { d: `M${ax},${ay} V${by}`, label: [ax, mid], right: ax }
+  const sx = Math.sign(dx), sy = Math.sign(by - ay)
+  const r = Math.min(10, Math.abs(dx) / 2, Math.abs(by - ay) / 4)
+  return {
+    d: `M${ax},${ay} V${mid - sy * r} Q${ax},${mid} ${ax + sx * r},${mid} H${bx - sx * r} Q${bx},${mid} ${bx},${mid + sy * r} V${by}`,
+    label: [(ax + bx) / 2, mid],
+    right: Math.max(ax, bx),
+  }
+}
+
 /** Each return edge has its own labeled lane under the cards. */
 function returnRoute(
   ax: number, ay: number, bx: number, by: number, lane: number,
@@ -369,12 +392,19 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
   const tall = heights(nodes, drawn)
   const cardsRight = Math.max(0, ...nodes.map((n) => position(n.key)[0] + CARD_W))
   const cardsBottom = Math.max(0, ...nodes.map((n) => position(n.key)[1] + tall.get(n.key)!))
+  // Too close side by side, a card clearly under or over the other is reached
+  // through its top or bottom; only the rest take a lane under every card.
   const endpoints = drawn.map((e) => {
     const ax = position(e.from)[0] + CARD_W
     const bx = position(e.to)[0]
-    return { e, ax, bx, detour: bx - ax < DIRECT_GAP }
+    const detour = bx - ax < DIRECT_GAP
+    const fromTop = position(e.from)[1], toTop = position(e.to)[1]
+    const below = toTop - (fromTop + tall.get(e.from)!) >= STACK_GAP
+    const above = fromTop - (toTop + tall.get(e.to)!) >= STACK_GAP
+    const stacked: "down" | "up" | null = !detour ? null : below ? "down" : above ? "up" : null
+    return { e, ax, bx, detour, stacked }
   })
-  const returnLanes = endpoints.filter((edge) => edge.detour).length
+  const returnLanes = endpoints.filter((edge) => edge.detour && !edge.stacked).length
   const contentHeight = cardsBottom + returnLanes * LANE + PAD
   const height = Math.max(editing ? 220 : 160, contentHeight)
   const inset = editing ? 0 : (height - contentHeight) / 2
@@ -393,10 +423,29 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
     const r = ref.current!.getBoundingClientRect()
     return [e.clientX - r.left, e.clientY - r.top] as const
   }
-  const y = ports(drawn, at, tall)
+  const y = ports(endpoints.filter((edge) => !edge.stacked).map(({ e }) => e), at, tall)
+  // Stacked hops spread along the card edges they leave and enter.
+  const spread = new Map<string, number>()
+  for (const side of ["from", "to"] as const) {
+    const groups = new Map<string, LinkEdge[]>()
+    for (const { e, stacked } of endpoints) if (stacked) groups.set(e[side], [...(groups.get(e[side]) ?? []), e])
+    for (const [key, list] of groups) {
+      list.sort((a, b) => position(a[side === "from" ? "to" : "from"])[0] - position(b[side === "from" ? "to" : "from"])[0])
+      list.forEach((e, i) => spread.set(`${side}:${e.key}`, position(key)[0] + (CARD_W * (i + 1)) / (list.length + 1)))
+    }
+  }
   let lane = cardsBottom + inset
   const paths: ({ e: LinkEdge } & LinkRoute)[] = []
-  for (const { e, ax, bx, detour } of endpoints) {
+  for (const { e, ax, bx, detour, stacked } of endpoints) {
+    if (stacked) {
+      const fromTop = at(e.from)[1], toTop = at(e.to)[1]
+      const down = stacked === "down"
+      paths.push({ e, ...stackedRoute(
+        spread.get(`from:${e.key}`)!, down ? fromTop + tall.get(e.from)! : fromTop,
+        spread.get(`to:${e.key}`)!, down ? toTop : toTop + tall.get(e.to)!,
+      ) })
+      continue
+    }
     const ay = y.out.get(e.key)!, by = y.in.get(e.key)!
     if (!detour) {
       paths.push({ e, ...route(ax, ay, bx, by) })

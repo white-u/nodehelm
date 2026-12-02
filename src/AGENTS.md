@@ -21,7 +21,7 @@
 | [management/tasks.rs](management/tasks.rs) | 状态读取、面板提交的普通任务（含两步操作中由后台排入的第二步）、组件轮询与回执、快照事件组合（模块事件由各模块提供）、组件静默与操作记录清理 |
 | [management/lifecycle.rs](management/lifecycle.rs) | 节点模块／全部卸载任务、进度、继续操作及最终确认 |
 | [management/models.rs](management/models.rs) | singbox／realm 转发／端口流量统计字段校验（每个模块一个函数）、核心元数据、业务快照模型、singbox 分享链接生成 |
-| [management/links.rs](management/links.rs) | 链路拓扑：由 realm 转发规则推导链路，合并手动添加的外部节点与连线，由测量节点的监控 Agent 以负数任务编号执行 TCP 握手（`link_probe`／`link_record`，保留 7 天），状态接口与链路通知；布局 `starts` 勾选的延迟监控作为链路起点，连到运行它的入口，状态读 `ping_record` |
+| [management/links.rs](management/links.rs) | 链路拓扑：由 realm 转发规则推导链路，合并手动添加的外部节点与连线，由测量节点的监控 Agent 以负数任务编号执行 TCP 握手（`link_probe`／`link_record`，保留 7 天），状态接口与链路通知；布局 `ignored` 中的转发与起点连线不显示、不探测、不告警；目标地址先归属网卡或手动固定该地址的节点，再归属仅从连接来源看到它的节点；布局 `starts` 勾选的延迟监控作为链路起点，连到运行它的入口，状态读 `ping_record` |
 | [management/pm.rs](management/pm.rs) | 后台的端口流量统计逻辑：受管端口小时流量（由相邻两次上报算出增量，保留 7 天，删除规则时清除），读取失败时保留上次读数供下次比较，以及上报引起的到期、配额阈值和 IP 告警事件 |
 | [notify.rs](notify.rs) | 通知模板、队列及 Telegram／Webhook 发送 |
 | [latency.rs](latency.rs) | 延迟通知：按所选节点的探测对比自身基线（近 7 天中位数与同时段取高），持续高延迟或丢包过半时提醒并配对恢复 |

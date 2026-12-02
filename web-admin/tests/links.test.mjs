@@ -17,7 +17,7 @@ const vite = await createServer({
 })
 
 try {
-  const { autoPositions, awaitingMeasurer, bundleOf, bundles, Canvas, CARD_W, chains, handshake, latencyText, Stats, through, totalOf, usesAlternateMeasurer, validTcpPort } =
+  const { autoPositions, awaitingMeasurer, bundleOf, bundles, drawnNodes, Canvas, CARD_W, chains, handshake, latencyText, Stats, through, totalOf, usesAlternateMeasurer, validTcpPort } =
     await vite.ssrLoadModule("/src/features/links/LinkCanvas.tsx")
   for (const port of [1, 443, 65535]) assert.equal(validTcpPort(port), true)
   for (const port of [0, -1, 65536, 22.5, NaN, Infinity]) assert.equal(validTcpPort(port), false)
@@ -187,6 +187,9 @@ try {
   const fanned = [hop("b1", "n:2", "n:3", 777, 6661), hop("b2", "n:2", "n:4", 888, 6662)]
   assert.equal(bundles(fanned).length, 2, "hops to different nodes stay separate lines")
   assert.equal(bundleOf(bidirectional, "reverse2").length, 2)
+  const ignoredHop = hop("gone", "n:2", "n:3", 443, 6663)
+  const kept = drawnNodes([...pair, { ...pair[0], key: "n:3", id: 3 }, { ...pair[0], key: "x:site", kind: "external" }], [forward], [ignoredHop, { ...ignoredHop, to: "x:site" }])
+  assert.deepEqual(kept.map((n) => n.key), ["n:1", "n:2", "x:site"], "a card left with only ignored hops is not drawn; an external stays")
 
   // A position saved at the canvas origin needs room even when the adjacent cards are nearly touching.
   const close = drawPair({ "n:1": [0, 36], "n:2": [196, 36] }, [forward, reverse])
@@ -195,6 +198,14 @@ try {
   assert.equal(closeReturns.length, 2)
   assert.ok(closeReturns.every(([departure, lane, approach, arrival]) =>
     departure - approach >= 100 && departure < closeWidth && approach >= 0 && lane > arrival && lane + 12 <= closeHeight))
+  // A card dragged under its source is entered from the top, not through a lane under every card.
+  const stackedMarkup = drawPair({ "n:1": [36, 36], "n:2": [80, 160] }, [forward], false)
+  const [, stackedPath] = stackedMarkup.match(/<path d="(M[^"]+)" fill="none"/)
+  assert.match(stackedPath, /^M[\d.]+,84 V/, "it leaves the source through its bottom")
+  assert.match(stackedPath, / V160$/, "and enters the target at its top")
+  assert.equal(detours(stackedMarkup).length, 0)
+  assert.equal(detours(drawPair({ "n:1": [36, 36], "n:2": [80, 60] }, [forward])).length, 1, "side by side, it still takes a lane")
+
   // Chosen latency monitors start chains at the entries running them.
   const card = (key, name, kind = "node") => ({ key, id: kind === "node" ? Number(key.slice(2)) : undefined, kind, name, address: "", label: "", country: "", managed: false, services: [] })
   const seen = [card("l:7", "广州移动", "origin"), card("l:8", "北京联通", "origin"), card("n:1", "入口", "node"), card("n:2", "出口"), card("n:3", "落地"), card("n:4", "备用落地")]

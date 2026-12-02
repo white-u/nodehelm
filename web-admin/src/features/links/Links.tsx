@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { ArrowDown, Globe, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react"
+import { ArrowDown, EyeOff, Globe, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -10,7 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { ConfirmDialog, Field } from "@/features/shared/controls"
 import { api, ApiError, type Node } from "@/lib/api"
 import {
-  autoPositions, bundleOf, Canvas, chains, edgeNotices, handshake, latencyText, measurementName, MODULES, Stats, TONE,
+  autoPositions, bundleOf, Canvas, chains, drawnNodes, edgeNotices, handshake, latencyText, measurementName, MODULES, Stats, TONE,
   usesAlternateMeasurer, validTcpPort,
   type LinkEdge, type LinkNode,
 } from "./LinkCanvas"
@@ -31,8 +31,8 @@ function flag(country: string) {
 
 type External = { id: string; name: string; host: string; label: string; country: string }
 type ManualEdge = { id: string; from: string; to: string; port: number; measurer: number }
-type Layout = { rev: number; externals: External[]; edges: ManualEdge[]; positions: Record<string, [number, number]>; starts: number[] }
-type LinkGraph = { rev: number; layout: Layout; nodes: LinkNode[]; edges: LinkEdge[]; candidates: { id: number; name: string }[]; interval: number; window: number }
+type Layout = { rev: number; externals: External[]; edges: ManualEdge[]; positions: Record<string, [number, number]>; starts: number[]; ignored: string[] }
+type LinkGraph = { rev: number; layout: Layout; nodes: LinkNode[]; edges: LinkEdge[]; candidates: { id: number; name: string }[]; ignored: LinkEdge[]; interval: number; window: number }
 type NewEdge = { from: string; to: string; port: string; measurerOverride: string; external: External }
 
 type ConflictChoice = "draft" | "latest"
@@ -123,11 +123,12 @@ function compareLayouts(base: Layout, draft: Layout, latest: Layout,
     if (restore && choices[key] === "draft") externals.set(id, candidate)
     if (choices[key] === "latest") for (const edge of affected) edges.delete(edge.id)
   }
-  // The starts go as one choice: the draft's where it changed them.
+  // The starts and the ignored hops each go as one choice: the draft's where it changed them.
   const starts = sameLayoutData(base.starts, draft.starts) ? latest.starts : draft.starts
+  const ignored = sameLayoutData(base.ignored, draft.ignored) ? latest.ignored : draft.ignored
   return {
     conflicts,
-    layout: { rev: latest.rev, externals: [...externals.values()], edges: [...edges.values()], positions: Object.fromEntries(positions), starts },
+    layout: { rev: latest.rev, externals: [...externals.values()], edges: [...edges.values()], positions: Object.fromEntries(positions), starts, ignored },
   }
 }
 
@@ -164,8 +165,11 @@ function merged(graph: LinkGraph, draft: Layout, monitored: Node[]): { nodes: Li
     externalByHost.set(x.host.toLowerCase(), key)
     nodes.set(key, { key, kind: "external", name: x.name, address: x.host, label: x.label, country: x.country, managed: false, services: [] })
   }
+  // An ignored hop leaves the editor; a restored one is back, to be measured once saved.
+  const derived = [...graph.edges.filter((e) => e.auto || e.ping), ...graph.ignored.map((e) => ({ ...e, pending: true }))]
+    .filter((e) => !draft.ignored.includes(e.key))
   // Realm keeps forwarding to its configured host while names and external addresses are edited.
-  const edges = graph.edges.filter((e) => e.auto || e.ping).map((e) => {
+  const edges = derived.map((e) => {
     const target = savedNodes.get(e.to)
     if (!target || target.kind === "node") return e
     const host = target.address.toLowerCase()
@@ -356,10 +360,15 @@ function EdgePanel({ edges, nodes, monitored, editing, draft, setDraft, onClose 
             <Trash2 /> 删除连线
           </Button>
         </div>
-      ) : (
-        editing && <p className="text-xs text-muted-foreground">
-          {edge.ping ? "来自「延迟」页的监控，在那里修改；在「链路起点」中取消勾选即可移除。" : "由 realm 转发规则生成，修改规则后自动更新。"}
-        </p>
+      ) : editing && (
+        <div className="space-y-3">
+          <p className="text-xs text-muted-foreground">
+            {edge.ping ? "来自「延迟」页的监控，在那里修改。忽略后不再显示。" : "由 realm 转发规则生成，修改规则后自动更新。忽略后不再显示、测量和告警。"}
+          </p>
+          <Button variant="outline" onClick={() => { setDraft({ ...draft, ignored: [...draft.ignored, edge.key] }); onClose() }}>
+            <EyeOff /> 忽略此连线
+          </Button>
+        </div>
       )}
       {edges.map((e) => <HopFacts key={e.key} edge={e} nodes={nodes} monitored={monitored} titled={edges.length > 1} />)}
     </div>
@@ -515,6 +524,37 @@ function StartsPanel({ draft, candidates, setDraft, onClose }: {
   )
 }
 
+/** Hops left out of the topology, to restore. */
+function IgnoredPanel({ graph, draft, setDraft, onClose }: {
+  graph: LinkGraph
+  draft: Layout
+  setDraft: (d: Layout) => void
+  onClose: () => void
+}) {
+  const known = new Map([...graph.edges, ...graph.ignored].map((e) => [e.key, e]))
+  const name = (key: string) => graph.nodes.find((n) => n.key === key)?.name ?? key
+  return (
+    <div className="space-y-4">
+      <PanelTitle title="已忽略的连线" onClose={onClose} />
+      {draft.ignored.length ? (
+        <ul className="space-y-2 text-sm">
+          {draft.ignored.map((key) => {
+            const e = known.get(key)
+            return (
+              <li key={key} className="flex items-center justify-between gap-2">
+                <span className="min-w-0 wrap-anywhere">
+                  {e ? `${name(e.from)} → ${name(e.to)} · ${e.ping ? "延迟监控" : `监听 ${e.listen}`}` : key}
+                </span>
+                <Button size="sm" variant="outline" onClick={() => setDraft({ ...draft, ignored: draft.ignored.filter((k) => k !== key) })}>恢复</Button>
+              </li>
+            )
+          })}
+        </ul>
+      ) : <p className="text-sm text-muted-foreground">没有忽略的连线。</p>}
+    </div>
+  )
+}
+
 function PanelTitle({ title, onClose }: { title: string; onClose: () => void }) {
   return (
     <div className="flex items-start justify-between gap-2">
@@ -535,7 +575,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
   const [draft, setDraft] = useState<Layout | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const detail = useRef<HTMLDivElement>(null)
-  const [picking, setPicking] = useState(false)
+  const [listing, setListing] = useState<"starts" | "ignored" | null>(null)
   const [adding, setAdding] = useState<External | null>(null)
   const [edgeForm, setEdgeForm] = useState<NewEdge | null>(null)
   const [saving, setSaving] = useState(false)
@@ -590,7 +630,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
 
   const view = useMemo(() => {
     if (!graph) return null
-    const shown = draft ? merged(graph, draft, availableNodes) : graph
+    const shown = draft ? merged(graph, draft, availableNodes) : { nodes: drawnNodes(graph.nodes, graph.edges, graph.ignored), edges: graph.edges }
     const layout = draft ?? graph.layout
     const positions = { ...autoPositions(shown.nodes, shown.edges), ...layout.positions }
     return { nodes: shown.nodes, edges: shown.edges, positions }
@@ -660,6 +700,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
     setDraft(null)
     setReview(null)
     setCheckedNodes(null)
+    setListing(null)
     setSaveError("")
     toast.success("拓扑已保存")
   }
@@ -722,15 +763,17 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
     setCheckedNodes(null)
     setAdding(null)
     setEdgeForm(null)
-    setPicking(false)
+    setListing(null)
     setSaveError("")
     setSelected(null)
   }
 
   const selectedEdge = view.edges.find((e) => e.key === selected)
   const selectedNode = view.nodes.find((n) => n.key === selected)
-  const panel = draft && picking ? (
-    <StartsPanel draft={draft} candidates={graph.candidates} setDraft={setDraft} onClose={() => setPicking(false)} />
+  const panel = draft && listing === "starts" ? (
+    <StartsPanel draft={draft} candidates={graph.candidates} setDraft={setDraft} onClose={() => setListing(null)} />
+  ) : draft && listing === "ignored" ? (
+    <IgnoredPanel graph={graph} draft={draft} setDraft={setDraft} onClose={() => setListing(null)} />
   ) : draft && edgeForm ? (
     <AddEdgePanel value={edgeForm} monitored={availableNodes} externals={draft.externals}
       services={view.nodes.find((node) => node.key === edgeForm.to)?.services.filter((service) => service.running === true) ?? []}
@@ -785,7 +828,12 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
                 ? <Button variant="outline" disabled={editorBusy || formOpen} onClick={() => beginEdge()}><Plus /> 添加连线</Button>
                 : nodesPage)}
               <Button variant="outline" disabled={editorBusy || formOpen} onClick={() => { setSelected(null); setAdding(newExternal()) }}><Plus /> 外部节点</Button>
-              <Button variant="outline" disabled={editorBusy || formOpen} aria-pressed={picking} onClick={() => { setSelected(null); setPicking(!picking) }}>链路起点</Button>
+              <Button variant="outline" disabled={editorBusy || formOpen} aria-pressed={listing === "starts"} onClick={() => { setSelected(null); setListing(listing === "starts" ? null : "starts") }}>链路起点</Button>
+              {(draft.ignored.length > 0 || listing === "ignored") && (
+                <Button variant="outline" disabled={editorBusy || formOpen} aria-pressed={listing === "ignored"} onClick={() => { setSelected(null); setListing(listing === "ignored" ? null : "ignored") }}>
+                  已忽略 {draft.ignored.length}
+                </Button>
+              )}
               <Button variant="ghost" onClick={stop} disabled={saving}>取消</Button>
               <Button onClick={save} disabled={editorBusy || formOpen || !dirty || invalidReferences.length > 0} aria-label="保存拓扑" aria-busy={saving}>
                 {saving ? "保存拓扑中…" : "保存拓扑"}
@@ -877,7 +925,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
               editing={canvasEditing}
               selected={selected}
               onSelect={editorBusy || formOpen ? undefined : (key) => {
-                setPicking(false)
+                setListing(null)
                 setSelected(key)
                 if (key) requestAnimationFrame(() => detail.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }))
               }}
