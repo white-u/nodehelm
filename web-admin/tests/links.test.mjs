@@ -17,7 +17,7 @@ const vite = await createServer({
 })
 
 try {
-  const { autoPositions, awaitingMeasurer, Canvas, CARD_W, chains, COL, edgeNotices, fromVantage, handshake, HopDiagnostic, latencyText, ME, Monitor, PAD, placeVantage, RouteDetail, routeKey, routeNames, routeTitle, Stats, through, totalOf, validTcpPort, vantagePoints } =
+  const { autoPositions, awaitingMeasurer, Canvas, CARD_W, chains, handshake, latencyText, Stats, through, totalOf, usesAlternateMeasurer, validTcpPort } =
     await vite.ssrLoadModule("/src/features/links/LinkCanvas.tsx")
   for (const port of [1, 443, 65535]) assert.equal(validTcpPort(port), true)
   for (const port of [0, -1, 65536, 22.5, NaN, Infinity]) assert.equal(validTcpPort(port), false)
@@ -97,7 +97,8 @@ try {
   assert.match(canvas, /role="region" aria-label="链路拓扑" tabindex="0"/)
   assert.match(canvas, /<button type="button" aria-label="入口" aria-pressed="true"/)
   assert.match(canvas, /stroke-dasharray="5 4"/)
-  assert.match(canvas, />TCP · 443<\/span>/)
+  assert.match(canvas, /<span>20 ms<\/span>/, "the topology draws latency only")
+  assert.doesNotMatch(canvas, />TCP · /)
   assert.match(canvas, /aria-label="入口 → 中转 · realm 转发 · 监听 1000 · 目标端口 443/)
   assert.match(canvas, /aria-label="中转 → 站点 · 手动测量 · 目标端口 443 · TCP 握手正常 · 中位 20 ms · 未识别到目标端口的受管服务/)
 
@@ -106,48 +107,32 @@ try {
   assert.match(pendingCanvas, /aria-label="中转 → 站点 · 手动测量 · 目标端口未填写 · 待保存/)
   assert.doesNotMatch(pendingCanvas, /TCP · 0/)
 
-  // The monitor's row for a route, then the route as its panel shows it.
-  const names = routeNames(nodes)
-  const diagnostics = (path) => [
-    renderToStaticMarkup(createElement(Monitor, { paths: [path], names, onSelect() {}, onClear() {} })),
-    routeTitle(path, names),
-    renderToStaticMarkup(createElement(RouteDetail, { path, names, nodes, onSelect() {} })),
-  ].join("\n").replace(/<!--.*?-->/g, "")
+  // A hop as the canvas describes it, and a route's estimate from its hops.
+  const hopDetails = (edge) => renderToStaticMarkup(createElement(Canvas, { ...canvasProps, edges: [edge] }))
+    .match(/<button[^>]*aria-label="([^"]*)"[^>]*aria-pressed/g).filter((tag) => tag.includes(" → ") && tag.includes("目标端口")).join("\n")
   const lastHop = { ...manualHop, port: 8443, listen: 443, auto: true }
-  const healthy = diagnostics([entry, lastHop])
-  assert.match(healthy, /全程 ≈ 40 ms/)
-  assert.match(healthy, /入口:1000 → 中转:443 → 站点:8443/)
-  assert.match(healthy, /入口 → 中转 → 站点/, "the monitor names a route without its ports")
-  const hopDetails = (edge) => renderToStaticMarkup(createElement(HopDiagnostic, {
-    edge, index: 1, from: "中转", to: "站点", source: nodes.find(n => n.id === edge.measurer), onSelect() {},
-  })).replace(/<!--.*?-->/g, "")
+  assert.deepEqual(totalOf([entry, lastHop]), { text: "≈ 40 ms", state: "ok", ms: 40 })
   const down = { ...lastHop, state: "down", loss: 100, latency: null }
-  const failed = diagnostics([entry, down])
-  assert.match(failed, /第 2 跳异常/)
+  assert.equal(totalOf([entry, down]).state, "down")
   assert.match(hopDetails(down), /TCP 握手全部失败/)
-  assert.doesNotMatch(failed, /≈/)
+  assert.equal(totalOf([entry, down]).ms, null)
   const partial = { ...lastHop, state: "down", loss: 60, latency: 0 }
   assert.equal(latencyText(partial), "0 ms")
-  assert.match(hopDetails(partial), /TCP 握手失败率偏高.*中位 0 ms.*握手失败 60%/)
-  assert.match(diagnostics([entry, partial]), /第 2 跳异常/)
+  assert.match(hopDetails(partial), /TCP 握手失败率偏高 · 中位 0 ms · 握手失败 60%/)
+  assert.equal(totalOf([entry, partial]).state, "down")
   const partialCanvas = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, edges: [partial] }))
-  assert.match(partialCanvas, /TCP 握手失败率偏高 · 中位 0 ms · 握手失败 60%/)
   assert.doesNotMatch(partialCanvas, />不通</)
   const intermittent = { ...lastHop, loss: 20 }
   assert.match(hopDetails(intermittent), /TCP 握手部分失败/)
-  assert.match(diagnostics([entry, intermittent]), /各跳可达，存在握手失败/)
+  assert.equal(totalOf([entry, intermittent]).state, "ok")
   const stopped = { ...entry, issue: "forward_down" }
-  assert.match(hopDetails(stopped), /转发规则未运行/)
-  assert.match(hopDetails(stopped), /TCP 握手正常/)
-  assert.match(diagnostics([stopped]), /第 1 跳异常/)
+  assert.match(hopDetails(stopped), /TCP 握手正常.*转发规则未运行/)
+  assert.equal(totalOf([stopped]).state, "down")
   const thirdParty = { ...lastHop, measurer: 1, state: "down", loss: 60 }
-  assert.match(hopDetails(thirdParty), /由 入口 代测/)
-  assert.match(diagnostics([thirdParty]), /第 1 跳待确认/)
-  assert.match(hopDetails(thirdParty), /握手失败 60%/)
-  assert.doesNotMatch(diagnostics([thirdParty]), /≈/)
+  assert.match(hopDetails(thirdParty), /入口 代测 · TCP 握手失败率偏高 · 中位 20 ms · 握手失败 60% · 实际链路待确认/)
+  assert.deepEqual(totalOf([thirdParty]), { text: "—", state: "unknown", ms: null })
   const indirectCanvas = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, edges: [thirdParty] }))
-  assert.match(indirectCanvas, /stroke="#94a3b8"/)
-  assert.match(indirectCanvas, /入口 代测 · TCP 握手失败率偏高 · 中位 20 ms · 握手失败 60% · 实际链路待确认/)
+  assert.match(indirectCanvas, /stroke="#475569"/)
   assert.match(indirectCanvas, />代测</)
   assert.doesNotMatch(indirectCanvas, />20 ms</, "the alternate node's latency is not drawn on the configured hop")
   const indirect = { ...lastHop, measurer: 1, state: "down", latency: null }
@@ -156,16 +141,16 @@ try {
   assert.match(indirectStats, /1 段待确认/)
   const offline = { ...lastHop, state: "unknown", latency: null, last: null, probe: 2, measurer_online: false }
   assert.match(hopDetails(offline), /等待测量节点上线/)
-  assert.match(diagnostics([offline]), /第 1 跳待确认/)
+  assert.equal(totalOf([offline]).state, "unknown")
   const paused = { ...offline, probe_paused: true, issue: "ambiguous_target" }
   assert.equal(handshake(paused).text, "探测名额已满，暂停测量")
   assert.match(hopDetails(paused), /探测名额已满，暂停测量.*目标地址对应多个节点，实际归属待确认/)
   const stale = { ...lastHop, management_stale: "both" }
   assert.match(hopDetails(stale), /TCP 握手正常.*源转发规则与目标服务状态待确认/)
-  assert.match(diagnostics([stale]), /第 1 跳待确认/)
+  assert.equal(totalOf([stale]).state, "unknown")
   const staleManual = { ...manualHop, management_stale: "target" }
   assert.match(hopDetails(staleManual), /TCP 握手正常.*目标服务状态待确认/)
-  assert.match(diagnostics([staleManual]), /全程 ≈ 20 ms/)
+  assert.equal(totalOf([staleManual]).text, "≈ 20 ms")
 
   const pair = nodes.slice(0, 2)
   const forward = hop("forward", "n:1", "n:2", 22)
@@ -174,19 +159,19 @@ try {
   const bidirectional = [forward, reverse, reverse2]
   const positions = autoPositions(pair, bidirectional)
   const labelRows = (markup) => new Map(Array.from(
-    markup.matchAll(/<button[^>]*aria-label="[^"]*目标端口 (\d+)[^"]*"[^>]*style="left:[\d.]+px;top:([\d.]+)px"/g),
+    markup.matchAll(/<button[^>]*aria-label="[^"]*目标端口 (\d+)[^"]*"[^>]*style="left:[\d.]+px;top:([\d.]+)px[;"]/g),
     ([, port, y]) => [Number(port), Number(y)],
   ))
   const drawPair = (placed, edges) => renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: pair, positions: placed, edges }))
   const detours = (markup) => Array.from(markup.matchAll(/ d="M[\d.,]+ H([\d.]+) V([\d.]+) H([\d.]+) V([\d.]+)(?: H[\d.]+)?"/g),
     ([, departure, lane, approach, arrival]) => [Number(departure), Number(lane), Number(approach), Number(arrival)])
-  const canvasSize = (markup) => markup.match(/<svg[^>]* width="(\d+)" height="(\d+)"/).slice(1).map(Number)
+  const canvasSize = (markup) => markup.match(/<svg[^>]*class="pointer-events-none absolute inset-0" width="(\d+)" height="(\d+)"/).slice(1).map(Number)
   const routes = drawPair(positions, bidirectional)
   const rows = labelRows(routes)
-  assert.ok(positions["n:2"][0] - positions["n:1"][0] - CARD_W >= 160, "the normal gutter fits a five-digit port, latency, loss and warning")
+  assert.ok(positions["n:2"][0] - positions["n:1"][0] - CARD_W >= 100, "the normal gutter fits a latency, loss and warning")
   assert.equal(rows.size, 3)
-  assert.ok(rows.get(443) - rows.get(22) >= 24, "the reverse label is separate from the forward label")
-  assert.ok(rows.get(65535) - rows.get(443) >= 24, "parallel return labels cannot cover each other")
+  assert.ok(rows.get(443) - rows.get(22) >= 22, "the reverse label is separate from the forward label")
+  assert.ok(rows.get(65535) - rows.get(443) >= 22, "parallel return labels cannot cover each other")
   const [width, height] = canvasSize(routes)
   const returnPaths = detours(routes)
   assert.deepEqual(returnPaths.map(([, lane]) => lane), [rows.get(443), rows.get(65535)])
@@ -200,46 +185,29 @@ try {
   const [closeWidth, closeHeight] = canvasSize(close)
   assert.equal(closeReturns.length, 2)
   assert.ok(closeReturns.every(([departure, lane, approach, arrival]) =>
-    departure - approach >= 160 && departure < closeWidth && approach >= 0 && lane > arrival && lane + 12 <= closeHeight))
-  // Test points fold into 我, seen from one of them at a time.
-  const card = (key, name) => ({ key, id: Number(key.slice(2)), kind: "node", name, address: "", label: "", country: "CN", managed: false, services: [] })
-  const seen = [card("n:10", "广州移动"), card("n:11", "上海电信"), card("n:1", "入口"), card("n:2", "出口"), card("n:3", "落地")]
-  const first = (key, from, port, latency) => ({ ...hop(key, from, "n:1", port), auto: false, ping: { task: 7, interval: 60, forward: port === 1000 }, latency })
-  const route = [hop("a1", "n:1", "n:2", 2000, 1000), hop("a2", "n:2", "n:3", 443, 2000)]
-  const all = [first("p:7:10", "n:10", 1000, 30), first("p:7:11", "n:11", 1000, 50), first("p:8:10", "n:10", 22, 31), ...route]
-  const points = vantagePoints(seen, all, [10, 11])
-  assert.deepEqual(points.map((n) => n.key), ["n:10", "n:11"])
-  assert.deepEqual(vantagePoints(seen, all, [11]).map((n) => n.key), ["n:11"], "only chosen nodes stand for 我")
-  assert.deepEqual(vantagePoints(seen, all, []), [])
-  assert.deepEqual(vantagePoints(seen, route, [1, 2]), [], "a node with forwarding rules is no test point")
-  const fromShanghai = fromVantage(seen, all, points, "n:11")
-  assert.deepEqual(fromShanghai.nodes.map((n) => n.key), [ME, "n:1", "n:2", "n:3"])
-  assert.deepEqual(fromShanghai.edges.filter((e) => e.from === ME).map((e) => e.key), ["p:7:11"])
-  assert.equal(fromVantage(seen, all, points, "gone").edges.find((e) => e.from === ME).key, "p:7:10", "an unknown point falls back to the first")
-  const viewed = chains(fromShanghai.edges)
-  assert.deepEqual(viewed.map((p) => p.map((e) => e.key)), [["p:7:11", "a1", "a2"]])
-  assert.equal(totalOf(viewed[0]).text, "≈ 90 ms", "a first hop is measured by its own test point")
-  const fromGuangzhou = fromVantage(seen, all, points, "n:10")
-  assert.deepEqual(chains(fromGuangzhou.edges).map((p) => p.map((e) => e.key)), [["p:7:10", "a1", "a2"], ["p:8:10"]])
-  assert.match(edgeNotices(all[2]).join(), /测的是 22 端口，不是转发端口/)
-  assert.deepEqual(edgeNotices(all[0]), [])
-  const placed = placeVantage({ ...autoPositions(fromShanghai.nodes, fromShanghai.edges), "n:1": [PAD, 200] }, fromShanghai.nodes, fromShanghai.edges)
-  assert.equal(placed[ME][0], PAD)
-  assert.ok(Object.entries(placed).every(([key, [x]]) => key === ME || x >= PAD + COL), "every other card is right of 我")
-  assert.equal(placed[ME][1], 200)
-  const viewNames = routeNames(fromShanghai.nodes, points)
-  assert.equal(routeTitle(viewed[0], viewNames), "我（上海电信） → 入口:1000 → 出口:2000 → 落地:443")
-  const compared = renderToStaticMarkup(createElement(RouteDetail, {
-    path: viewed[0], names: viewNames, nodes: fromShanghai.nodes, vantage: { points, edges: all }, onSelect() {},
-  }))
-  assert.match(compared, /各测试点全程/)
-  assert.match(compared, /广州移动 <span[^>]*>≈ 70 ms/)
-  assert.match(compared, /上海电信 <span[^>]*>≈ 90 ms/)
-  const routeLit = through(viewed, fromShanghai.edges, routeKey(viewed[0]))
-  assert.deepEqual(routeLit.paths, [viewed[0]])
-  assert.ok(["p:7:11", "a1", "a2", ME, "n:1", "n:2", "n:3"].every((key) => routeLit.keys.has(key)))
+    departure - approach >= 100 && departure < closeWidth && approach >= 0 && lane > arrival && lane + 12 <= closeHeight))
+  // Chosen latency monitors start chains at the entries running them.
+  const card = (key, name, kind = "node") => ({ key, id: kind === "node" ? Number(key.slice(2)) : undefined, kind, name, address: "", label: "", country: "", managed: false, services: [] })
+  const seen = [card("l:7", "广州移动", "origin"), card("l:8", "北京联通", "origin"), card("n:1", "入口", "node"), card("n:2", "出口"), card("n:3", "落地"), card("n:4", "备用落地")]
+  const start = (task, latency) => ({ ...hop(`p:${task}:1`, `l:${task}`, "n:1", 0), auto: false, measurer: 1, ping: { task, interval: 60 }, latency })
+  const route = [hop("a1", "n:1", "n:2", 2000, 1000), hop("a2", "n:2", "n:3", 443, 2000), hop("b1", "n:1", "n:4", 443, 1001)]
+  const all = [start(7, 30), start(8, 50), ...route]
+  const started = chains(all)
+  assert.deepEqual(started.map((p) => p.map((e) => e.key)), [
+    ["p:7:1", "a1", "a2"], ["p:7:1", "b1"], ["p:8:1", "a1", "a2"], ["p:8:1", "b1"],
+  ], "each start goes on along every route from its entry, which it replaces")
+  assert.deepEqual(chains(route).map((p) => p[0].key), ["a1", "b1"], "without a start the entry's routes stand alone")
+  assert.equal(totalOf(started[0]).text, "≈ 70 ms", "the start counts toward the whole route")
+  assert.equal(usesAlternateMeasurer(all[0]), false, "the entry measures its own users' hop")
+  assert.equal(handshake({ ...all[0], state: "unknown", latency: null }).text, "等待采样")
+  const startCanvas = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: seen, edges: all, positions: autoPositions(seen, all) }))
+  assert.match(startCanvas, /aria-label="广州移动 → 入口 · 延迟监控 · 由 入口 测量 · TCP 握手正常 · 中位 30 ms"/)
+  assert.match(startCanvas, /<span>30 ms<\/span>/)
+  const lit = through(started, all, "l:7")
+  assert.deepEqual(lit.paths.map((p) => p[0].key), ["p:7:1", "p:7:1"])
+  assert.ok(["n:1", "n:2", "n:3", "n:4"].every((key) => lit.keys.has(key)) && !lit.keys.has("l:8"))
   console.log("TCP chain tests cover listening ports, forward and return routing, and displayed TCP targets")
-  console.log("Chosen test points fold into 我, first hops chain on at the forwarding port, and a route compares by test point")
+  console.log("Chosen latency monitors start chains at their entries and draw their latency")
 } finally {
   await vite.close()
 }

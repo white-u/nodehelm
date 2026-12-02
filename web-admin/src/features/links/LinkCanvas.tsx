@@ -2,14 +2,14 @@
 // theme (web-theme/src/components/LinkCanvas.tsx); keep the two copies equal.
 // Each passes in how it draws a flag.
 
-import { ChevronRight, TriangleAlert } from "lucide-react"
-import { useId, useRef, useState } from "react"
+import { Globe, LogIn, MapPin, Maximize2, Minimize2, Radio, Server, Shuffle, TriangleAlert } from "lucide-react"
+import { useEffect, useId, useRef, useState } from "react"
 
 // ---- what /api/links returns ----
 
 export type LinkNode = {
   key: string
-  kind: "node" | "external" | "target" | "me"
+  kind: "node" | "external" | "target" | "origin"
   id?: number
   name: string
   address: string
@@ -36,8 +36,8 @@ export type LinkEdge = {
   management_stale?: "source" | "target" | "both"
   probe: number | null
   probe_paused?: boolean
-  /** A first hop drawn from a latency probe of the panel. */
-  ping?: { task: number; interval: number; forward: boolean }
+  /** A chain start: the latency monitor's readings at the entry it runs on. */
+  ping?: { task: number; interval: number }
   last: number | null
   latency: number | null
   loss: number | null
@@ -45,8 +45,6 @@ export type LinkEdge = {
   state: LinkState
   /** Drawn from an unsaved draft. */
   pending?: boolean
-  /** The test point a hop drawn from 我 starts at. */
-  source?: string
 }
 
 const ISSUES: Record<string, string> = {
@@ -68,30 +66,32 @@ export const TONE: Record<LinkState, string> = {
   down: "text-red-600 dark:text-red-400",
   unknown: "text-muted-foreground",
 }
-// On the canvas, which is dark in either page theme.
-const STROKE: Record<LinkState, string> = { ok: "#6ee7b7", high: "#fcd34d", down: "#fca5a5", unknown: "#94a3b8" }
+// On the canvas, which is dark in either page theme. Healthy hops stay grey
+// so that only the ones needing attention carry colour.
+const STROKE: Record<LinkState, string> = { ok: "#64748b", high: "#fcd34d", down: "#f87171", unknown: "#475569" }
+const FIGURE: Record<LinkState, string> = { ok: "#6ee7b7", high: "#fcd34d", down: "#fca5a5", unknown: "#94a3b8" }
 const ROLES = {
-  me: { text: "测试点", color: "#f472b6" },
-  monitor: { text: "监控节点", color: "#64748b" },
-  entry: { text: "入口", color: "#f59e0b" },
-  relay: { text: "中转", color: "#10b981" },
-  landing: { text: "落地", color: "#38bdf8" },
-  endpoint: { text: "入口／落地", color: "#38bdf8" },
-  external: { text: "外部", color: "#a78bfa" },
-  target: { text: "地址", color: "#64748b" },
+  origin: { text: "起点", color: "#f472b6", icon: Radio },
+  monitor: { text: "监控节点", color: "#64748b", icon: Server },
+  entry: { text: "入口", color: "#f59e0b", icon: LogIn },
+  relay: { text: "中转", color: "#10b981", icon: Shuffle },
+  landing: { text: "落地", color: "#38bdf8", icon: MapPin },
+  endpoint: { text: "入口／落地", color: "#38bdf8", icon: MapPin },
+  external: { text: "外部", color: "#a78bfa", icon: Globe },
+  target: { text: "地址", color: "#64748b", icon: Globe },
 }
 export const MODULES: Record<string, string> = { snell: "Snell", sb: "singbox" }
 const REGIONS = new Intl.DisplayNames(["zh-CN"], { type: "region", style: "short" })
 
 export const CARD_W = 176
-export const CARD_H = 44
-export const COL = 352
-export const ROW = 68
+export const CARD_H = 48
+export const COL = 286
+export const ROW = 72
 export const PAD = 36
 const GAP = COL - CARD_W
 const DIRECT_GAP = 96
 /** Room per hop on a card edge, so labels of hops sharing a card stay apart. */
-const LANE = 26
+const LANE = 22
 
 export function latencyText(e: Pick<LinkEdge, "latency">) {
   return e.latency === null ? "—" : `${e.latency} ms`
@@ -108,7 +108,7 @@ export function awaitingMeasurer(e: Pick<LinkEdge, "probe" | "state" | "last">, 
 export type MeasuringNode = { id?: number; name: string; online?: boolean }
 
 export function usesAlternateMeasurer(e: LinkEdge) {
-  return (e.source ?? e.from) !== `n:${e.measurer}`
+  return !e.ping && e.from !== `n:${e.measurer}`
 }
 
 export function measurementName(e: LinkEdge, source?: MeasuringNode) {
@@ -130,12 +130,7 @@ export function handshake(e: LinkEdge, source?: MeasuringNode): { text: string; 
 
 export function edgeNotices(e: LinkEdge) {
   const issue = e.issue && e.issue !== "over_limit" ? ISSUES[e.issue] ?? e.issue : ""
-  const port = e.ping && !e.ping.forward ? `测的是 ${e.port} 端口，不是转发端口，不计入全程` : ""
-  return [issue, port, e.management_stale ? STALE[e.management_stale] : ""].filter(Boolean)
-}
-
-function edgeLabel(e: LinkEdge) {
-  return validTcpPort(e.port) ? `TCP · ${e.port}` : "TCP"
+  return [issue, e.management_stale ? STALE[e.management_stale] : ""].filter(Boolean)
 }
 
 export function region(code: string) {
@@ -153,7 +148,8 @@ function canFollowForward(edge: LinkEdge) {
 /** A card's part in the chains it is on. */
 function roleOf(n: LinkNode, edges: LinkEdge[]): keyof typeof ROLES {
   if (n.kind !== "node") return n.kind
-  const into = edges.filter((e) => e.to === n.key)
+  // Users reaching an entry from a region keep it an entry.
+  const into = edges.filter((e) => e.to === n.key && !e.ping)
   const out = edges.filter((e) => e.from === n.key)
   if (!into.length) return out.length ? "entry" : "monitor"
   if (!out.length) return "landing"
@@ -163,13 +159,13 @@ function roleOf(n: LinkNode, edges: LinkEdge[]): keyof typeof ROLES {
 // ---- layout ----
 
 /** Cards grow with the hops on their busier side. */
-function heights(nodes: LinkNode[], edges: Pick<LinkEdge, "from" | "to">[]) {
+function heights(nodes: Pick<LinkNode, "key">[], edges: Pick<LinkEdge, "from" | "to">[]) {
   const count = (side: "from" | "to", key: string) => edges.filter((e) => e[side] === key).length
   return new Map(nodes.map((n) => [n.key, Math.max(CARD_H, LANE * (Math.max(count("from", n.key), count("to", n.key)) + 1))]))
 }
 
 /** Columns by the longest path from an entry, so a chain reads left to right. */
-export function autoPositions(nodes: LinkNode[], edges: Pick<LinkEdge, "from" | "to">[]) {
+export function autoPositions(nodes: Pick<LinkNode, "key">[], edges: Pick<LinkEdge, "from" | "to">[]) {
   const depth = new Map(nodes.map((n) => [n.key, 0]))
   // Relaxed at most once per node, which bounds a cycle.
   for (let round = 0; round < nodes.length; round++) {
@@ -220,69 +216,29 @@ export function chains(edges: LinkEdge[]) {
     }
     found.push(path)
   }
-  for (const edge of edges) if (!incoming.has(edge)) walk(edge)
+  const hops = edges.filter((e) => !e.ping)
+  for (const edge of hops) if (!incoming.has(edge)) walk(edge)
   // A closed loop has no entry. Show it once so its failure is visible.
-  for (const edge of edges) if (!covered.has(edge)) walk(edge)
-  return found
+  for (const edge of hops) if (!covered.has(edge)) walk(edge)
+  // A start reaches its entry, then goes on along every route from there,
+  // which it replaces in the list.
+  const starts = edges.filter((e) => e.ping)
+  const led = new Set(starts.map((e) => e.to))
+  const started = starts.flatMap((start) => {
+    const onward = found.filter((path) => path[0].from === start.to)
+    return onward.length ? onward.map((path) => [start, ...path]) : [[start]]
+  })
+  return [...started, ...found.filter((path) => !led.has(path[0].from))]
 }
 
-/** A whole route's selection key: its first hop is its own. */
-export function routeKey(path: LinkEdge[]) {
-  return `route:${path[0].key}`
-}
-
-/** The chains through a card, hop or route, and everything on them. */
+/** The chains through a card or hop, and everything on them. */
 export function through(paths: LinkEdge[][], edges: LinkEdge[], key: string) {
-  const route = paths.find((p) => routeKey(p) === key)
-  if (route) return { paths: [route], keys: new Set([key, ...route.flatMap((e) => [e.key, e.from, e.to])]) }
   const on = (e: LinkEdge) => e.key === key || e.from === key || e.to === key
   const found = paths.filter((p) => p.some(on))
   const keys = new Set([key])
   // A selected hop still lights its own ends when no path is available.
   for (const e of [...found.flat(), ...edges.filter(on)]) keys.add(e.key).add(e.from).add(e.to)
   return { paths: found, keys }
-}
-
-// ---- the viewer ----
-
-/** The card standing for the viewer, measured from one test point at a time. */
-export const ME = "me"
-
-/**
- * Test points: the chosen monitored nodes that only reach entries, as a latency
- * probe or a hand-added hop does, with nothing arriving and no forwarding of
- * their own.
- */
-export function vantagePoints(nodes: LinkNode[], edges: LinkEdge[], chosen: readonly number[]) {
-  const leads = new Set(edges.map((e) => e.from))
-  return nodes.filter((n) => {
-    if (n.kind !== "node" || n.id === undefined || !chosen.includes(n.id) || edges.some((e) => e.to === n.key)) return false
-    const out = edges.filter((e) => e.from === n.key)
-    return out.length > 0 && out.every((e) => !e.auto && leads.has(e.to))
-  })
-}
-
-/** The topology as one test point sees it: the points fold into one card. */
-export function fromVantage(nodes: LinkNode[], edges: LinkEdge[], points: LinkNode[], point: string | null) {
-  const chosen = points.find((n) => n.key === point) ?? points[0]
-  if (!chosen) return { nodes, edges }
-  const folded = new Set(points.map((n) => n.key))
-  const me: LinkNode = { ...chosen, key: ME, kind: "me", name: "我", label: chosen.name, address: "", services: [] }
-  return {
-    nodes: [me, ...nodes.filter((n) => !folded.has(n.key))],
-    edges: edges.flatMap((e) => !folded.has(e.from) ? [e] : e.from === chosen.key ? [{ ...e, from: ME, source: e.from }] : []),
-  }
-}
-
-/** Keeps the viewer's card in a column of its own, left of everything else. */
-export function placeVantage(positions: Record<string, [number, number]>, nodes: LinkNode[], edges: LinkEdge[]) {
-  if (!nodes.some((n) => n.key === ME)) return positions
-  const others = nodes.filter((n) => n.key !== ME).map((n) => positions[n.key] ?? [PAD, PAD])
-  const shift = Math.max(0, PAD + COL - Math.min(...others.map(([x]) => x)))
-  const out = Object.fromEntries(Object.entries(positions).map(([key, [x, y]]) => [key, [x + shift, y] as [number, number]]))
-  const targets = edges.filter((e) => e.from === ME).map((e) => out[e.to]?.[1] ?? PAD)
-  out[ME] = [PAD, targets.length ? Math.round(targets.reduce((a, b) => a + b, 0) / targets.length) : PAD]
-  return out
 }
 
 /** A successful handshake can coexist with a stopped forwarding rule. A probe
@@ -370,12 +326,8 @@ type Drag = { pointer: number } & (
 
 const focusClass = "focus-visible:z-20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
 
-export type Vantage = { points: LinkNode[]; point: string; onChange: (key: string) => void }
-
-export function Canvas({ nodes, edges, positions, flag, measurers = [], vantage, showAddress = false, editing = false, selected = null, onSelect, onMove, onConnect }: {
+export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddress = false, editing = false, selected = null, onSelect, onMove, onConnect }: {
   nodes: LinkNode[]
-  /** Which test point 我 stands for, and how to choose another. */
-  vantage?: Vantage
   edges: LinkEdge[]
   positions: Record<string, [number, number]>
   flag: (country: string) => React.ReactNode
@@ -389,7 +341,15 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], vantage,
 }) {
   const marker = useId()
   const ref = useRef<HTMLDivElement>(null)
+  const frame = useRef<HTMLDivElement>(null)
+  const [full, setFull] = useState(false)
+  useEffect(() => {
+    const change = () => setFull(document.fullscreenElement !== null && document.fullscreenElement === frame.current)
+    document.addEventListener("fullscreenchange", change)
+    return () => document.removeEventListener("fullscreenchange", change)
+  }, [])
   const [drag, setDrag] = useState<Drag | null>(null)
+  const [hover, setHover] = useState<string | null>(null)
   const moved = useRef(false)
   const position = (key: string) => positions[key] ?? [PAD, PAD]
   const tall = heights(nodes, edges)
@@ -408,8 +368,10 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], vantage,
     const [x, y] = position(key)
     return [x, y + inset]
   }
-  // Outside editing, keep the selected chain in the foreground.
-  const lit = !editing && selected ? through(chains(edges), edges, selected).keys : null
+  // Outside editing, keep the chains under the pointer, else the selected ones, in the foreground.
+  const routes = editing ? [] : chains(edges)
+  const focus = editing ? null : hover ?? selected
+  const lit = focus ? through(routes, edges, focus).keys : null
   const dim = (key: string) => lit !== null && !lit.has(key)
   const point = (e: React.PointerEvent) => {
     const r = ref.current!.getBoundingClientRect()
@@ -435,6 +397,11 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], vantage,
   const width = Math.max(cardsRight, ...paths.map(({ right }) => right)) + PAD
   const names = new Map(nodes.map((n) => [n.key, n.name]))
   const sources = new Map([...nodes, ...measurers].map((n) => [n.id, n]))
+  const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
+  const hovering = (key: string) => ({
+    onPointerEnter: () => setHover(key),
+    onPointerLeave: () => setHover((current) => (current === key ? null : current)),
+  })
   function up(e: React.PointerEvent) {
     if (!drag || drag.pointer !== e.pointerId) return
     if (drag.kind === "connect") {
@@ -450,21 +417,36 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], vantage,
   return (
     <div className="w-full min-w-0 max-w-full space-y-2">
       {edges.length > 0 && (
-        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
           {edges.some((e) => e.auto) && <span className="inline-flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t border-current" /> realm 转发</span>}
-          {edges.some((e) => !e.auto) && <span className="inline-flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t border-dashed border-current" /> 手动测量</span>}
+          {edges.some((e) => !e.auto && !e.ping) && <span className="inline-flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t border-dashed border-current" /> 手动测量</span>}
+          {edges.some((e) => e.ping) && <span className="inline-flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t border-dotted border-current" /> 延迟监控</span>}
+          {/* iPhone browsers cannot show an element full screen. */}
+          {!editing && (typeof document === "undefined" || document.fullscreenEnabled) && (
+            <button type="button" onClick={() => frame.current?.requestFullscreen().catch(() => {})}
+              className="ml-auto inline-flex items-center gap-1 rounded px-2 py-1 hover:text-foreground focus-visible:outline-2">
+              <Maximize2 aria-hidden="true" className="size-3.5" /> 全屏
+            </button>
+          )}
         </div>
       )}
       <div
+        ref={frame}
         role="region"
         aria-label="链路拓扑"
         tabIndex={0}
-        className="isolate min-w-0 max-w-full overflow-x-auto overscroll-x-contain rounded-xl border border-slate-800 bg-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500"
+        className={`isolate min-w-0 max-w-full overscroll-x-contain ${full ? "overflow-auto" : "overflow-x-auto rounded-xl"} border border-slate-800 bg-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500`}
       >
+        {full && (
+          <button type="button" onClick={() => document.exitFullscreen().catch(() => {})}
+            className={`fixed top-3 right-3 z-30 inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-800 ${focusClass}`}>
+            <Minimize2 aria-hidden="true" className="size-3.5" /> 退出全屏
+          </button>
+        )}
         <div
           ref={ref}
-          className="relative min-w-full select-none bg-[radial-gradient(#94a3b81f_1px,transparent_1px)] bg-size-[22px_22px]"
-          style={{ width, height }}
+          className="relative min-w-full select-none"
+          style={{ width, height, background: BACKDROP }}
           onPointerMove={(e) => {
             if (!drag || drag.pointer !== e.pointerId) return
             const [x, y] = point(e)
@@ -489,13 +471,27 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], vantage,
                   <path d="M0,0 L8,4 L0,8 z" fill={STROKE[state]} />
                 </marker>
               ))}
+              <filter id={`${marker}-glow`} x="-20%" y="-50%" width="140%" height="200%">
+                <feGaussianBlur stdDeviation="2.5" result="blur" />
+                <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+              </filter>
             </defs>
             {paths.map(({ e, d }) => {
               const state = hopState(e)
-              return <path key={e.key} d={d} fill="none" stroke={STROKE[state]} strokeLinejoin="round"
-                opacity={dim(e.key) ? 0.24 : selected === e.key ? 1 : 0.78}
-                markerEnd={`url(#${marker}-${state})`}
-                strokeWidth={selected === e.key ? 2.5 : 1.5} strokeDasharray={e.auto ? undefined : "5 4"} />
+              const alarm = state === "down" || state === "high"
+              return (
+                <g key={e.key} opacity={dim(e.key) ? 0.18 : 1}>
+                  <path d={d} fill="none" stroke={STROKE[state]} strokeLinejoin="round"
+                    opacity={alarm || selected === e.key ? 1 : 0.85}
+                    markerEnd={`url(#${marker}-${state})`}
+                    filter={alarm && !dim(e.key) ? `url(#${marker}-glow)` : undefined}
+                    strokeWidth={selected === e.key ? 2.6 : alarm ? 2.2 : 1.3} strokeDasharray={e.auto ? undefined : e.ping ? "2 4" : "5 4"} />
+                  {/* Traffic flowing along a healthy forwarding rule. */}
+                  {e.auto && state === "ok" && !editing && !still && (
+                    <circle r={2} fill="#bae6fd" opacity={0.85}><animateMotion dur="3.2s" repeatCount="indefinite" path={d} /></circle>
+                  )}
+                </g>
+              )
             })}
             {drag?.kind === "connect" && (() => {
               const [x, y] = at(drag.from)
@@ -504,38 +500,32 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], vantage,
           </svg>
           {nodes.map((n) => {
             const [x, y] = at(n.key)
-            if (n.kind === "me") {
-              return (
-                <div key={n.key} data-card={n.key} title="从测试点出发，测到各入口的 TCP 握手"
-                  className="absolute flex items-center gap-2 rounded-lg border border-pink-400/60 bg-slate-900 px-3 text-slate-100"
-                  style={{ left: x, top: y, width: CARD_W, height: tall.get(n.key) }}>
-                  <span aria-hidden="true" className="absolute top-2 bottom-2 left-0 w-0.5 rounded-full" style={{ backgroundColor: ROLES.me.color }} />
-                  {flag(n.country)}
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[13px] font-medium">我</span>
-                    {vantage && vantage.points.length > 1 ? (
-                      <select aria-label="测试点" value={vantage.point} onChange={(e) => vantage.onChange(e.target.value)}
-                        className={`block w-full truncate rounded bg-transparent text-[11px] text-slate-300 ${focusClass}`}>
-                        {vantage.points.map((p) => <option key={p.key} value={p.key} className="bg-slate-900">{p.name}</option>)}
-                      </select>
-                    ) : <span className="block truncate text-[11px] text-slate-400">{n.label}</span>}
-                  </span>
-                </div>
-              )
-            }
             const role = ROLES[roleOf(n, edges)]
-            const about = [role.text, region(n.country), n.label].filter(Boolean).join(" · ")
-            const title = [n.name, about, showAddress ? n.address : "", n.online === undefined ? "" : n.online ? "在线" : "离线"].filter(Boolean).join(" · ")
+            const Icon = role.icon
+            const into = edges.filter((e) => e.to === n.key).map(hopState)
+            const failing = into.filter((state) => state === "down").length
+            const slow = into.filter((state) => state === "high").length
+            const picked = selected === n.key
+            const border = picked ? "#7dd3fc" : failing ? "#f8717199" : slow ? "#fcd34d99" : `${role.color}59`
+            const glow = picked ? "0 0 0 1px #7dd3fc66, 0 0 24px -6px #38bdf8"
+              : failing ? "0 0 18px -6px #f87171" : slow ? "0 0 18px -6px #fcd34d" : `0 8px 22px -18px ${role.color}`
             const Tag = onSelect ? "button" : "div"
             const movable = editing && onMove
             return (
-              <div key={n.key} data-card={n.key} className="absolute focus-within:z-20" style={{ left: x, top: y, width: CARD_W, height: tall.get(n.key) }}>
+              <div key={n.key} data-card={n.key} className="absolute focus-within:z-20" style={{ left: x, top: y, width: CARD_W, height: tall.get(n.key) }}
+                {...hovering(n.key)}>
                 <Tag
                   type={onSelect ? "button" : undefined}
                   aria-label={onSelect ? n.name : undefined}
-                  aria-pressed={onSelect ? selected === n.key : undefined}
-                  title={title}
-                  className={`relative flex size-full items-center gap-2 rounded-lg border px-3 text-left ${selected === n.key ? "border-sky-400 bg-slate-800" : "border-slate-700 bg-slate-900"} ${dim(n.key) ? "text-slate-300" : "text-slate-100"} ${n.kind === "target" ? "border-dashed" : ""} ${movable ? "touch-none cursor-grab active:cursor-grabbing" : onSelect ? "cursor-pointer" : ""} ${focusClass}`}
+                  aria-pressed={onSelect ? picked : undefined}
+                  className={`relative flex size-full items-center gap-2.5 border px-3 text-left text-slate-100 transition-opacity ${n.kind === "origin" ? "pl-2.5" : "rounded-xl"} ${dim(n.key) ? "opacity-40" : ""} ${n.kind === "target" ? "border-dashed" : ""} ${movable ? "touch-none cursor-grab active:cursor-grabbing" : onSelect ? "cursor-pointer" : ""} ${focusClass}`}
+                  style={{
+                    // A pill-ended start; a "full" radius would shrink the right corners with it.
+                    borderRadius: n.kind === "origin" ? `${(tall.get(n.key) ?? CARD_H) / 2}px 12px 12px ${(tall.get(n.key) ?? CARD_H) / 2}px` : undefined,
+                    borderColor: border,
+                    background: `linear-gradient(135deg, ${role.color}29, transparent 65%), #0b1220`,
+                    boxShadow: `inset 0 1px 0 #ffffff0d, ${glow}`,
+                  }}
                   onClick={onSelect ? (e) => { if (e.detail === 0 || !moved.current) onSelect(n.key) } : undefined}
                   onDragStart={(e) => e.preventDefault()}
                   onPointerDown={(e) => {
@@ -547,17 +537,27 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], vantage,
                     setDrag({ kind: "move", pointer: e.pointerId, key: n.key, dx: px - x, dy: py - y, startX: px, startY: py })
                   }}
                 >
-                  <span aria-hidden="true" className="absolute top-2 bottom-2 left-0 w-0.5 rounded-full" style={{ backgroundColor: role.color }} />
-                  {flag(n.country)}
+                  {(failing > 0 || slow > 0) && !editing && (
+                    <span className={`absolute -top-2 right-2.5 rounded-full border px-1.5 text-[10px] leading-4 ${failing ? "border-red-400/50 bg-red-950 text-red-300" : "border-amber-300/50 bg-amber-950 text-amber-200"}`}>
+                      {failing ? `${failing} 段异常` : `${slow} 段偏高`}
+                    </span>
+                  )}
+                  <span aria-hidden="true" className={`grid size-7 shrink-0 place-items-center ${n.kind === "origin" ? "rounded-full" : "rounded-lg"}`}
+                    style={{ color: role.color, background: `${role.color}2e`, boxShadow: `inset 0 0 0 1px ${role.color}73` }}>
+                    <Icon className="size-4" />
+                  </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] font-medium">{n.name}</span>
-                    <span className="block truncate text-[11px] text-slate-400">{about}</span>
+                    <span className="block truncate text-[13px] font-semibold">{n.name}</span>
+                    <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-slate-400">
+                      {n.country && <span className="flex shrink-0 scale-75 origin-left -mr-1">{flag(n.country)}</span>}
+                      <span className="truncate">{n.label || role.text}</span>
+                    </span>
                   </span>
                   {n.online !== undefined && (
-                    <span className={`size-2 shrink-0 rounded-full ${n.online ? "bg-emerald-400" : "bg-slate-500"}`} title={n.online ? "在线" : "离线"} />
+                    <span className={`size-2 shrink-0 rounded-full ${n.online ? "bg-emerald-400 shadow-[0_0_6px_#34d399]" : "bg-slate-500"}`} />
                   )}
                 </Tag>
-                {editing && onConnect && n.kind !== "target" && (
+                {editing && onConnect && n.kind !== "target" && n.kind !== "origin" && (
                   <span
                     title="拖到另一张卡片以连线"
                     aria-hidden="true"
@@ -576,10 +576,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], vantage,
             )
           })}
           {paths.map(({ e, label: [x, y] }) => {
-            const type = e.auto ? `realm 转发${e.listen === undefined ? "" : ` · 监听 ${e.listen}`}` : "手动测量"
             const state = hopState(e)
-            const source = sources.get(e.measurer)
-            const status = handshake(e, source)
             const delegated = usesAlternateMeasurer(e)
             const notices = edgeNotices(e)
             const result = e.pending ? "待保存"
@@ -589,37 +586,120 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], vantage,
               : state === "unknown" ? "待确认"
               : e.loss === 100 ? "不通"
               : latencyText(e)
-            const title = [
-              `${names.get(e.from) ?? e.from} → ${names.get(e.to) ?? e.to}`, type,
-              validTcpPort(e.port) ? `目标端口 ${e.port}` : "目标端口未填写",
-              delegated ? `${measurementName(e, source)} 代测` : "",
-              status.text, e.latency !== null ? `中位 ${latencyText(e)}` : "",
-              e.loss ? `握手失败 ${e.loss}%` : "", ...notices,
-              !e.pending && state === "unknown" && delegated ? "实际链路待确认" : "",
-            ].filter(Boolean).join(" · ")
+            const alarm = state === "down" || state === "high"
             const Tag = onSelect ? "button" : "span"
             return (
               <Tag
                 key={e.key}
                 type={onSelect ? "button" : undefined}
-                aria-label={onSelect ? title : undefined}
+                aria-label={onSelect ? hopSummary(e, names, sources.get(e.measurer)) : undefined}
                 aria-pressed={onSelect ? selected === e.key : undefined}
-                title={title}
                 onClick={onSelect ? () => onSelect(e.key) : undefined}
-                style={{ left: x, top: y }}
-                className={`absolute z-10 inline-flex h-6 -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-md border px-1.5 font-mono text-[11px] whitespace-nowrap tabular-nums text-slate-300 ${selected === e.key ? "border-sky-400 bg-slate-800" : "border-slate-700 bg-slate-950"} ${dim(e.key) ? "opacity-60 hover:opacity-100 focus-visible:opacity-100" : ""} ${focusClass}`}
+                {...hovering(e.key)}
+                style={{
+                  left: x, top: y, color: FIGURE[state],
+                  borderColor: selected === e.key ? "#38bdf8" : alarm ? `${FIGURE[state]}99` : "#334155",
+                  boxShadow: alarm ? `0 0 10px -2px ${FIGURE[state]}99` : undefined,
+                }}
+                className={`absolute z-10 inline-flex h-5 -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border px-2 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums ${selected === e.key ? "bg-slate-800" : "bg-slate-950/90"} ${dim(e.key) ? "opacity-40 hover:opacity-100 focus-visible:opacity-100" : ""} ${focusClass}`}
               >
-                <span>{edgeLabel(e)}</span>
-                <span className="font-medium" style={{ color: STROKE[state] }}>{result}</span>
+                <span>{result}</span>
                 {state !== "unknown" && !delegated && !forwardingBlocked(e) && !!e.loss && e.loss < 100 &&
                   <span className={state === "down" ? "text-red-300" : "text-amber-300"}>{e.loss}%</span>}
                 {notices.length > 0 && <TriangleAlert aria-hidden="true" className="size-3 shrink-0 text-amber-300" />}
               </Tag>
             )
           })}
+          {hover && !editing && !drag && (() => {
+            const edge = paths.find((p) => p.e.key === hover)
+            const node = nodes.find((n) => n.key === hover)
+            const [ax, ay] = edge ? edge.label : node ? [at(node.key)[0] + CARD_W + 10, at(node.key)[1]] : [0, 0]
+            const below = ay < height / 2
+            return (edge || node) && (
+              <div role="tooltip" className="pointer-events-none absolute z-30 w-max max-w-md rounded-lg border border-slate-600 bg-slate-900/95 px-3 py-2 text-xs leading-6 text-slate-200 shadow-2xl"
+                style={{ left: Math.max(8, Math.min(ax - (edge ? 40 : 0), width - 456)), ...(below ? { top: ay + (edge ? 14 : 0) } : { bottom: height - ay + 14 }) }}>
+                {edge ? <HopTip e={edge.e} names={names} source={sources.get(edge.e.measurer)} />
+                  : <CardTip n={node!} edges={edges} routes={routes} names={names} showAddress={showAddress} />}
+              </div>
+            )
+          })()}
         </div>
       </div>
     </div>
+  )
+}
+
+const BACKDROP = "radial-gradient(ellipse 60% 70% at 15% 0%, #1e3a8a33, transparent 70%), " +
+  "radial-gradient(ellipse 50% 60% at 95% 100%, #0e749033, transparent 70%), " +
+  "radial-gradient(#94a3b81a 1px, transparent 1px) 0 0 / 22px 22px"
+
+/** How a hop was measured, for its tooltip and accessible name. */
+function hopKind(e: LinkEdge, source?: MeasuringNode) {
+  if (e.auto) return `realm 转发${e.listen === undefined ? "" : ` · 监听 ${e.listen}`} · 目标端口 ${e.port}`
+  if (e.ping) return `延迟监控 · 由 ${measurementName(e, source)} 测量`
+  return `手动测量 · ${validTcpPort(e.port) ? `目标端口 ${e.port}` : "目标端口未填写"}`
+}
+
+function hopResult(e: LinkEdge, source?: MeasuringNode) {
+  const delegated = usesAlternateMeasurer(e)
+  return [
+    delegated ? `${measurementName(e, source)} 代测` : "",
+    handshake(e, source).text,
+    e.latency !== null ? `中位 ${latencyText(e)}${e.baseline != null && !e.ping ? `（平时 ${e.baseline} ms）` : ""}` : "",
+    e.loss ? `握手失败 ${e.loss}%` : "",
+  ].filter(Boolean).join(" · ")
+}
+
+function hopSummary(e: LinkEdge, names: Map<string, string>, source?: MeasuringNode) {
+  const delegated = usesAlternateMeasurer(e)
+  return [
+    `${names.get(e.from) ?? e.from} → ${names.get(e.to) ?? e.to}`, hopKind(e, source), hopResult(e, source), ...edgeNotices(e),
+    !e.pending && hopState(e) === "unknown" && delegated ? "实际链路待确认" : "",
+  ].filter(Boolean).join(" · ")
+}
+
+function HopTip({ e, names, source }: { e: LinkEdge; names: Map<string, string>; source?: MeasuringNode }) {
+  return (
+    <>
+      <p className="font-medium text-slate-100">{names.get(e.from) ?? e.from} → {names.get(e.to) ?? e.to}</p>
+      <p className="text-slate-400">{hopKind(e, source)}{e.auto && e.name ? ` · 规则「${e.name}」` : ""}</p>
+      <p>{hopResult(e, source)}</p>
+      {edgeNotices(e).map((notice) => <p key={notice} className="text-amber-300">{notice}</p>)}
+    </>
+  )
+}
+
+/** A route as one line: where it stands, by its first hop that sets it. */
+function routeText(path: LinkEdge[]): { text: string; state: LinkState } {
+  const total = totalOf(path)
+  const at = path.findIndex((e) => hopState(e) === total.state) + 1
+  if (total.state === "down") return { text: `第 ${at} 跳异常`, state: "down" }
+  if (total.state === "unknown") return { text: `第 ${at} 跳待确认`, state: "unknown" }
+  return { text: total.state === "high" ? `${total.text} 偏高` : total.text, state: total.state }
+}
+
+function CardTip({ n, edges, routes, names, showAddress }: {
+  n: LinkNode; edges: LinkEdge[]; routes: LinkEdge[][]; names: Map<string, string>; showAddress: boolean
+}) {
+  const role = ROLES[roleOf(n, edges)]
+  const about = [role.text, region(n.country), n.label, n.online === undefined ? "" : n.online ? "在线" : "离线"].filter(Boolean).join(" · ")
+  // A start lists every route it leads, with each route's whole estimate.
+  const own = n.kind === "origin" ? routes.filter((path) => path[0].from === n.key) : []
+  return (
+    <>
+      <p className="font-medium text-slate-100">{n.name}</p>
+      <p className="text-slate-400">{about}{showAddress && n.address ? ` · ${n.address}` : ""}</p>
+      {own.slice(0, 8).map((path) => {
+        const { text, state } = routeText(path)
+        return (
+          <p key={path.map((e) => e.key).join()} className="flex justify-between gap-4">
+            <span className="truncate">→ {path.map((e) => names.get(e.to) ?? e.to).join(" → ")}</span>
+            <span className="shrink-0 tabular-nums" style={{ color: FIGURE[state] }}>{text}</span>
+          </p>
+        )
+      })}
+      {own.length > 8 && <p className="text-slate-400">另有 {own.length - 8} 条线路</p>}
+    </>
   )
 }
 
@@ -648,143 +728,5 @@ export function Stats({ edges, paths }: { edges: LinkEdge[]; paths: LinkEdge[][]
       </span>
       {unknown > 0 && <span className={muted}>{unknown} 段待确认</span>}
     </div>
-  )
-}
-
-export function HopDiagnostic({ edge, index, from, to, source, onSelect }: {
-  edge: LinkEdge; index: number; from: string; to: string; source?: MeasuringNode
-  onSelect: (key: string) => void
-}) {
-  const description = useId()
-  const status = handshake(edge, source)
-  return (
-    <li>
-      <button type="button" aria-describedby={description} aria-label={`查看第 ${index + 1} 跳：${from} → ${to}，TCP ${edge.port}`}
-        onClick={() => onSelect(edge.key)}
-        className="grid w-full grid-cols-[1.5rem_minmax(0,1fr)_auto] items-start gap-x-2 rounded-lg p-3 text-left text-sm hover:bg-muted/60 focus-visible:outline-2">
-        <span className="flex size-6 items-center justify-center rounded-full border bg-background text-xs tabular-nums">{index + 1}</span>
-        <span className="min-w-0 space-y-1">
-          <span className="block font-medium wrap-anywhere">{from} → {to} <span className="font-mono text-xs text-muted-foreground">TCP · {edge.port}</span></span>
-          <span id={description} className="block space-y-1">
-            {usesAlternateMeasurer(edge) && <span className="block text-xs text-muted-foreground">由 {measurementName(edge, source)} 代测，实际起点的 TCP 可达性待确认</span>}
-            <span className="flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums">
-              <span className={TONE[status.state]}>{status.text}</span>
-              {edge.latency !== null && <span>中位 {latencyText(edge)}</span>}
-              {edge.loss !== null && edge.loss > 0 && edge.loss < 100 && <span>握手失败 {edge.loss}%</span>}
-            </span>
-            {edgeNotices(edge).map((notice) => <span key={notice} className={`block text-xs ${forwardingBlocked(edge) ? TONE.down : "text-muted-foreground"}`}>{notice}</span>)}
-          </span>
-        </span>
-        <ChevronRight aria-hidden="true" className="mt-1 size-4 text-muted-foreground" />
-      </button>
-    </li>
-  )
-}
-
-type Region = { name: string; total: ReturnType<typeof totalOf> }
-
-/** Where a route stands, and the first hop that sets it. */
-function routeSummary(path: LinkEdge[]): { text: string; tone: LinkState } {
-  const total = totalOf(path)
-  const affected = path.findIndex((e) => hopState(e) === total.state) + 1
-  if (total.state === "down") return { text: `第 ${affected} 跳异常`, tone: "down" }
-  if (total.state === "unknown") return { text: `第 ${affected} 跳待确认`, tone: "unknown" }
-  if (total.state === "high") return { text: `第 ${affected} 跳延迟偏高`, tone: "high" }
-  return path.some((e) => !!e.loss) ? { text: "各跳可达，存在握手失败", tone: "high" } : { text: "各跳正常", tone: "ok" }
-}
-
-const DOT: Record<LinkState, string> = { ok: "bg-emerald-500", high: "bg-amber-500", down: "bg-red-500", unknown: "bg-muted-foreground/40" }
-
-/** Names for routes, the test points 我 folds included. */
-export function routeNames(nodes: LinkNode[], points: readonly LinkNode[] = []) {
-  return new Map([...nodes, ...points].map((n) => [n.key, n.name]))
-}
-
-function start(path: LinkEdge[], names: Map<string, string>, ports: boolean) {
-  const first = path[0]
-  const name = (key: string) => names.get(key) ?? key
-  if (first.source) return `${name(first.from)}（${name(first.source)}）`
-  return name(first.from) + (ports && first.listen ? `:${first.listen}` : "")
-}
-
-/** A route from its start to its end, with the port each hop reaches. */
-export function routeTitle(path: LinkEdge[], names: Map<string, string>) {
-  return [start(path, names, true), ...path.map((e) => `${names.get(e.to) ?? e.to}:${e.port}`)].join(" → ")
-}
-
-/** A selected route: where it stands, each test point's total, and every hop. */
-export function RouteDetail({ path, names, measurers = [], nodes, vantage, onSelect }: {
-  path: LinkEdge[]; names: Map<string, string>; nodes: LinkNode[]; measurers?: readonly MeasuringNode[]
-  /** Every test point and its own hops, to compare the routes 我 starts. */
-  vantage?: { points: readonly LinkNode[]; edges: LinkEdge[] }
-  onSelect: (key: string) => void
-}) {
-  const total = totalOf(path)
-  const summary = routeSummary(path)
-  const sources = new Map([...nodes, ...measurers].map((n) => [n.id, n]))
-  const [first, ...rest] = path
-  const regions: Region[] = vantage && first.source
-    ? vantage.points.flatMap((point) => vantage.edges
-      .filter((e) => e.from === point.key && e.to === first.to && e.port === first.port)
-      .map((e) => ({ name: point.name, total: totalOf([e, ...rest]) })))
-    : []
-  const name = (key: string) => names.get(key) ?? key
-  return (
-    <div className="space-y-3">
-      <p className="flex flex-wrap items-baseline gap-x-3 text-sm">
-        <span className={`font-medium ${TONE[summary.tone]}`}>{summary.text}</span>
-        {total.ms !== null && <span className="tabular-nums text-muted-foreground" title="各跳中位数相加的估算值">全程 {total.text}</span>}
-      </p>
-      {regions.length > 1 && (
-        <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-          <span className="text-muted-foreground">各测试点全程</span>
-          {regions.map((r) => <span key={r.name} className="tabular-nums">{r.name} <span className={TONE[r.total.state]}>{r.total.text}</span></span>)}
-        </p>
-      )}
-      <ol aria-label="逐跳情况" className="divide-y rounded-lg border bg-muted/20">
-        {path.map((edge, index) => <HopDiagnostic key={edge.key} edge={edge} index={index}
-          from={name(edge.from)} to={name(edge.to)} source={sources.get(edge.measurer)} onSelect={onSelect} />)}
-      </ol>
-    </div>
-  )
-}
-
-/** Every route from start to end; a selection narrows it to the routes it is on. */
-export function Monitor({ paths, names, selected, narrowed = false, onSelect, onClear }: {
-  paths: LinkEdge[][]; names: Map<string, string>; selected?: string | null
-  /** Whether `paths` is only the routes through a selected card or hop. */
-  narrowed?: boolean
-  onSelect: (key: string) => void; onClear: () => void
-}) {
-  const title = useId()
-  if (!paths.length && !narrowed) return null
-  return (
-    <section aria-labelledby={title} className="min-w-0 space-y-2">
-      <div className="flex items-center justify-between gap-3">
-        <h3 id={title} className="text-sm font-semibold">链路监控</h3>
-        {narrowed && <button type="button" onClick={onClear} className="rounded px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2">查看全部链路</button>}
-      </div>
-      {paths.length ? <ul className="divide-y rounded-xl border bg-card text-card-foreground">
-        {/* The full journeys, starting at 我, lead. */}
-        {[...paths].sort((a, b) => Number(!!b[0].source) - Number(!!a[0].source)).map((path) => {
-          const total = totalOf(path)
-          const summary = routeSummary(path)
-          const key = routeKey(path)
-          return (
-            <li key={key}>
-              <button type="button" aria-pressed={selected === key} onClick={() => onSelect(key)}
-                className={`flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-3 py-3 text-left text-sm hover:bg-muted/40 focus-visible:outline-2 sm:px-4 ${selected === key ? "bg-muted/60" : ""}`}>
-                <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${DOT[total.state]}`} />
-                <span className="min-w-0 flex-1 basis-48 font-medium wrap-anywhere">
-                  {[start(path, names, false), ...path.map((e) => names.get(e.to) ?? e.to)].join(" → ")}
-                </span>
-                <span className={`text-xs font-medium ${TONE[summary.tone]}`}>{summary.text}</span>
-                {total.ms !== null && <span className="text-xs whitespace-nowrap tabular-nums text-muted-foreground">{total.text}</span>}
-              </button>
-            </li>
-          )
-        })}
-      </ul> : <p className="text-sm text-muted-foreground">该节点尚未连线。</p>}
-    </section>
   )
 }

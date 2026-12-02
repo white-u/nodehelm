@@ -10,8 +10,8 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { ConfirmDialog, Field } from "@/features/shared/controls"
 import { api, ApiError, type Node } from "@/lib/api"
 import {
-  autoPositions, Canvas, chains, edgeNotices, fromVantage, handshake, latencyText, measurementName, Monitor, MODULES, placeVantage,
-  RouteDetail, routeKey, routeNames, routeTitle, Stats, through, TONE, usesAlternateMeasurer, validTcpPort, vantagePoints,
+  autoPositions, Canvas, chains, edgeNotices, handshake, latencyText, measurementName, MODULES, Stats, TONE,
+  usesAlternateMeasurer, validTcpPort,
   type LinkEdge, type LinkNode,
 } from "./LinkCanvas"
 
@@ -31,8 +31,8 @@ function flag(country: string) {
 
 type External = { id: string; name: string; host: string; label: string; country: string }
 type ManualEdge = { id: string; from: string; to: string; port: number; measurer: number }
-type Layout = { rev: number; externals: External[]; edges: ManualEdge[]; positions: Record<string, [number, number]>; points: number[] }
-type LinkGraph = { rev: number; layout: Layout; nodes: LinkNode[]; edges: LinkEdge[]; candidates: number[]; interval: number; window: number }
+type Layout = { rev: number; externals: External[]; edges: ManualEdge[]; positions: Record<string, [number, number]>; starts: number[] }
+type LinkGraph = { rev: number; layout: Layout; nodes: LinkNode[]; edges: LinkEdge[]; candidates: { id: number; name: string }[]; interval: number; window: number }
 type NewEdge = { from: string; to: string; port: string; measurerOverride: string; external: External }
 
 type ConflictChoice = "draft" | "latest"
@@ -123,11 +123,11 @@ function compareLayouts(base: Layout, draft: Layout, latest: Layout,
     if (restore && choices[key] === "draft") externals.set(id, candidate)
     if (choices[key] === "latest") for (const edge of affected) edges.delete(edge.id)
   }
-  // The test points go as one choice: the draft's where it changed them.
-  const points = sameLayoutData(base.points, draft.points) ? latest.points : draft.points
+  // The starts go as one choice: the draft's where it changed them.
+  const starts = sameLayoutData(base.starts, draft.starts) ? latest.starts : draft.starts
   return {
     conflicts,
-    layout: { rev: latest.rev, externals: [...externals.values()], edges: [...edges.values()], positions: Object.fromEntries(positions), points },
+    layout: { rev: latest.rev, externals: [...externals.values()], edges: [...edges.values()], positions: Object.fromEntries(positions), starts },
   }
 }
 
@@ -156,7 +156,9 @@ function draftTarget(edge: ManualEdge, host: string) {
  */
 function merged(graph: LinkGraph, draft: Layout, monitored: Node[]): { nodes: LinkNode[]; edges: LinkEdge[] } {
   const savedNodes = new Map(graph.nodes.map((n) => [n.key, n]))
-  const nodes = new Map(graph.nodes.filter((n) => n.kind === "node").map((n) => [n.key, n]))
+  // A start stays while the draft keeps it; a newly chosen one appears once saved.
+  const kept = (n: LinkNode) => n.kind === "node" || (n.kind === "origin" && draft.starts.includes(Number(n.key.slice(2))))
+  const nodes = new Map(graph.nodes.filter(kept).map((n) => [n.key, n]))
   const externalByHost = new Map<string, string>()
   for (const x of draft.externals) {
     const key = `x:${x.id}`
@@ -448,12 +450,12 @@ function EdgePanel({ edge, nodes, monitored, editing, draft, setDraft, onClose }
         </div>
       ) : (
         editing && <p className="text-xs text-muted-foreground">
-          {edge.ping ? "来自「延迟」页的探测，在那里修改。" : "由 realm 转发规则生成，修改规则后自动更新。"}
+          {edge.ping ? "来自「延迟」页的监控，在那里修改；在「链路起点」中取消勾选即可移除。" : "由 realm 转发规则生成，修改规则后自动更新。"}
         </p>
       )}
       <dl className="grid grid-cols-[5rem_1fr] gap-x-3 gap-y-1.5 text-sm">
         {edge.auto && <><dt className="text-muted-foreground">转发规则</dt><dd>{edge.name || "—"}（监听 {edge.listen}）</dd></>}
-        {edge.ping && <><dt className="text-muted-foreground">来源</dt><dd className="wrap-anywhere">延迟探测「{edge.name}」</dd></>}
+        {edge.ping && <><dt className="text-muted-foreground">来源</dt><dd className="wrap-anywhere">延迟监控「{edge.name}」</dd></>}
         <dt className="text-muted-foreground">目标</dt><dd className="tnum break-all">{edge.target || "—"}</dd>
         {edge.service && <><dt className="text-muted-foreground">目标服务</dt><dd>{edge.service}</dd></>}
         <dt className="text-muted-foreground">测量节点</dt>
@@ -515,8 +517,8 @@ function NodePanel({ node, editing, draft, setDraft, onClose, onSelect, onConnec
       ) : (
         <dl className="grid grid-cols-[5rem_1fr] gap-x-3 gap-y-1.5 text-sm">
           <dt className="text-muted-foreground">类型</dt>
-          <dd>{node.kind === "node" ? (node.managed ? "已接入管理的节点" : "监控节点") : node.kind === "external" ? "外部节点" : "转发目标地址"}</dd>
-          <dt className="text-muted-foreground">地址</dt><dd className="tnum break-all">{node.address || "—"}</dd>
+          <dd>{node.kind === "node" ? (node.managed ? "已接入管理的节点" : "监控节点") : node.kind === "external" ? "外部节点" : node.kind === "origin" ? "链路起点（延迟监控）" : "转发目标地址"}</dd>
+          <dt className="text-muted-foreground">{node.kind === "origin" ? "测试地址" : "地址"}</dt><dd className="tnum break-all">{node.address || "—"}</dd>
           {node.label && <><dt className="text-muted-foreground">标签</dt><dd>{node.label}</dd></>}
           {node.services.length > 0 && <>
             <dt className="text-muted-foreground">服务</dt>
@@ -535,7 +537,8 @@ function NodePanel({ node, editing, draft, setDraft, onClose, onSelect, onConnec
           ? <Button variant="outline" onClick={name}><Plus /> 命名为外部节点</Button>
           : <p className="text-xs text-muted-foreground">在编辑拓扑中命名后，可以从它继续连线。</p>
       )}
-      {node.kind !== "target" && onConnectFrom && (
+      {node.kind === "origin" && editing && <p className="text-xs text-muted-foreground">在「链路起点」中取消勾选即可移除。</p>}
+      {node.kind !== "target" && node.kind !== "origin" && onConnectFrom && (
         <Button variant="outline" onClick={() => onConnectFrom(node.key)}><Plus /> 从此节点连线</Button>
       )}
     </div>
@@ -563,32 +566,31 @@ function ExternalFields({ value, showDetails = true, onChange, onRemove }: {
   )
 }
 
-/** Which monitored nodes stand for 我. */
-function PointsPanel({ draft, candidates, monitored, setDraft, onClose }: {
+/** Which latency monitors start chains: the ones some entry runs. */
+function StartsPanel({ draft, candidates, setDraft, onClose }: {
   draft: Layout
-  candidates: number[]
-  monitored: Node[]
+  candidates: LinkGraph["candidates"]
   setDraft: (d: Layout) => void
   onClose: () => void
 }) {
-  const shown = monitored.filter((n) => candidates.includes(n.id) || draft.points.includes(n.id))
   const toggle = (id: number, on: boolean) =>
-    setDraft({ ...draft, points: on ? [...draft.points, id] : draft.points.filter((p) => p !== id) })
+    setDraft({ ...draft, starts: on ? [...draft.starts, id] : draft.starts.filter((p) => p !== id) })
   return (
     <div className="space-y-4">
-      <PanelTitle title="我的测试点" onClose={onClose} />
-      {shown.length ? (
+      <PanelTitle title="链路起点" onClose={onClose} />
+      <p className="text-xs text-muted-foreground">「延迟」页的监控代表一个地区，入口机测到它的延迟即该地区用户到入口的延迟。</p>
+      {candidates.length ? (
         <ul className="space-y-2 text-sm">
-          {shown.map((n) => (
-            <li key={n.id}>
+          {candidates.map((c) => (
+            <li key={c.id}>
               <label className="flex cursor-pointer items-center gap-2">
-                <input type="checkbox" className="accent-primary" checked={draft.points.includes(n.id)} onChange={(e) => toggle(n.id, e.target.checked)} />
-                {flag(n.country)}<span className="wrap-anywhere">{n.name}</span>
+                <input type="checkbox" className="accent-primary" checked={draft.starts.includes(c.id)} onChange={(e) => toggle(c.id, e.target.checked)} />
+                <span className="wrap-anywhere">{c.name}</span>
               </label>
             </li>
           ))}
         </ul>
-      ) : <p className="text-sm text-muted-foreground">没有可作为测试点的节点：在「延迟」页添加指向链路入口的探测，或从监控节点连线到入口。</p>}
+      ) : <p className="text-sm text-muted-foreground">没有入口机运行「延迟」页的监控。</p>}
     </div>
   )
 }
@@ -608,12 +610,11 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
   nodes: Node[]
   registerLeaveGuard: (guard: () => Promise<boolean>) => () => void
 }) {
-  const detail = useRef<HTMLDivElement>(null)
   const [graph, setGraph] = useState<LinkGraph | null>(null)
   const [loadError, setLoadError] = useState("")
   const [draft, setDraft] = useState<Layout | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
-  const [point, setPoint] = useState<string | null>(null)
+  const detail = useRef<HTMLDivElement>(null)
   const [picking, setPicking] = useState(false)
   const [adding, setAdding] = useState<External | null>(null)
   const [edgeForm, setEdgeForm] = useState<NewEdge | null>(null)
@@ -667,21 +668,13 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
     }
   }, [pending, registerLeaveGuard, saving])
 
-  const points = useMemo(() => (graph ? vantagePoints(graph.nodes, graph.edges, graph.layout.points ?? []) : []), [graph])
-  // Pickable: nodes probing an entry from the 延迟 page, or only hand-wired to entries.
-  const pickable = useMemo(() => (graph ? [
-    ...(graph.candidates ?? []),
-    ...vantagePoints(graph.nodes, graph.edges, graph.nodes.flatMap((n) => n.id ?? [])).map((n) => n.id!),
-  ] : []), [graph])
-  const chosenPoint = points.find((n) => n.key === point)?.key ?? points[0]?.key ?? ""
   const view = useMemo(() => {
     if (!graph) return null
-    // Test points fold into 我 outside editing; the editor shows every card.
-    const shown = draft ? merged(graph, draft, availableNodes) : fromVantage(graph.nodes, graph.edges, points, chosenPoint)
+    const shown = draft ? merged(graph, draft, availableNodes) : graph
     const layout = draft ?? graph.layout
     const positions = { ...autoPositions(shown.nodes, shown.edges), ...layout.positions }
-    return { ...shown, positions: draft ? positions : placeVantage(positions, shown.nodes, shown.edges) }
-  }, [graph, draft, availableNodes, points, chosenPoint])
+    return { nodes: shown.nodes, edges: shown.edges, positions }
+  }, [graph, draft, availableNodes])
   const paths = useMemo(() => (view && !draft ? chains(view.edges) : []), [view, draft])
 
   if (!graph || !view) return loadError ? (
@@ -816,10 +809,8 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
 
   const selectedEdge = view.edges.find((e) => e.key === selected)
   const selectedNode = view.nodes.find((n) => n.key === selected)
-  const selectedRoute = editing ? undefined : paths.find((p) => routeKey(p) === selected)
-  const names = routeNames(view.nodes, points)
   const panel = draft && picking ? (
-    <PointsPanel draft={draft} candidates={pickable} monitored={availableNodes} setDraft={setDraft} onClose={() => setPicking(false)} />
+    <StartsPanel draft={draft} candidates={graph.candidates} setDraft={setDraft} onClose={() => setPicking(false)} />
   ) : draft && edgeForm ? (
     <AddEdgePanel value={edgeForm} monitored={availableNodes} externals={draft.externals}
       services={view.nodes.find((node) => node.key === edgeForm.to)?.services.filter((service) => service.running === true) ?? []}
@@ -839,21 +830,20 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
         添加
       </Button>
     </div>
-  ) : selectedRoute ? (
-    <div className="space-y-4">
-      <PanelTitle title={routeTitle(selectedRoute, names)} onClose={() => setSelected(null)} />
-      <RouteDetail path={selectedRoute} names={names} nodes={view.nodes} measurers={monitored}
-        vantage={{ points, edges: graph.edges }} onSelect={setSelected} />
-    </div>
   ) : selectedEdge ? (
     <EdgePanel edge={selectedEdge} nodes={view.nodes} monitored={availableNodes} editing={editing} draft={draft ?? graph.layout} setDraft={setDraft} onClose={() => setSelected(null)} />
   ) : selectedNode ? (
     <NodePanel node={selectedNode} editing={editing} draft={draft ?? graph.layout} setDraft={setDraft}
       onClose={() => setSelected(null)} onSelect={setSelected} onConnectFrom={editing && availableNodes.length > 0 ? beginEdge : undefined} />
   ) : null
-  const passing = !editing && selected && (selectedEdge || selectedNode) ? through(paths, view.edges, selected).paths : paths
-  const narrowed = !selectedRoute && !!(selectedEdge || selectedNode)
   const canvasEditing = editing && !editorBusy && !formOpen
+  // Viewing, the details sit under the topology so it keeps its full width.
+  const below = !editing && view.nodes.length > 0
+  const detailCard = panel && (
+    <Card ref={detail} tabIndex={-1} role="region" aria-label="拓扑详情" inert={editorBusy} className={`w-full min-w-0 shrink-0 gap-4 p-4 ${view.nodes.length === 0 ? "sm:max-w-md" : below ? "lg:max-w-2xl" : "lg:w-80"} ${formOpen ? "order-first lg:order-none" : ""}`}>
+      {panel}
+    </Card>
+  )
   const nodesPage = (
     <Button asChild variant="outline"><a href="/admin/nodes">前往节点页</a></Button>
   )
@@ -875,7 +865,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
                 ? <Button variant="outline" disabled={editorBusy || formOpen} onClick={() => beginEdge()}><Plus /> 添加连线</Button>
                 : nodesPage)}
               <Button variant="outline" disabled={editorBusy || formOpen} onClick={() => { setSelected(null); setAdding(newExternal()) }}><Plus /> 外部节点</Button>
-              <Button variant="outline" disabled={editorBusy || formOpen} aria-pressed={picking} onClick={() => { setSelected(null); setPicking(!picking) }}>我的测试点</Button>
+              <Button variant="outline" disabled={editorBusy || formOpen} aria-pressed={picking} onClick={() => { setSelected(null); setPicking(!picking) }}>链路起点</Button>
               <Button variant="ghost" onClick={stop} disabled={saving}>取消</Button>
               <Button onClick={save} disabled={editorBusy || formOpen || !dirty || invalidReferences.length > 0} aria-label="保存拓扑" aria-busy={saving}>
                 {saving ? "保存拓扑中…" : "保存拓扑"}
@@ -963,28 +953,22 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
               positions={view.positions}
               flag={flag}
               measurers={monitored}
-              vantage={editing ? undefined : { points, point: chosenPoint, onChange: setPoint }}
               showAddress
               editing={canvasEditing}
               selected={selected}
-              onSelect={editorBusy || formOpen ? undefined : (key) => { setPicking(false); setSelected(key) }}
+              onSelect={editorBusy || formOpen ? undefined : (key) => {
+                setPicking(false)
+                setSelected(key)
+                if (key) requestAnimationFrame(() => detail.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }))
+              }}
               onMove={canvasEditing ? (key, at) => setDraft((current) => current && ({ ...current, positions: { ...current.positions, [key]: at } })) : undefined}
               onConnect={canvasEditing ? beginEdge : undefined}
             />
           </div>
         )}
-        {panel && (
-          <Card ref={detail} tabIndex={-1} role="region" aria-label="拓扑详情" inert={editorBusy} className={`w-full min-w-0 shrink-0 gap-4 p-4 ${view.nodes.length === 0 ? "sm:max-w-md" : "lg:w-80"} ${formOpen ? "order-first lg:order-none" : ""}`}>
-            {panel}
-          </Card>
-        )}
+        {!below && detailCard}
       </div>
-
-      {!editing && <Monitor paths={passing} names={names} selected={selected} narrowed={narrowed}
-        onClear={() => setSelected(null)} onSelect={(key) => {
-          setSelected(key)
-          requestAnimationFrame(() => detail.current?.focus())
-        }} />}
+      {below && detailCard}
 
       {leaving && (
         <ConfirmDialog

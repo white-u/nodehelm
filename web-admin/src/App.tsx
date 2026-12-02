@@ -231,13 +231,16 @@ export default function App() {
     void leave(() => { location.href = "/" })
   }
 
+  // The link topology grows a column per hop, so its page takes the screen's width.
+  const width = path === "/admin/links" ? "max-w-[1800px]" : "max-w-7xl"
+
   return (
     // The browser's own title tooltip waits a second or more and cannot be
     // shortened; these open after 300 ms.
     <TooltipProvider delayDuration={300}>
       <div className="min-h-svh">
         <header className="sticky top-0 z-10 border-b bg-background/80 backdrop-blur">
-          <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-3">
+          <div className={`mx-auto flex ${width} items-center gap-3 px-4 py-3`}>
             {/* The site name is the way back to the status page, as in the
                 theme's own header. */}
             <a href="/" onClick={openStatus} className="font-semibold transition-opacity hover:opacity-70">
@@ -260,7 +263,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="mx-auto max-w-7xl space-y-5 px-4 py-6">
+        <main className={`mx-auto ${width} space-y-5 px-4 py-6`}>
           {error && <p className="text-sm text-destructive">{error}</p>}
           {!nodes ? (
             <Skeleton className="h-64" />

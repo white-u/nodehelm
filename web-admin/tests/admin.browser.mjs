@@ -307,26 +307,15 @@ try {
   await page.route(failedHistory, route => route.fulfill({json:{
     now:diagnosticTime, step:360, points:[{ts:diagnosticTime-60, latency:null, loss:100, lo:null, hi:null}],
   }}))
-  const monitor = page.getByRole('region', {name:'链路监控',exact:true})
+  const details = page.getByRole('region', {name:'拓扑详情'})
   async function pickFailedHop() {
-    // A route opens whole in the panel; a hop in it opens on its own.
-    const route = monitor.getByRole('button').filter({hasText:/第\s*2\s*跳异常/})
-    await route.waitFor()
-    await route.press('Enter')
-    assert.equal(await route.getAttribute('aria-pressed'), 'true')
-    const hops = page.getByRole('region', {name:'拓扑详情'}).getByRole('list', {name:'逐跳情况'}).locator(':scope > li')
-    await hops.nth(1).waitFor()
-    assert.equal(await hops.count(), 2)
-    const [first, second] = await hops.allTextContents()
-    for (const expected of [nodes[0].name, relay.name, 'TCP', '8080', '正常', '23 ms']) {
-      assert.ok(first.includes(expected), `the first hop contains ${expected}`)
-    }
-    for (const expected of [relay.name, rawHost, 'TCP', '443', '握手全部失败']) {
-      assert.ok(second.includes(expected), `the second hop contains ${expected}`)
-    }
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'diagnostics fit a narrow viewport')
-    await hops.nth(1).getByRole('button', {name:/^查看第\s*2\s*跳/}).click()
+    // The topology is the overview; a hop on it opens its own details.
+    const failed = page.getByRole('region', {name:'链路拓扑'}).getByRole('button', {name:/realm 转发 · 监听 8080 · 目标端口 443 ·/})
+    await failed.click()
+    assert.equal(await failed.getAttribute('aria-pressed'), 'true')
     await page.getByRole('heading', {name:`${relay.name} → ${rawHost}`,exact:true}).waitFor()
+    await details.getByText('TCP 握手全部失败').first().waitFor()
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'details fit a narrow viewport')
   }
   async function checkDelegatedHop() {
     const label = page.getByRole('region', {name:'链路拓扑'}).getByRole('button', {name:/手动测量 · 目标端口 2200 ·/})
@@ -336,13 +325,10 @@ try {
     assert.match(await label.innerText(), /代测/)
     assert.doesNotMatch(await label.innerText(), /25 ms|不通/)
     await label.click()
-    const details = page.getByRole('region', {name:'拓扑详情'})
     await details.getByText(`${nodes[0].name}（代测）`, {exact:true}).waitFor()
     await details.getByText('TCP 握手失败率偏高', {exact:true}).waitFor()
     await details.getByText('25 ms', {exact:true}).waitFor()
     await details.getByText('60%', {exact:true}).waitFor()
-    await monitor.getByText('第 1 跳待确认', {exact:true}).waitFor()
-    await monitor.getByRole('button', {name:'查看全部链路'}).waitFor()
   }
   await page.setViewportSize({width:390,height:844})
   await page.reload()
@@ -356,9 +342,8 @@ try {
   }
   await checkDelegatedHop()
   await page.getByRole('button', {name:'关闭',exact:true}).click()
-  await monitor.waitFor()
+  await details.waitFor({state:'hidden'})
   await page.getByRole('button', {name:'编辑拓扑'}).click()
-  await monitor.waitFor({state:'hidden'})
   const rawCard = page.locator('[data-card]').getByRole('button', {name:rawHost,exact:true})
   await rawCard.click()
   await page.getByRole('button', {name:'命名为外部节点'}).click()
@@ -377,7 +362,7 @@ try {
   const landingCard = page.getByRole('region', {name:'链路拓扑'}).getByRole('button', {name:'测试落地', exact:true})
   await landingCard.focus()
   await page.keyboard.press('Enter')
-  await monitor.getByRole('button', {name:'查看全部链路'}).waitFor()
+  await details.getByRole('heading', {name:'测试落地'}).waitFor()
   await checkDelegatedHop()
   await page.unroute('**/api/links')
   await page.unroute(failedHistory)
