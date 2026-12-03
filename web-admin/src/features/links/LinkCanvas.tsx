@@ -114,6 +114,8 @@ export const ROW = CARD_H + 60
 export const PAD = 48
 /** Where a label sits on a hop, measured from the card edge it is next to. */
 const SLOT = 54
+/** Room a label by the arrow leaves for it: the arrow is up to 16px long on a picked line. */
+const BY_ARROW = 24
 /** Spacing between parallel tracks in one gutter or channel, and return lanes under the cards. */
 const TRACK = 12
 const LANE = 26
@@ -604,11 +606,11 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     // By the arrow or by the source, on a level stretch from `from` to `to` that the label fits in.
     const level = (from: number, to: number, y: number, atEnd: boolean): Point[] => {
       // Edges line up: by the arrow flush right, by the source flush left.
-      const x = atEnd ? to - 16 - w / 2 : from + 10 + w / 2
+      const x = atEnd ? to - BY_ARROW - w / 2 : from + 10 + w / 2
       return x - w / 2 >= from + 4 && x + w / 2 <= to - 6 ? [[x, y]] : []
     }
     // In a narrow gutter: by the arrow still, over the hop's own turn but clear of other lines.
-    const tight = (y: number): Point[] => fanIn(l) ? [] : [[bx - 16 - w / 2, y]]
+    const tight = (y: number): Point[] => fanIn(l) ? [] : [[bx - BY_ARROW - w / 2, y]]
     if (l.kind === "straight") {
       drafts.push({ e, ...draw([[ax, ay], [bx, by]]), options: [
         ...(fanIn(l) ? [] : level(ax, bx, ay, true)), ...(fanOut(l) ? [] : level(ax, bx, ay, false)), ...along([ax + SLOT, ay], [bx - SLOT, by], 0),
@@ -645,12 +647,16 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     }
   }
   // A label sits on its own line only: it covers no other line, so it cannot be read as
-  // another hop's, and no other label. The preferred places come first, then anywhere
+  // another hop's, no card and no other label. The preferred places come first, then anywhere
   // along the line; the most constrained lines are placed first.
   const segments = drafts.map(({ points }) => points.slice(1).map((p, i) => [points[i], p] as const))
   const crosses = (own: number, [x, y]: Point, w: number) => segments.reduce((sum, list, i) => sum + (i === own ? 0
     : list.filter(([a, b]) => Math.max(a[0], b[0]) > x - w / 2 + 2 && Math.min(a[0], b[0]) < x + w / 2 - 2
       && Math.max(a[1], b[1]) > y - 8 && Math.min(a[1], b[1]) < y + 8).length), 0)
+  // How much of the cards a label covers: a corner on a card's edge beats two labels on each other.
+  const covers = ([x, y]: Point, w: number) => [...cells.values()].reduce((sum, { c, r }) =>
+    sum + Math.max(0, Math.min(x + w / 2, right(c) + 4) - Math.max(x - w / 2, left(c) - 4))
+      * Math.max(0, Math.min(y + 10, top(r) + CARD_H) - Math.max(y - 10, top(r))) / 2, 0)
   const labels: [number, number, number][] = []
   const overlap = ([x, y]: Point, w: number) => labels.reduce((sum, [ox, oy, ow]) =>
     sum + Math.max(0, (w + ow) / 2 + 6 - Math.abs(x - ox)) * Math.max(0, 24 - Math.abs(y - oy)), 0)
@@ -660,7 +666,7 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     const w = width(e)
     const anywhere = segments[i].flatMap(([a, b]) => along(a, b, w + 24))
     const spots = [...options, ...anywhere]
-    const cost = (o: Point) => crosses(i, o, w) * 10_000 + overlap(o, w)
+    const cost = (o: Point) => crosses(i, o, w) * 10_000 + covers(o, w) + overlap(o, w)
     const spot = spots.find((o) => cost(o) === 0) ?? spots.reduce((a, b) => (cost(b) < cost(a) ? b : a))
     labels.push([...spot, w])
     label.set(e.key, spot)
@@ -1099,7 +1105,7 @@ function labelWidth(e: LinkEdge, group: LinkEdge[]) {
   const { result, loss, count, notice, borrowed } = labelParts(e, group)
   const text = (t: string) => [...t].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 0x2e80 ? 11 : 6.7), 0)
   return 18 + text(result) + (loss !== null ? 4 + text(`${loss}%`) : 0) + (count > 1 ? 4 + text(`×${count}`) : 0)
-    + (notice ? 16 : 0) + (borrowed ? 20 : 0)
+    + (notice ? 16 : 0) + (borrowed ? 22 : 0)
 }
 
 /** How a hop was measured, for its tooltip and accessible name. */
