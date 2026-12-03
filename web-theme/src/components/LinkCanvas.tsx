@@ -532,8 +532,6 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
   const top = (r: number) => m.pad + r * ROW
   const middle = (key: string) => top(cells.get(key)!.r) + CARD_H / 2
   const taken = new Set([...cells.values()].map(({ c, r }) => `${c}:${r}`))
-  // Starts into a card that other hops also enter each get their own height on its edge, so a
-  // start's line never shares a stretch with another's: from above they enter higher, from below lower.
   const enter = new Map<string, number>()
   const row = new Map<string, number>()
   const step = new Map<string, number>()
@@ -593,8 +591,6 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
   })
   const across = lines.filter((l) => l.kind === "straight" || l.kind === "bend" || l.kind === "skip")
   const count = (side: "from" | "to", key: string) => across.filter((l) => l.e[side] === key).length
-  // Hops into one card merge where they enter at the same height.
-  const fanIn = (l: (typeof lines)[number]) => across.filter((o) => o.e.to === l.e.to && endY(o.e) === endY(l.e)).length > 1
   const fanOut = (l: (typeof lines)[number]) => count("from", l.e.from) > 1
 
   // A hop past a column crosses in the channel by its source row, toward the target.
@@ -617,9 +613,9 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     runs.set(id, { gutter, from: Math.min(a, b, known?.from ?? Infinity), to: Math.max(a, b, known?.to ?? -Infinity) })
     return id
   }
-  // Hops from one card split at one point; hops into one card that none other leaves with merge at one.
-  // A start's single hop turns by its target: its label then sits by the start card, on a row of its own.
-  const into = (l: (typeof lines)[number]) => ((fanIn(l) || fromStart(l.e)) && !fanOut(l) ? `i:${l.e.to}:${endY(l.e)}` : `o:${l.e.from}`)
+  // Hops from one card split at one point. A start's single hop turns by its target: its label
+  // then sits by the start card, on a row of its own.
+  const into = (l: (typeof lines)[number]) => (fromStart(l.e) && !fanOut(l) ? `i:${l.e.to}:${endY(l.e)}` : `o:${l.e.from}`)
   const turns = new Map<string, string[]>()
   for (const l of lines) {
     const ys = [middle(l.e.from), endY(l.e)]
@@ -671,23 +667,22 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
       const x = atEnd ? to - gap - w / 2 : from + 10 + w / 2
       return x - w / 2 >= from + 4 && x + w / 2 <= to - 6 ? [[x, y]] : []
     }
-    // In a narrow gutter: by the arrow still, over the hop's own turn but clear of other lines.
-    const tight = (y: number): Point[] => fanIn(l) ? [] : [[bx - BY_ARROW - w / 2, y]]
     if (l.kind === "straight") {
       const sx = by === ay ? bx : bx - BY_ARROW - 16 - (step.get(e.key) ?? 0) * 8
       drafts.push({ e, ...draw([[ax, ay], [sx, ay], [sx, by], [bx, by]]), options: [
-        ...(fanIn(l) ? [] : by === ay ? level(ax, bx, ay, true) : level(ax, sx, ay, true, 10)),
+        ...(by === ay ? level(ax, bx, ay, true) : level(ax, sx, ay, true, 10)),
         ...(fanOut(l) ? [] : level(ax, sx, ay, false)), ...along([ax + SLOT, ay], [sx - SLOT, ay], 0),
       ] })
     } else if (l.kind === "bend") {
       const x = trackX.get(turns.get(e.key)![0])!
       // A start on a row of its own steps to its entry before the arrow; its label sits on the row.
       const ry = rowY(e), sx = bx - BY_ARROW - 16 - (step.get(e.key) ?? 0) * 8
-      const byArrow = fanIn(l) ? [] : ry === by ? level(x + 10, bx, by, true) : level(x + 10, sx, ry, true, 10)
+      const byArrow = ry === by ? level(x + 10, bx, by, true) : level(x + 10, sx, ry, true, 10)
       const bySource = fanOut(l) ? [] : level(ax, x - 10, ay, false)
       const corners: Point[] = ry === by ? [[x, by]] : [[x, ry], [sx, ry], [sx, by]]
+      // In a narrow gutter, by the arrow still: over the hop's own turn but clear of other lines.
       drafts.push({ e, ...draw([[ax, ay], [x, ay], ...corners, [bx, by]]), options: [
-        ...(fromStart(e) ? [...bySource, ...byArrow] : [...byArrow, ...bySource]), ...tight(by), ...along([x, ay], [x, by]),
+        ...(fromStart(e) ? [...bySource, ...byArrow] : [...byArrow, ...bySource]), [bx - BY_ARROW - w / 2, by], ...along([x, ay], [x, by]),
         ...level(x + 10, bx, by, true), ...level(ax, x - 10, ay, false), [x, (ay + by) / 2],
       ] })
     } else if (l.kind === "skip") {

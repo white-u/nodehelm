@@ -21,7 +21,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use rusqlite::{params, Connection};
+use rusqlite::{params, params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::warn;
@@ -168,6 +168,15 @@ fn layout(c: &Connection) -> Result<Layout> {
     Ok(crate::db::setting(c, LAYOUT)?.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default())
 }
 
+/// A hop end the layout may name: a monitored node or one of its external nodes.
+fn card_exists(key: &str, nodes: &HashSet<i64>, externals: &HashSet<&str>) -> bool {
+    match key.split_once(':') {
+        Some(("n", id)) => id.parse().is_ok_and(|id| nodes.contains(&id)),
+        Some(("x", id)) => externals.contains(id),
+        _ => false,
+    }
+}
+
 fn short_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
@@ -180,12 +189,8 @@ impl Layout {
     /// Hides already saved hops whose endpoints or measuring node were removed.
     /// Submitted hops must instead pass validation before a layout is saved.
     fn prune(&mut self, nodes: &HashSet<i64>, tasks: &HashSet<i64>) {
-        let externals: HashSet<String> = self.externals.iter().map(|x| format!("x:{}", x.id)).collect();
-        let exists = |key: &str| match key.split_once(':') {
-            Some(("n", id)) => id.parse().is_ok_and(|id| nodes.contains(&id)),
-            Some(("x", _)) => externals.contains(key),
-            _ => false,
-        };
+        let externals: HashSet<&str> = self.externals.iter().map(|x| x.id.as_str()).collect();
+        let exists = |key: &str| card_exists(key, nodes, &externals);
         self.edges.retain(|e| exists(&e.from) && exists(&e.to) && nodes.contains(&e.measurer));
         self.starts.retain(|id| tasks.contains(id));
         self.start_hops
@@ -230,11 +235,7 @@ impl Layout {
                 refuse!("外部节点「{}」的地址无效或与其他外部节点重复", x.name);
             }
         }
-        let exists = |key: &str| match key.split_once(':') {
-            Some(("n", id)) => id.parse().is_ok_and(|id| nodes.contains(&id)),
-            Some(("x", id)) => externals.contains(id),
-            _ => false,
-        };
+        let exists = |key: &str| card_exists(key, nodes, &externals);
         let mut ids = HashSet::new();
         for e in &self.edges {
             if !short_id(&e.id) || !ids.insert(e.id.as_str()) {
@@ -422,7 +423,7 @@ struct ServiceView {
     running: Option<bool>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 struct GraphNode {
     key: String,
     /// `node` (monitored), `external` (added by hand) or `target` (an address a
@@ -452,7 +453,7 @@ struct Status {
     state: &'static str,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 struct GraphEdge {
     key: String,
     auto: bool,
@@ -595,34 +596,21 @@ fn add_starts(graph: &mut Graph, online: &HashSet<i64>, layout: &Layout, probes:
         graph.nodes.push(GraphNode {
             key: from.clone(),
             kind: "origin",
-            id: None,
             name: p.name.clone(),
             address: p.target.clone(),
-            label: String::new(),
-            country: String::new(),
-            online: None,
-            managed: false,
-            services: Vec::new(),
+            ..Default::default()
         });
         for (node, measurer, linked) in hops {
             graph.edges.push(GraphEdge {
                 key: format!("p:{}:{node}", p.task),
-                auto: false,
                 from: from.clone(),
                 to: format!("n:{node}"),
-                listen: None,
-                port: 0,
                 name: p.name.clone(),
                 target: p.target.clone(),
                 measurer,
                 measurer_online: online.contains(&measurer),
-                service: None,
-                issue: None,
-                management_stale: None,
-                probe: None,
-                probe_paused: false,
                 ping: Some(PingView { task: p.task, interval: p.interval, linked }),
-                status: Status::default(),
+                ..Default::default()
             });
         }
     }
@@ -735,10 +723,7 @@ fn derive(
                 service: answer.map(|(service, _)| service),
                 issue,
                 management_stale: stale(!m.fresh, next),
-                probe: None,
-                probe_paused: false,
-                ping: None,
-                status: Status::default(),
+                ..Default::default()
             });
         }
     }
@@ -773,22 +758,16 @@ fn derive(
         };
         edges.push(GraphEdge {
             key: format!("m:{}", e.id),
-            auto: false,
             from: e.from.clone(),
             to: e.to.clone(),
-            listen: None,
             port: e.port,
-            name: String::new(),
             target: address.as_deref().map(|a| target(a, e.port)).unwrap_or_default(),
             measurer: e.measurer,
             measurer_online: online.contains(&e.measurer),
             service,
             issue,
             management_stale: service.and_then(|_| stale(false, destination)),
-            probe: None,
-            probe_paused: false,
-            ping: None,
-            status: Status::default(),
+            ..Default::default()
         });
     }
     mark_loops(&mut edges);
@@ -838,27 +817,19 @@ fn derive(
                     GraphNode {
                         key: key.to_owned(),
                         kind: "external",
-                        id: None,
                         name: x.name.clone(),
                         address: x.host.clone(),
                         label: x.label.clone(),
                         country: x.country.clone(),
-                        online: None,
-                        managed: false,
-                        services: Vec::new(),
+                        ..Default::default()
                     }
                 }
                 _ => GraphNode {
                     key: key.to_owned(),
                     kind: "target",
-                    id: None,
                     name: rest.to_owned(),
                     address: rest.to_owned(),
-                    label: String::new(),
-                    country: String::new(),
-                    online: None,
-                    managed: false,
-                    services: Vec::new(),
+                    ..Default::default()
                 },
             })
         })
@@ -1079,6 +1050,7 @@ fn prune(db: &Db, now: i64) -> Result<()> {
         let rows = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         rows
     };
+    // Per probe, as the keys begin with it: `ts<?` alone would scan the whole table.
     for probe in probes {
         db.conn().execute("DELETE FROM link_record WHERE probe=?1 AND ts<?2", params![probe, now - KEEP])?;
     }
@@ -1143,17 +1115,19 @@ impl Series {
 
     /// The samples since `since` in buckets of `step` seconds.
     fn buckets(self, c: &Connection, since: i64, step: i64) -> Result<Vec<Bucket>> {
-        let (sql, a, b) = match self {
-            Self::Link(probe) => ("link_record WHERE probe=?1 AND ?2=?2", probe, 0),
-            Self::Ping { node, task, .. } => ("ping_record WHERE node_id=?1 AND task_id=?2", node, task),
+        let (sql, keys) = match self {
+            Self::Link(probe) => ("link_record WHERE probe=?3", vec![probe]),
+            Self::Ping { node, task, .. } => {
+                ("ping_record WHERE node_id=?3 AND task_id=?4", vec![node, task])
+            }
         };
         let mut stmt = c.prepare_cached(&format!(
-            "SELECT ts/?4*?4, CAST(AVG(CASE WHEN latency>=0 THEN latency END) AS INTEGER),
+            "SELECT ts/?2*?2, CAST(AVG(CASE WHEN latency>=0 THEN latency END) AS INTEGER),
                     SUM(latency<0)*100/COUNT(*), MIN(CASE WHEN latency>=0 THEN latency END), MAX(latency)
-             FROM {sql} AND ts>=?3 GROUP BY ts/?4 ORDER BY 1"
+             FROM {sql} AND ts>=?1 GROUP BY ts/?2 ORDER BY 1"
         ))?;
         let rows = stmt
-            .query_map(params![a, b, since, step], |r| {
+            .query_map(params_from_iter([since, step].into_iter().chain(keys)), |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?
             .collect::<Result<_, _>>()?;
@@ -1717,6 +1691,41 @@ mod tests {
         }
         let sparse = status(&app.db, Series::Ping { node: id, task: 9, interval: 300 }, None, now).unwrap();
         assert_eq!((sparse.state, sparse.latency, sparse.loss), ("ok", Some(42), Some(20)));
+    }
+
+    #[test]
+    fn hourly_buckets_read_only_their_own_series() {
+        let app = App::for_test(Db::open(":memory:").unwrap());
+        let a = app.db.create_node(&node(0, "入口", "192.0.2.1"), "a").unwrap();
+        let b = app.db.create_node(&node(0, "中转", "192.0.2.2"), "b").unwrap();
+        let probe = manual_probe(&app, a, a);
+        let insert = |sql: &str, rows: &[(i64, i64, i64)]| {
+            for row in rows {
+                app.db.conn().execute(sql, params![row.0, row.1, row.2]).unwrap();
+            }
+        };
+        insert(
+            "INSERT INTO link_record (probe, ts, latency) VALUES (?1, ?2, ?3)",
+            &[(probe, 3_600, 10), (probe, 3_700, 20), (probe, 7_200, -1)],
+        );
+        insert(
+            "INSERT INTO ping_record (node_id, task_id, ts, latency) VALUES (?1, 7, ?2, ?3)",
+            &[(a, 3_600, 50), (b, 3_600, 90), (a, 7_300, 70), (a, 7_400, -1)],
+        );
+        insert(
+            "INSERT INTO ping_record (node_id, task_id, ts, latency) VALUES (?1, 8, ?2, ?3)",
+            &[(a, 3_600, 99)],
+        );
+        let c = app.db.conn();
+        assert_eq!(
+            Series::Link(probe).buckets(&c, 0, 3_600).unwrap(),
+            [(3_600, Some(15), 0, Some(10), 20), (7_200, None, 100, None, -1)]
+        );
+        assert_eq!(
+            Series::Ping { node: a, task: 7, interval: 60 }.buckets(&c, 3_601, 3_600).unwrap(),
+            [(7_200, Some(70), 50, Some(70), 70)],
+            "another node's or monitor's records and those before `since` stay out"
+        );
     }
 
     #[test]
