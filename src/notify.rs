@@ -1136,7 +1136,7 @@ mod tests {
                 events.push((m, note.event));
             }
         }
-        assert_eq!(events, [(8, "latency"), (48, "latency_recovered")]);
+        assert_eq!(events, [(8, "latency"), (49, "latency_recovered")]);
     }
 
     #[test]

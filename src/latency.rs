@@ -152,8 +152,9 @@ impl Window {
 
 /// Bad when four in five answers are above the threshold, or half the probes
 /// were lost; good again when four in five answers are under [`recovery`] and
-/// loss is under 20%. The gap between the two keeps a pair near its threshold
-/// from flapping.
+/// none was lost, so that a link still dropping probes is not announced as
+/// recovered. The gap between the two keeps a pair near its threshold from
+/// flapping.
 pub(crate) fn judge(samples: &[i64], baseline: i64, alerted: bool) -> (Verdict, Window) {
     let answered: Vec<i64> = samples.iter().copied().filter(|&l| l >= 0).collect();
     let window = Window {
@@ -167,7 +168,7 @@ pub(crate) fn judge(samples: &[i64], baseline: i64, alerted: bool) -> (Verdict, 
     let high = answered.iter().filter(|&&l| l > threshold(baseline)).count();
     let bad = window.loss() >= 50 || (!answered.is_empty() && high * 5 >= answered.len() * 4);
     let low = answered.iter().filter(|&&l| l < recovery(baseline)).count();
-    let good = window.loss() < 20 && !answered.is_empty() && low * 5 >= answered.len() * 4;
+    let good = window.lost == 0 && low * 5 >= answered.len() * 4;
     let verdict = match (alerted, bad, good) {
         (false, true, _) => Verdict::Bad,
         (true, _, true) => Verdict::Good,
@@ -408,12 +409,12 @@ mod tests {
         // Past the 900 ms deadline a slow link reads as loss.
         assert_eq!(judge(&mixed(5, -1, 400), 400, false).0, Verdict::Bad);
         assert_eq!(judge(&mixed(4, -1, 40), 40, false).0, Verdict::Unchanged);
-        // Four in five back under 1.5 × with little loss recovers; a median
-        // under it alone, or between the thresholds, holds.
+        // Four in five back under 1.5 × with no loss recovers; a median under
+        // it alone, between the thresholds, or a single probe lost holds.
         assert_eq!(judge(&mixed(8, 45, 300), 40, true).0, Verdict::Good);
         assert_eq!(judge(&mixed(6, 45, 300), 40, true).0, Verdict::Unchanged);
         assert_eq!(judge(&[70; 10], 40, true).0, Verdict::Unchanged);
-        assert_eq!(judge(&mixed(2, -1, 45), 40, true).0, Verdict::Unchanged);
+        assert_eq!(judge(&mixed(1, -1, 45), 40, true).0, Verdict::Unchanged);
         // A baseline of 0 ms (a probe on the same host) still recovers.
         assert_eq!(judge(&[3; 10], 0, true).0, Verdict::Good);
     }
