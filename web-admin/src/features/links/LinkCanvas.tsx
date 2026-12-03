@@ -647,7 +647,7 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     }
   }
   // A label sits on its own line only: it covers no other line, so it cannot be read as
-  // another hop's, no card and no other label. The preferred places come first, then anywhere
+  // another hop's, nor its own arrow, a card or another label. The preferred places come first, then anywhere
   // along the line; the most constrained lines are placed first.
   const segments = drafts.map(({ points }) => points.slice(1).map((p, i) => [points[i], p] as const))
   const crosses = (own: number, [x, y]: Point, w: number) => segments.reduce((sum, list, i) => sum + (i === own ? 0
@@ -657,16 +657,30 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
   const covers = ([x, y]: Point, w: number) => [...cells.values()].reduce((sum, { c, r }) =>
     sum + Math.max(0, Math.min(x + w / 2, right(c) + 4) - Math.max(x - w / 2, left(c) - 4))
       * Math.max(0, Math.min(y + 10, top(r) + CARD_H) - Math.max(y - 10, top(r))) / 2, 0)
+  // The stretch before a hop's arrow, where its label would crowd it.
+  const arrows = drafts.map(({ points }) => {
+    const [a, b] = points.slice(-2)
+    const [dx, dy] = [Math.sign(b[0] - a[0]), Math.sign(b[1] - a[1])]
+    const end: Point = [b[0] - dx * (BY_ARROW - 2), b[1] - dy * (BY_ARROW - 2)]
+    return [Math.min(b[0], end[0]) - 4 * Math.abs(dy), Math.max(b[0], end[0]) + 4 * Math.abs(dy),
+      Math.min(b[1], end[1]) - 4 * Math.abs(dx), Math.max(b[1], end[1]) + 4 * Math.abs(dx)]
+  })
+  const crowds = (own: number, [x, y]: Point, w: number) => {
+    const [x1, x2, y1, y2] = arrows[own]
+    return x + w / 2 > x1 && x - w / 2 < x2 && y + 10 > y1 && y - 10 < y2 ? 1 : 0
+  }
   const labels: [number, number, number][] = []
+  // Labels on each other cannot be read at all: worse than crossing any number of lines. Near is only crowded.
   const overlap = ([x, y]: Point, w: number) => labels.reduce((sum, [ox, oy, ow]) =>
-    sum + Math.max(0, (w + ow) / 2 + 6 - Math.abs(x - ox)) * Math.max(0, 24 - Math.abs(y - oy)), 0)
+    sum + (Math.abs(x - ox) < (w + ow) / 2 + 2 && Math.abs(y - oy) < 22 ? 1_000_000 : 0)
+      + Math.max(0, (w + ow) / 2 + 6 - Math.abs(x - ox)) * Math.max(0, 24 - Math.abs(y - oy)), 0)
   const label = new Map<string, Point>()
   const order = drafts.map((draft, i) => ({ ...draft, i })).sort((a, b) => a.options.length - b.options.length)
   for (const { e, options, i } of order) {
     const w = width(e)
     const anywhere = segments[i].flatMap(([a, b]) => along(a, b, w + 24))
     const spots = [...options, ...anywhere]
-    const cost = (o: Point) => crosses(i, o, w) * 10_000 + covers(o, w) + overlap(o, w)
+    const cost = (o: Point) => (crosses(i, o, w) + crowds(i, o, w)) * 10_000 + covers(o, w) + overlap(o, w)
     const spot = spots.find((o) => cost(o) === 0) ?? spots.reduce((a, b) => (cost(b) < cost(a) ? b : a))
     labels.push([...spot, w])
     label.set(e.key, spot)
