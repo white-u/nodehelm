@@ -242,6 +242,14 @@ try {
     assert.ok(Math.abs(b - a) >= CARD_H / 3 && Math.abs(b - a) <= CARD_H / 2, "two arrows sit about the thirds of the edge")
     assert.equal((middle - PAD - CARD_H / 2) % ROW, 0, "about the card's middle")
   }
+  // Level cards with an empty column between run straight even into a card with two arrows,
+  // stepping to their arrow just before it rather than down through the channel.
+  const across = ["n:1", "n:2", "n:3"].map((key) => ({ ...nodes[0], key, id: Number(key.slice(2)), name: key }))
+  const acrossMarkup = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: across, edges: [hop("x1", "n:1", "n:2", 443, 1001), hop("x2", "n:3", "n:2", 443, 1002)],
+    positions: { "n:1": cellAt({ c: 0, r: 0 }), "n:2": cellAt({ c: 2, r: 0 }), "n:3": cellAt({ c: 1, r: 1 }) } }))
+  const [levelLine] = lines(acrossMarkup).filter((d) => d.startsWith(`M${PAD + CARD_W},${PAD + CARD_H / 2} `))
+  assert.ok(levelLine, "the level hop leaves its card's middle")
+  assert.ok(turns(levelLine).every(([, y]) => Math.abs(y - PAD - CARD_H / 2) <= CARD_H / 2), "and never leaves the row")
   const labelSpots = Array.from(chainMarkup.matchAll(/style="left:([\d.]+)px;top:([\d.]+)px;color/g), ([, x, y]) => [Number(x), Number(y)])
   assert.equal(labelSpots.length, chainHops.length)
   assert.ok(labelSpots.every(([x, y], i) => labelSpots.every(([ox, oy], j) => i === j || Math.abs(x - ox) >= 72 || Math.abs(y - oy) >= 24)),

@@ -579,7 +579,8 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
       for (let r = low + 1; r < high; r++) if (taken.has(`${s.c}:${r}`)) return "side"
       return "stacked"
     }
-    if (t.r === s.r && !enter.get(e.key)) {
+    // Level cards with nothing between are joined straight, stepping to the arrow before the card.
+    if (t.r === s.r) {
       let clear = true
       for (let c = s.c + 1; c < t.c; c++) if (taken.has(`${c}:${s.r}`)) clear = false
       if (clear) return "straight"
@@ -673,8 +674,10 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     // In a narrow gutter: by the arrow still, over the hop's own turn but clear of other lines.
     const tight = (y: number): Point[] => fanIn(l) ? [] : [[bx - BY_ARROW - w / 2, y]]
     if (l.kind === "straight") {
-      drafts.push({ e, ...draw([[ax, ay], [bx, by]]), options: [
-        ...(fanIn(l) ? [] : level(ax, bx, ay, true)), ...(fanOut(l) ? [] : level(ax, bx, ay, false)), ...along([ax + SLOT, ay], [bx - SLOT, by], 0),
+      const sx = by === ay ? bx : bx - BY_ARROW - 16 - (step.get(e.key) ?? 0) * 8
+      drafts.push({ e, ...draw([[ax, ay], [sx, ay], [sx, by], [bx, by]]), options: [
+        ...(fanIn(l) ? [] : by === ay ? level(ax, bx, ay, true) : level(ax, sx, ay, true, 10)),
+        ...(fanOut(l) ? [] : level(ax, sx, ay, false)), ...along([ax + SLOT, ay], [sx - SLOT, ay], 0),
       ] })
     } else if (l.kind === "bend") {
       const x = trackX.get(turns.get(e.key)![0])!
