@@ -80,17 +80,18 @@ const KINDS: Record<LinkNode["kind"], { text: string; color: string; icon: typeo
 export const MODULES: Record<string, string> = { snell: "Snell", sb: "singbox" }
 const REGIONS = new Intl.DisplayNames(["zh-CN"], { type: "region", style: "short" })
 
-export const CARD_W = 176
-export const CARD_H = 48
-export const COL = 286
-export const ROW = 72
-export const PAD = 36
-const GAP = COL - CARD_W
-const DIRECT_GAP = 96
-/** The room between stacked cards for a hop and its label to pass through. */
-const STACK_GAP = 40
-/** Room per hop on a card edge, so labels of hops sharing a card stay apart. */
-const LANE = 22
+export const CARD_W = 188
+export const CARD_H = 56
+/** Room between columns: a label by each card and the tracks where hops turn. */
+const GUTTER = 212
+export const COL = CARD_W + GUTTER
+export const ROW = CARD_H + 60
+export const PAD = 48
+/** Where a label sits on a hop, measured from the card edge it is next to. */
+const SLOT = 54
+/** Spacing between parallel tracks in one gutter or channel, and return lanes under the cards. */
+const TRACK = 12
+const LANE = 26
 
 export function latencyText(e: Pick<LinkEdge, "latency">) {
   return e.latency === null ? "—" : `${e.latency} ms`
@@ -146,13 +147,72 @@ function canFollowForward(edge: LinkEdge) {
 
 // ---- layout ----
 
-/** Cards grow with the hops on their busier side. */
-function heights(nodes: Pick<LinkNode, "key">[], edges: Pick<LinkEdge, "from" | "to">[]) {
-  const count = (side: "from" | "to", key: string) => edges.filter((e) => e[side] === key).length
-  return new Map(nodes.map((n) => [n.key, Math.max(CARD_H, LANE * (Math.max(count("from", n.key), count("to", n.key)) + 1))]))
+type Cell = { c: number; r: number }
+
+/** Where a grid cell's card sits, before the canvas centres the drawing. */
+export function cellAt({ c, r }: Cell): [number, number] {
+  return [PAD + c * COL, PAD + r * ROW]
 }
 
-/** Columns by the longest path from an entry, so a chain reads left to right. */
+/** Neighbouring values within half a step fall into one index. */
+function bands(values: number[], step: number) {
+  const sorted = [...new Set(values)].sort((a, b) => a - b)
+  const index = new Map<number, number>()
+  sorted.forEach((v, i) => index.set(v, i === 0 ? 0 : index.get(sorted[i - 1])! + (v - sorted[i - 1] > step / 2 ? 1 : 0)))
+  return index
+}
+
+/**
+ * Cards sit in a grid. Saved positions are read as columns and rows by how
+ * close they are, so a free-form layout keeps its order; a card falling on a
+ * taken cell goes under it. A card without a saved place goes level with a
+ * card it links to, a column before or after it, and with none saved, the
+ * whole grid is laid out. Empty rows and columns close up.
+ */
+export function gridCells(keys: string[], saved: Record<string, [number, number]>, edges: Pick<LinkEdge, "from" | "to">[] = []) {
+  const known = keys.filter((key) => saved[key])
+  const auto = known.length ? null : autoPositions(keys.map((key) => ({ key })), edges)
+  const at = (key: string) => saved[key] ?? auto![key]
+  const placedKeys = auto ? keys : known
+  const cols = bands(placedKeys.map((k) => at(k)[0]), COL)
+  const rows = bands(placedKeys.map((k) => at(k)[1]), ROW)
+  const taken = new Set<string>()
+  const cells = new Map<string, Cell>()
+  const put = (key: string, c: number, wanted: number) => {
+    let r = wanted
+    while (taken.has(`${c}:${r}`)) r++
+    taken.add(`${c}:${r}`)
+    cells.set(key, { c, r })
+  }
+  for (const key of [...placedKeys].sort((a, b) => at(a)[1] - at(b)[1] || at(a)[0] - at(b)[0])) {
+    put(key, cols.get(at(key)[0])!, rows.get(at(key)[1])!)
+  }
+  // Each pass places the cards linked to one already placed; the rest start a row of their own.
+  for (let left = keys.filter((key) => !cells.has(key)); left.length;) {
+    const next = left.filter((key) => {
+      const target = edges.find((e) => e.from === key && e.to !== key && cells.has(e.to))
+      const source = edges.find((e) => e.to === key && e.from !== key && cells.has(e.from))
+      const near = target ? cells.get(target.to)! : source ? cells.get(source.from)! : null
+      if (near) put(key, near.c + (target ? -1 : 1), near.r)
+      return !near
+    })
+    if (next.length === left.length) {
+      const bottom = Math.max(-1, ...[...cells.values()].map((cell) => cell.r)) + 1
+      put(next.shift()!, 0, bottom)
+    }
+    left = next
+  }
+  const used = (side: "c" | "r") => new Map([...new Set([...cells.values()].map((cell) => cell[side]))].sort((a, b) => a - b).map((v, i) => [v, i]))
+  const c = used("c"), r = used("r")
+  for (const [key, cell] of cells) cells.set(key, { c: c.get(cell.c)!, r: r.get(cell.r)! })
+  return cells
+}
+
+/**
+ * Columns by the longest path from an entry, so a chain reads left to right.
+ * Within a column, cards are ordered by the rows of their neighbours, which
+ * keeps lines from crossing, and sit level with them where there is room.
+ */
 export function autoPositions(nodes: Pick<LinkNode, "key">[], edges: Pick<LinkEdge, "from" | "to">[]) {
   const depth = new Map(nodes.map((n) => [n.key, 0]))
   // Relaxed at most once per node, which bounds a cycle.
@@ -168,16 +228,39 @@ export function autoPositions(nodes: Pick<LinkNode, "key">[], edges: Pick<LinkEd
     }
     if (!moved) break
   }
-  const tall = heights(nodes, edges)
-  const next = new Map<number, number>()
-  const out: Record<string, [number, number]> = {}
-  for (const n of nodes) {
-    const d = depth.get(n.key) ?? 0
-    const y = next.get(d) ?? PAD
-    next.set(d, y + tall.get(n.key)! + ROW - CARD_H)
-    out[n.key] = [PAD + d * COL, y]
+  const columns: string[][] = []
+  for (const n of nodes) (columns[depth.get(n.key)!] ??= []).push(n.key)
+  const row = new Map<string, number>()
+  for (const column of columns) column?.forEach((key, i) => row.set(key, i))
+  const links = edges.filter((e) => depth.has(e.from) && depth.has(e.to) && depth.get(e.from) !== depth.get(e.to))
+  // The mean row of a card's neighbours on one side, if it has any.
+  const centre = (key: string, side: "from" | "to") => {
+    const near = links.filter((e) => e[side === "from" ? "to" : "from"] === key).map((e) => row.get(e[side])!)
+    return near.length ? near.reduce((sum, r) => sum + r, 0) / near.length : null
   }
-  return out
+  const sweep = (side: "from" | "to", list: string[][]) => {
+    for (const column of list) {
+      if (!column) continue
+      const wanted = new Map(column.map((key) => [key, centre(key, side) ?? row.get(key)!]))
+      column.sort((a, b) => wanted.get(a)! - wanted.get(b)! || row.get(a)! - row.get(b)!)
+      column.forEach((key, i) => row.set(key, i))
+    }
+  }
+  for (let round = 0; round < 4; round++) {
+    sweep("from", columns)
+    sweep("to", [...columns].reverse())
+  }
+  // Placed column by column, level with the sources where the order allows.
+  for (const column of columns) {
+    let free = 0
+    for (const key of column ?? []) {
+      const wanted = centre(key, "from")
+      const r = Math.max(free, wanted === null ? free : Math.ceil(wanted - 0.5))
+      row.set(key, r)
+      free = r + 1
+    }
+  }
+  return Object.fromEntries(nodes.map((n) => [n.key, cellAt({ c: depth.get(n.key)!, r: row.get(n.key)! })]))
 }
 
 /** Follow the rule listening on the port each TCP hop reaches. */
@@ -282,77 +365,199 @@ export function totalOf(path: LinkEdge[]): { text: string; state: LinkState; ms:
   return { text: `≈ ${ms} ms`, state: states.includes("high") ? "high" : "ok", ms }
 }
 
-/**
- * Where each hop leaves and enters its cards. Hops sharing a card edge spread
- * along it, ordered by where they head, so they neither cross at the card nor
- * stack their labels.
- */
-function ports(edges: LinkEdge[], at: (key: string) => [number, number], tall: Map<string, number>) {
-  const spread = (side: "from" | "to", other: "from" | "to") => {
-    const groups = new Map<string, LinkEdge[]>()
-    for (const e of edges) groups.set(e[side], [...(groups.get(e[side]) ?? []), e])
-    const y = new Map<string, number>()
-    for (const [key, list] of groups) {
-      list.sort((a, b) => at(a[other])[1] - at(b[other])[1] || a.key.localeCompare(b.key))
-      const h = tall.get(key) ?? CARD_H
-      list.forEach((e, i) => y.set(e.key, at(key)[1] + (h * (i + 1)) / (list.length + 1)))
+type LinkRoute = { d: string; label: [number, number] }
+type Point = [number, number]
+
+/** A right-angled path through the given corners, rounded at each turn. */
+function polyline(points: Point[], radius = 10) {
+  const unique = points.filter((p, i) => i === 0 || p[0] !== points[i - 1][0] || p[1] !== points[i - 1][1])
+  const corners = unique.filter((p, i) => i === 0 || i === unique.length - 1 ||
+    !((unique[i - 1][0] === p[0] && p[0] === unique[i + 1][0]) || (unique[i - 1][1] === p[1] && p[1] === unique[i + 1][1])))
+  const step = (from: Point, to: Point) => (from[1] === to[1] ? ` H${to[0]}` : ` V${to[1]}`)
+  const length = (a: Point, b: Point) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1])
+  let d = `M${corners[0][0]},${corners[0][1]}`
+  let last = corners[0]
+  for (let i = 1; i < corners.length; i++) {
+    const [prev, p, next] = [corners[i - 1], corners[i], corners[i + 1]]
+    if (!next) {
+      d += step(last, p)
+      break
     }
-    return y
+    const r = Math.min(radius, length(prev, p) / 2, length(p, next) / 2)
+    const before: Point = [p[0] - Math.sign(p[0] - prev[0]) * r, p[1] - Math.sign(p[1] - prev[1]) * r]
+    const after: Point = [p[0] + Math.sign(next[0] - p[0]) * r, p[1] + Math.sign(next[1] - p[1]) * r]
+    d += `${step(last, before)} Q${p[0]},${p[1]} ${after[0]},${after[1]}`
+    last = after
   }
-  return { out: spread("from", "to"), in: spread("to", "from") }
+  return d
 }
 
-type LinkRoute = { d: string; label: [number, number]; right: number }
+/** 0, +1, −1, +2, −2… tracks from the middle. */
+const offset = (index: number) => (index % 2 ? 1 : -1) * Math.ceil(index / 2)
 
-/** A right-angled path with rounded corners, turning in the gutter before the target. */
-function route(ax: number, ay: number, bx: number, by: number): LinkRoute {
-  const mid = Math.max(ax + 24, bx - GAP / 2)
-  const label: [number, number] = [bx - Math.min(bx - ax, GAP) / 2, by]
-  const dy = by - ay
-  if (Math.abs(dy) < 1) return { d: `M${ax},${ay} H${bx}`, label, right: bx }
-  const r = Math.min(12, Math.abs(dy) / 2, mid - ax)
-  const s = Math.sign(dy)
-  return {
-    d: `M${ax},${ay} H${mid - r} Q${mid},${ay} ${mid},${ay + s * r} V${by - s * r} Q${mid},${by} ${mid + r},${by} H${bx}`,
-    label, right: bx,
+/** The lowest index not taken by an overlapping span. */
+function stack<T extends { from: number; to: number }>(spans: T[]) {
+  const placed: (T & { index: number })[] = []
+  for (const span of [...spans].sort((a, b) => a.from - b.from)) {
+    const taken = new Set(placed.filter((o) => span.from <= o.to + 4 && o.from <= span.to + 4).map((o) => o.index))
+    let index = 0
+    while (taken.has(index)) index++
+    placed.push({ ...span, index })
   }
+  return placed
 }
 
-/** Out of the bottom (or top) of one card and into the next one stacked under (or over) it. */
-function stackedRoute(ax: number, ay: number, bx: number, by: number): LinkRoute {
-  const mid = (ay + by) / 2
-  const dx = bx - ax
-  if (Math.abs(dx) < 1) return { d: `M${ax},${ay} V${by}`, label: [ax, mid], right: ax }
-  const sx = Math.sign(dx), sy = Math.sign(by - ay)
-  const r = Math.min(10, Math.abs(dx) / 2, Math.abs(by - ay) / 4)
-  return {
-    d: `M${ax},${ay} V${mid - sy * r} Q${ax},${mid} ${ax + sx * r},${mid} H${bx - sx * r} Q${bx},${mid} ${bx},${mid + sy * r} V${by}`,
-    label: [(ax + bx) / 2, mid],
-    right: Math.max(ax, bx),
+/**
+ * Lines between grid cells. Level cards are joined straight; others turn in
+ * the gutter, each turn on its own track. Hops from one card share a track and
+ * split there; hops into one card merge the same way. Hops past a column run in
+ * the channel between rows; hops to a card in the same column leave through its
+ * bottom or top, or round its right side when a card is in between; hops back
+ * to the left take lanes under every card. A label sits on a stretch of line
+ * that is the hop's own: by the arrow, else by the source, else on the turn.
+ */
+function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number) {
+  const left = (c: number) => PAD + c * COL
+  const right = (c: number) => left(c) + CARD_W
+  const top = (r: number) => PAD + r * ROW
+  const middle = (key: string) => top(cells.get(key)!.r) + CARD_H / 2
+  const taken = new Set([...cells.values()].map(({ c, r }) => `${c}:${r}`))
+  const kind = (s: Cell, t: Cell, e: LinkEdge) => {
+    if (e.from === e.to || t.c < s.c) return "back"
+    if (t.c === s.c) {
+      const [low, high] = [Math.min(s.r, t.r), Math.max(s.r, t.r)]
+      for (let r = low + 1; r < high; r++) if (taken.has(`${s.c}:${r}`)) return "side"
+      return "stacked"
+    }
+    if (t.r === s.r) {
+      let clear = true
+      for (let c = s.c + 1; c < t.c; c++) if (taken.has(`${c}:${s.r}`)) clear = false
+      if (clear) return "straight"
+    }
+    return t.c === s.c + 1 ? "bend" : "skip"
   }
-}
+  const lines = edges.filter((e) => cells.has(e.from) && cells.has(e.to)).map((e) => {
+    const s = cells.get(e.from)!, t = cells.get(e.to)!
+    return { e, s, t, kind: kind(s, t, e) }
+  })
+  const across = lines.filter((l) => l.kind === "straight" || l.kind === "bend" || l.kind === "skip")
+  const count = (side: "from" | "to", key: string) => across.filter((l) => l.e[side] === key).length
+  const fanIn = (l: (typeof lines)[number]) => count("to", l.e.to) > 1
+  const fanOut = (l: (typeof lines)[number]) => count("from", l.e.from) > 1
 
-/** Each return edge has its own labeled lane under the cards. */
-function returnRoute(
-  ax: number, ay: number, bx: number, by: number, lane: number,
-  sourceFraction: number, targetFraction: number, targetBottom: number,
-): LinkRoute {
-  const enterFromBelow = bx < PAD
-  const approach = enterFromBelow ? bx + CARD_W * targetFraction : bx - (10 + 18 * (1 - targetFraction))
-  // The label needs a full gutter even when two cards have been dragged close together.
-  const departure = Math.max(ax + 10 + 18 * sourceFraction, approach + GAP)
-  const arrival = enterFromBelow ? `V${targetBottom}` : `V${by} H${bx}`
-  return {
-    d: `M${ax},${ay} H${departure} V${lane} H${approach} ${arrival}`,
-    label: [(departure + approach) / 2, lane],
-    right: departure,
+  // A hop past a column crosses in the channel by its source row, toward the target.
+  const channelOf = (s: Cell, t: Cell) => (t.r > s.r || (t.r === s.r && s.r + 1 < rows) ? s.r + 1 : s.r)
+  const channels = stack(lines.filter((l) => l.kind === "skip").map((l) => ({
+    key: l.e.key, channel: channelOf(l.s, l.t), from: right(l.s.c), to: left(l.t.c),
+  })).sort((a, b) => a.channel - b.channel))
+  const channelY = new Map<string, number>()
+  for (const ch of new Set(channels.map((c) => c.channel))) {
+    for (const c of stack(channels.filter((o) => o.channel === ch))) {
+      channelY.set(c.key, top(ch) - (ROW - CARD_H) / 2 + offset(c.index) * TRACK)
+    }
   }
+
+  // The vertical runs in each gutter, merged by the card they split from or join at.
+  const runs = new Map<string, { gutter: number; from: number; to: number }>()
+  const run = (gutter: number, group: string, a: number, b: number) => {
+    const id = `${gutter}|${group}`
+    const known = runs.get(id)
+    runs.set(id, { gutter, from: Math.min(a, b, known?.from ?? Infinity), to: Math.max(a, b, known?.to ?? -Infinity) })
+    return id
+  }
+  // Many-to-many hops each keep a track of their own, which their label can sit on.
+  const into = (l: (typeof lines)[number]) =>
+    fanIn(l) && fanOut(l) ? `e:${l.e.key}` : fanIn(l) ? `i:${l.e.to}` : `o:${l.e.from}`
+  const turns = new Map<string, string[]>()
+  for (const l of lines) {
+    const ys = [middle(l.e.from), middle(l.e.to)]
+    if (l.kind === "bend") turns.set(l.e.key, [run(l.s.c, into(l), ys[0], ys[1])])
+    if (l.kind === "side") turns.set(l.e.key, [run(l.s.c, `s:${l.e.key}`, ys[0], ys[1])])
+    if (l.kind === "skip") {
+      const y = channelY.get(l.e.key)!
+      turns.set(l.e.key, [run(l.s.c, `o:${l.e.from}`, ys[0], y), run(l.t.c - 1, `i:${l.e.to}`, y, ys[1])])
+    }
+  }
+  const trackX = new Map<string, number>()
+  for (const gutter of new Set([...runs.values()].map((r) => r.gutter))) {
+    const here = [...runs].filter(([, r]) => r.gutter === gutter).map(([id, r]) => ({ id, ...r }))
+    for (const r of stack(here)) trackX.set(r.id, right(gutter) + GUTTER / 2 + offset(r.index) * TRACK)
+  }
+
+  const cardsBottom = top(Math.max(rows, 1) - 1) + CARD_H
+  // Same-column hops spread along the card edges they leave and enter.
+  const spread = new Map<string, number>()
+  for (const side of ["from", "to"] as const) {
+    const ends = new Map<string, LinkEdge[]>()
+    for (const l of lines) if (l.kind === "stacked") ends.set(l.e[side], [...(ends.get(l.e[side]) ?? []), l.e])
+    for (const [key, list] of ends) {
+      list.forEach((e, i) => spread.set(`${side}:${e.key}`, left(cells.get(key)!.c) + (CARD_W * (i + 1)) / (list.length + 1)))
+    }
+  }
+  let lanes = 0
+  let reach = 0
+  const draw = (points: Point[]) => {
+    reach = Math.max(reach, ...points.map(([x]) => x))
+    return polyline(points)
+  }
+  // Places along a stretch of line, from its middle outwards.
+  const along = (a: Point, b: Point, room = 30) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) < room ? []
+    : [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9].map((f): Point => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f])
+  const drafts: { e: LinkEdge; d: string; options: Point[] }[] = []
+  for (const l of lines) {
+    const { e, s, t } = l
+    const ay = middle(e.from), by = middle(e.to)
+    const ax = right(s.c), bx = left(t.c)
+    const byArrow: Point[] = fanIn(l) ? [] : [[bx - SLOT, by]]
+    const bySource: Point[] = fanOut(l) ? [] : [[ax + SLOT, ay]]
+    if (l.kind === "straight") {
+      drafts.push({ e, d: draw([[ax, ay], [bx, by]]), options: [...byArrow, ...bySource, ...along([ax + SLOT, ay], [bx - SLOT, by], 0)] })
+    } else if (l.kind === "bend") {
+      const x = trackX.get(turns.get(e.key)![0])!
+      drafts.push({ e, d: draw([[ax, ay], [x, ay], [x, by], [bx, by]]), options: [...byArrow, ...bySource, ...along([x, ay], [x, by]), [bx - SLOT, by], [ax + SLOT, ay]] })
+    } else if (l.kind === "skip") {
+      const [first, second] = turns.get(e.key)!.map((id) => trackX.get(id)!)
+      const y = channelY.get(e.key)!
+      drafts.push({ e, d: draw([[ax, ay], [first, ay], [first, y], [second, y], [second, by], [bx, by]]), options: along([first, y], [second, y], 0) })
+    } else if (l.kind === "side") {
+      const x = trackX.get(turns.get(e.key)![0])!
+      drafts.push({ e, d: draw([[ax, ay], [x, ay], [x, by], [ax, by]]), options: [...along([x, ay], [x, by]), [x, (ay + by) / 2]] })
+    } else if (l.kind === "stacked") {
+      const down = t.r > s.r
+      const sx = spread.get(`from:${e.key}`)!, tx = spread.get(`to:${e.key}`)!
+      const y1 = down ? top(s.r) + CARD_H : top(s.r), y2 = down ? top(t.r) : top(t.r) + CARD_H
+      drafts.push({ e, d: draw([[sx, y1], [sx, (y1 + y2) / 2], [tx, (y1 + y2) / 2], [tx, y2]]), options: [[(sx + tx) / 2, (y1 + y2) / 2]] })
+    } else {
+      // Back to the left, on a lane of its own under every card.
+      const lane = cardsBottom + LANE * ++lanes
+      const departure = ax + 16 + (lanes - 1) * 10
+      const approach = bx - 16 - (lanes - 1) * 10
+      // With no room left of the target, it is entered from below.
+      const below = approach < 8
+      const end = below ? left(t.c) + CARD_W / 2 - (lanes - 1) * 10 : approach
+      const tail: Point[] = below ? [[end, top(t.r) + CARD_H]] : [[end, by], [bx, by]]
+      drafts.push({ e, d: draw([[ax, ay], [departure, ay], [departure, lane], [end, lane], ...tail]), options: [[(departure + end) / 2, lane]] })
+    }
+  }
+  // Labels go where they cover no other, the most constrained first.
+  const labels: Point[] = []
+  const overlap = ([x, y]: Point) =>
+    labels.reduce((sum, [ox, oy]) => sum + Math.max(0, 72 - Math.abs(x - ox)) * Math.max(0, 24 - Math.abs(y - oy)), 0)
+  const label = new Map<string, Point>()
+  for (const { e, options } of [...drafts].sort((a, b) => a.options.length - b.options.length)) {
+    // Failing a clear place, the least covered one.
+    const spot = options.find((o) => overlap(o) === 0) ?? options.reduce((a, b) => (overlap(b) < overlap(a) ? b : a))
+    labels.push(spot)
+    label.set(e.key, spot)
+  }
+  const paths: ({ e: LinkEdge } & LinkRoute)[] = drafts.map(({ e, d }) => ({ e, d, label: label.get(e.key)! }))
+  return { paths, right: reach, bottom: cardsBottom + LANE * lanes }
 }
 
 // ---- canvas ----
 
 type Drag = { pointer: number } & (
-  | { kind: "move"; key: string; dx: number; dy: number; startX: number; startY: number }
+  | { kind: "move"; key: string; dx: number; dy: number; startX: number; startY: number; x: number; y: number; moved: boolean }
   | { kind: "connect"; from: string; x: number; y: number }
 )
 
@@ -361,6 +566,7 @@ const focusClass = "focus-visible:z-20 focus-visible:outline-2 focus-visible:out
 export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddress = false, editing = false, selected = null, onSelect, onMove, onConnect }: {
   nodes: LinkNode[]
   edges: LinkEdge[]
+  /** Saved card positions; cards without one are placed by the canvas. */
   positions: Record<string, [number, number]>
   flag: (country: string) => React.ReactNode
   measurers?: readonly MeasuringNode[]
@@ -368,7 +574,8 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
   editing?: boolean
   selected?: string | null
   onSelect?: (key: string | null) => void
-  onMove?: (key: string, at: [number, number]) => void
+  /** Every card's place after a drop, so the whole grid is saved as drawn. */
+  onMove?: (positions: Record<string, [number, number]>) => void
   onConnect?: (from: string, to: string) => void
 }) {
   const marker = useId()
@@ -380,38 +587,46 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
     document.addEventListener("fullscreenchange", change)
     return () => document.removeEventListener("fullscreenchange", change)
   }, [])
+  // The drawing is centred in whatever room the frame has.
+  const [room, setRoom] = useState<[number, number]>([0, 0])
+  useEffect(() => {
+    const element = frame.current
+    if (!element || typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(() => setRoom([element.clientWidth, element.clientHeight]))
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
   const [drag, setDrag] = useState<Drag | null>(null)
   const [hover, setHover] = useState<string | null>(null)
   const moved = useRef(false)
-  const position = (key: string) => positions[key] ?? [PAD, PAD]
+  const placed = gridCells(nodes.map((n) => n.key), positions, edges)
+  const columns = Math.max(1, ...[...placed.values()].map((cell) => cell.c + 1)) + (editing ? 1 : 0)
+  const rows = Math.max(1, ...[...placed.values()].map((cell) => cell.r + 1)) + (editing ? 1 : 0)
+  // While a card is dragged, it shows where it would land and what it would swap with.
+  const target = drag?.kind === "move" && drag.moved ? {
+    c: Math.min(columns - 1, Math.max(0, Math.round((drag.x - drag.dx - PAD) / COL))),
+    r: Math.min(rows - 1, Math.max(0, Math.round((drag.y - drag.dy - PAD) / ROW))),
+  } : null
+  const cells = new Map(placed)
+  if (drag?.kind === "move" && target && placed.has(drag.key)) {
+    const other = [...placed].find(([key, cell]) => key !== drag.key && cell.c === target.c && cell.r === target.r)
+    if (other) cells.set(other[0], placed.get(drag.key)!)
+    cells.set(drag.key, target)
+  }
+  const at = (key: string) => cellAt(cells.get(key) ?? { c: 0, r: 0 })
   // Viewing, parallel hops share a line; editing keeps each one to pick.
   const groups = editing ? edges.map((e) => [e]) : bundles(edges)
   // A line keeps its first hop's key as states change; it shows the worst hop.
   const drawn = groups.map((group) => ({ ...lead(group), key: group[0].key }))
   const members = new Map(drawn.map((e, i) => [e.key, groups[i]]))
-  const tall = heights(nodes, drawn)
-  const cardsRight = Math.max(0, ...nodes.map((n) => position(n.key)[0] + CARD_W))
-  const cardsBottom = Math.max(0, ...nodes.map((n) => position(n.key)[1] + tall.get(n.key)!))
-  // Too close side by side, a card clearly under or over the other is reached
-  // through its top or bottom; only the rest take a lane under every card.
-  const endpoints = drawn.map((e) => {
-    const ax = position(e.from)[0] + CARD_W
-    const bx = position(e.to)[0]
-    const detour = bx - ax < DIRECT_GAP
-    const fromTop = position(e.from)[1], toTop = position(e.to)[1]
-    const below = toTop - (fromTop + tall.get(e.from)!) >= STACK_GAP
-    const above = fromTop - (toTop + tall.get(e.to)!) >= STACK_GAP
-    const stacked: "down" | "up" | null = !detour ? null : below ? "down" : above ? "up" : null
-    return { e, ax, bx, detour, stacked }
-  })
-  const returnLanes = endpoints.filter((edge) => edge.detour && !edge.stacked).length
-  const contentHeight = cardsBottom + returnLanes * LANE + PAD
-  const height = Math.max(editing ? 220 : 160, contentHeight)
-  const inset = editing ? 0 : (height - contentHeight) / 2
-  const at = (key: string): [number, number] => {
-    const [x, y] = position(key)
-    return [x, y + inset]
-  }
+  const { paths, right, bottom } = routeLines(drawn, cells, rows)
+  // The worst hops are drawn last, over any line they share a stretch with.
+  const painted = [...paths].sort((a, b) => RANK[hopState(a.e)] - RANK[hopState(b.e)])
+  const contentWidth = Math.max(PAD + columns * COL - GUTTER, right) + PAD
+  const contentHeight = bottom + PAD
+  const width = Math.max(contentWidth, room[0])
+  const height = Math.max(contentHeight, full ? room[1] : editing ? 360 : 300)
+  const shift: [number, number] = [Math.round((width - contentWidth) / 2), Math.round((height - contentHeight) / 2)]
   // Outside editing, keep the chains under the pointer, else the selected ones, in the foreground.
   const routes = editing ? [] : chains(edges)
   const focus = editing ? null : hover ?? selected
@@ -419,47 +634,13 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
   const lit = focus ? new Set(focused.flatMap(({ key }) => [...through(routes, edges, key).keys])) : null
   const dim = (key: string) => lit !== null && !(members.get(key) ?? [{ key }]).some((e) => lit.has(e.key))
   const picked = (key: string) => (members.get(key) ?? []).some((e) => e.key === selected)
+  /** The pointer in drawing coordinates. */
   const point = (e: React.PointerEvent) => {
     const r = ref.current!.getBoundingClientRect()
     return [e.clientX - r.left, e.clientY - r.top] as const
   }
-  const y = ports(endpoints.filter((edge) => !edge.stacked).map(({ e }) => e), at, tall)
-  // Stacked hops spread along the card edges they leave and enter.
-  const spread = new Map<string, number>()
-  for (const side of ["from", "to"] as const) {
-    const groups = new Map<string, LinkEdge[]>()
-    for (const { e, stacked } of endpoints) if (stacked) groups.set(e[side], [...(groups.get(e[side]) ?? []), e])
-    for (const [key, list] of groups) {
-      list.sort((a, b) => position(a[side === "from" ? "to" : "from"])[0] - position(b[side === "from" ? "to" : "from"])[0])
-      list.forEach((e, i) => spread.set(`${side}:${e.key}`, position(key)[0] + (CARD_W * (i + 1)) / (list.length + 1)))
-    }
-  }
-  let lane = cardsBottom + inset
-  const paths: ({ e: LinkEdge } & LinkRoute)[] = []
-  for (const { e, ax, bx, detour, stacked } of endpoints) {
-    if (stacked) {
-      const fromTop = at(e.from)[1], toTop = at(e.to)[1]
-      const down = stacked === "down"
-      paths.push({ e, ...stackedRoute(
-        spread.get(`from:${e.key}`)!, down ? fromTop + tall.get(e.from)! : fromTop,
-        spread.get(`to:${e.key}`)!, down ? toTop : toTop + tall.get(e.to)!,
-      ) })
-      continue
-    }
-    const ay = y.out.get(e.key)!, by = y.in.get(e.key)!
-    if (!detour) {
-      paths.push({ e, ...route(ax, ay, bx, by) })
-      continue
-    }
-    lane += LANE
-    const sourceTop = at(e.from)[1], targetTop = at(e.to)[1]
-    const fromHeight = tall.get(e.from)!, toHeight = tall.get(e.to)!
-    paths.push({
-      e,
-      ...returnRoute(ax, ay, bx, by, lane, (ay - sourceTop) / fromHeight, (by - targetTop) / toHeight, targetTop + toHeight),
-    })
-  }
-  const width = Math.max(cardsRight, ...paths.map(({ right }) => right)) + PAD
+  const free = editing ? Array.from({ length: columns * rows }, (_, i) => ({ c: i % columns, r: Math.floor(i / columns) }))
+    .filter(({ c, r }) => ![...cells.values()].some((cell) => cell.c === c && cell.r === r)) : []
   const names = new Map(nodes.map((n) => [n.key, n.name]))
   const sources = new Map([...nodes, ...measurers].map((n) => [n.id, n]))
   const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -469,6 +650,9 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
   })
   function up(e: React.PointerEvent) {
     if (!drag || drag.pointer !== e.pointerId) return
+    if (drag.kind === "move" && target) {
+      onMove?.(Object.fromEntries([...cells].map(([key, cell]) => [key, cellAt(cell)])))
+    }
     if (drag.kind === "connect") {
       const target = document.elementsFromPoint(e.clientX, e.clientY)
         .map((element) => element.closest<HTMLElement>("[data-card]"))
@@ -509,39 +693,48 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
           </button>
         )}
         <div
-          ref={ref}
           className="relative min-w-full select-none"
           style={{ width, height, background: BACKDROP }}
           onPointerMove={(e) => {
             if (!drag || drag.pointer !== e.pointerId) return
             const [x, y] = point(e)
-            if (drag.kind === "move") {
-              if (!moved.current && Math.hypot(x - drag.startX, y - drag.startY) < 5) return
-              moved.current = true
-              onMove?.(drag.key, [Math.max(0, Math.round(x - drag.dx)), Math.max(0, Math.round(y - drag.dy))])
-            } else setDrag({ ...drag, x, y })
+            if (drag.kind === "move" && !moved.current && Math.hypot(x - drag.startX, y - drag.startY) < 5) return
+            if (drag.kind === "move") moved.current = true
+            setDrag({ ...drag, x, y, ...(drag.kind === "move" ? { moved: true } : {}) })
           }}
           onPointerUp={up}
           onPointerCancel={(e) => {
             if (drag?.pointer === e.pointerId) setDrag(null)
           }}
           onClick={(e) => {
-            if (e.target === e.currentTarget) onSelect?.(null)
+            if (e.target === e.currentTarget || e.target === ref.current) onSelect?.(null)
           }}
         >
-          <svg aria-hidden="true" className="pointer-events-none absolute inset-0" width={width} height={height}>
+        <div ref={ref} className="absolute" style={{ left: shift[0], top: shift[1], width: contentWidth, height: contentHeight }}>
+          <svg aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-visible" width={contentWidth} height={contentHeight}>
             <defs>
               {(Object.keys(STROKE) as LinkState[]).map((state) => (
                 <marker key={state} id={`${marker}-${state}`} viewBox="0 0 8 8" refX={7} refY={4} markerWidth={6} markerHeight={6} orient="auto">
                   <path d="M0,0 L8,4 L0,8 z" fill={STROKE[state]} />
                 </marker>
               ))}
-              <filter id={`${marker}-glow`} x="-20%" y="-50%" width="140%" height="200%">
+              {/* In drawing units: a level line has no height for a relative region to grow from. */}
+              <filter id={`${marker}-glow`} filterUnits="userSpaceOnUse" x={0} y={0} width={contentWidth} height={contentHeight}>
                 <feGaussianBlur stdDeviation="2.5" result="blur" />
                 <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
               </filter>
             </defs>
-            {paths.map(({ e, d }) => {
+            {free.map(({ c, r }) => {
+              const [x, y] = cellAt({ c, r })
+              const aimed = target?.c === c && target.r === r
+              return <rect key={`${c}:${r}`} x={x + 0.5} y={y + 0.5} width={CARD_W - 1} height={CARD_H - 1} rx={12}
+                fill={aimed ? "#38bdf814" : "none"} stroke={aimed ? "#7dd3fc" : "#334155"} strokeDasharray="4 5" opacity={aimed ? 1 : 0.6} />
+            })}
+            {drag?.kind === "move" && target && (() => {
+              const [x, y] = cellAt(target)
+              return <rect x={x + 0.5} y={y + 0.5} width={CARD_W - 1} height={CARD_H - 1} rx={12} fill="#38bdf814" stroke="#7dd3fc" strokeDasharray="4 5" />
+            })()}
+            {painted.map(({ e, d }) => {
               const state = hopState(e)
               const alarm = state === "down" || state === "high"
               return (
@@ -560,11 +753,13 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
             })}
             {drag?.kind === "connect" && (() => {
               const [x, y] = at(drag.from)
-              return <path d={`M${x + CARD_W},${y + tall.get(drag.from)! / 2} L${drag.x},${drag.y}`} stroke="#7dd3fc" strokeDasharray="4 4" />
+              return <path d={`M${x + CARD_W},${y + CARD_H / 2} L${drag.x},${drag.y}`} stroke="#7dd3fc" strokeDasharray="4 4" />
             })()}
           </svg>
           {nodes.map((n) => {
-            const [x, y] = at(n.key)
+            // A dragged card follows the pointer; its cell shows where it lands.
+            const held = drag?.kind === "move" && drag.key === n.key && target !== null
+            const [x, y] = held ? [drag.x - drag.dx, drag.y - drag.dy] : at(n.key)
             const look = KINDS[n.kind]
             const Icon = look.icon
             const into = edges.filter((e) => e.to === n.key).map(hopState)
@@ -577,7 +772,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
             const Tag = onSelect ? "button" : "div"
             const movable = editing && onMove
             return (
-              <div key={n.key} data-card={n.key} className="absolute focus-within:z-20" style={{ left: x, top: y, width: CARD_W, height: tall.get(n.key) }}
+              <div key={n.key} data-card={n.key} className={`absolute focus-within:z-20 ${held ? "z-20 opacity-90 drop-shadow-2xl" : ""}`} style={{ left: x, top: y, width: CARD_W, height: CARD_H }}
                 {...hovering(n.key)}>
                 <Tag
                   type={onSelect ? "button" : undefined}
@@ -586,7 +781,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
                   className={`relative flex size-full items-center gap-2.5 border px-3 text-left text-slate-100 transition-opacity ${n.kind === "origin" ? "pl-2.5" : "rounded-xl"} ${dim(n.key) ? "opacity-40" : ""} ${n.kind === "target" ? "border-dashed" : ""} ${movable ? "touch-none cursor-grab active:cursor-grabbing" : onSelect ? "cursor-pointer" : ""} ${focusClass}`}
                   style={{
                     // A pill-ended start; a "full" radius would shrink the right corners with it.
-                    borderRadius: n.kind === "origin" ? `${(tall.get(n.key) ?? CARD_H) / 2}px 12px 12px ${(tall.get(n.key) ?? CARD_H) / 2}px` : undefined,
+                    borderRadius: n.kind === "origin" ? `${CARD_H / 2}px 14px 14px ${CARD_H / 2}px` : undefined,
                     borderColor: border,
                     background: `linear-gradient(135deg, ${look.color}29, transparent 65%), #0b1220`,
                     boxShadow: `inset 0 1px 0 #ffffff0d, ${glow}`,
@@ -599,7 +794,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
                     if (!movable) return
                     const [px, py] = point(e)
                     e.currentTarget.setPointerCapture(e.pointerId)
-                    setDrag({ kind: "move", pointer: e.pointerId, key: n.key, dx: px - x, dy: py - y, startX: px, startY: py })
+                    setDrag({ kind: "move", pointer: e.pointerId, key: n.key, dx: px - x, dy: py - y, startX: px, startY: py, x: px, y: py, moved: false })
                   }}
                 >
                   {(failing > 0 || slow > 0) && !editing && (
@@ -682,10 +877,10 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
             const edge = paths.find((p) => p.e.key === hover)
             const node = nodes.find((n) => n.key === hover)
             const [ax, ay] = edge ? edge.label : node ? [at(node.key)[0] + CARD_W + 10, at(node.key)[1]] : [0, 0]
-            const below = ay < height / 2
+            const below = ay + shift[1] < height / 2
             return (edge || node) && (
               <div role="tooltip" className="pointer-events-none absolute z-30 w-max max-w-md rounded-lg border border-slate-600 bg-slate-900/95 px-3 py-2 text-xs leading-6 text-slate-200 shadow-2xl"
-                style={{ left: Math.max(8, Math.min(ax - (edge ? 40 : 0), width - 456)), ...(below ? { top: ay + (edge ? 14 : 0) } : { bottom: height - ay + 14 }) }}>
+                style={{ left: Math.max(8 - shift[0], Math.min(ax - (edge ? 40 : 0), width - shift[0] - 456)), ...(below ? { top: ay + (edge ? 14 : 0) } : { bottom: contentHeight - ay + 14 }) }}>
                 {edge ? members.get(edge.e.key)!.map((m, i) => (
                   <div key={m.key} className={i ? "mt-1.5 border-t border-slate-700 pt-1.5" : ""}>
                     <HopTip e={m} names={names} source={sources.get(m.measurer)} titled={i === 0} />
@@ -695,6 +890,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
               </div>
             )
           })()}
+        </div>
         </div>
       </div>
     </div>
@@ -779,7 +975,6 @@ function CardTip({ n, routes, names, showAddress }: {
 /** One line of headline figures. */
 export function Stats({ edges, paths }: { edges: LinkEdge[]; paths: LinkEdge[][] }) {
   const totals = paths.map(totalOf)
-  const timed = totals.flatMap((t) => (t.ms === null ? [] : [t.ms]))
   const states = edges.map(hopState)
   const bad = states.filter((s) => s === "down" || s === "high").length
   const unknown = states.filter((s) => s === "unknown").length
@@ -788,10 +983,6 @@ export function Stats({ edges, paths }: { edges: LinkEdge[]; paths: LinkEdge[][]
     <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1 text-sm">
       <span title="各跳都有实际起点的测量，且未达到异常阈值">
         <b className="text-lg font-semibold tabular-nums">{totals.filter((t) => t.state === "ok").length}</b><span className={muted}>/{paths.length} 条链路正常</span>
-      </span>
-      <span title="有完整逐跳数据的线路，各段延迟中位数相加后再取平均">
-        <b className="text-lg font-semibold tabular-nums">{timed.length ? Math.round(timed.reduce((a, b) => a + b, 0) / timed.length) : "—"}</b>
-        <span className={muted}> ms 估算均值</span>
       </span>
       <span>
         <b className={`text-lg font-semibold tabular-nums ${bad ? "text-red-600 dark:text-red-400" : ""}`}>{bad}</b>

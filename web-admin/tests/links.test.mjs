@@ -17,7 +17,7 @@ const vite = await createServer({
 })
 
 try {
-  const { autoPositions, awaitingMeasurer, bundleOf, bundles, drawnNodes, Canvas, CARD_W, chains, handshake, latencyText, Stats, through, totalOf, usesAlternateMeasurer, validTcpPort } =
+  const { autoPositions, awaitingMeasurer, bundleOf, bundles, drawnNodes, Canvas, CARD_H, CARD_W, cellAt, chains, COL, gridCells, PAD, ROW, handshake, latencyText, Stats, through, totalOf, usesAlternateMeasurer, validTcpPort } =
     await vite.ssrLoadModule("/src/features/links/LinkCanvas.tsx")
   for (const port of [1, 443, 65535]) assert.equal(validTcpPort(port), true)
   for (const port of [0, -1, 65536, 22.5, NaN, Infinity]) assert.equal(validTcpPort(port), false)
@@ -74,7 +74,7 @@ try {
 
   const stats = renderToStaticMarkup(createElement(Stats, { edges: [disabled], paths: [[disabled]] })).replace(/<[^>]+>/g, "")
   assert.match(stats, /0\/1 条链路正常/)
-  assert.match(stats, /— ms 估算均值/)
+  assert.doesNotMatch(stats, /估算均值/)
   assert.match(stats, /1 段异常/)
 
   const nodes = [
@@ -164,9 +164,13 @@ try {
   ))
   // Editing keeps every hop to pick; viewing draws parallel ones as one line.
   const drawPair = (placed, edges, editing = true) => renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: pair, positions: placed, edges, editing }))
-  const detours = (markup) => Array.from(markup.matchAll(/ d="M[\d.,]+ H([\d.]+) V([\d.]+) H([\d.]+) V([\d.]+)(?: H[\d.]+)?"/g),
-    ([, departure, lane, approach, arrival]) => [Number(departure), Number(lane), Number(approach), Number(arrival)])
-  const canvasSize = (markup) => markup.match(/<svg[^>]*class="pointer-events-none absolute inset-0" width="(\d+)" height="(\d+)"/).slice(1).map(Number)
+  // A line's turns are the control points of its rounded corners.
+  const lines = (markup) => Array.from(markup.matchAll(/<path d="(M[^"]+)" fill="none"/g), ([, d]) => d)
+  const turns = (d) => Array.from(d.matchAll(/Q([\d.-]+),([\d.-]+)/g), ([, x, y]) => [Number(x), Number(y)])
+  // A return turns down, along its lane, and up again: [departure, lane, approach, arrival].
+  const detours = (markup) => lines(markup).map(turns).filter((t) => t.length === 4 && t[1][1] === t[2][1] && t[1][1] > t[0][1])
+    .map(([[departure], [, lane], [approach], [, arrival]]) => [departure, lane, approach, arrival])
+  const canvasSize = (markup) => markup.match(/<svg[^>]*class="pointer-events-none absolute inset-0 overflow-visible" width="(\d+)" height="(\d+)"/).slice(1).map(Number)
   const routes = drawPair(positions, bidirectional)
   const rows = labelRows(routes)
   assert.ok(positions["n:2"][0] - positions["n:1"][0] - CARD_W >= 100, "the normal gutter fits a latency, loss and warning")
@@ -191,20 +195,40 @@ try {
   const kept = drawnNodes([...pair, { ...pair[0], key: "n:3", id: 3 }, { ...pair[0], key: "x:site", kind: "external" }], [forward], [ignoredHop, { ...ignoredHop, to: "x:site" }])
   assert.deepEqual(kept.map((n) => n.key), ["n:1", "n:2", "x:site"], "a card left with only ignored hops is not drawn; an external stays")
 
-  // A position saved at the canvas origin needs room even when the adjacent cards are nearly touching.
-  const close = drawPair({ "n:1": [0, 36], "n:2": [196, 36] }, [forward, reverse])
-  const closeReturns = detours(close)
-  const [closeWidth, closeHeight] = canvasSize(close)
-  assert.equal(closeReturns.length, 2)
-  assert.ok(closeReturns.every(([departure, lane, approach, arrival]) =>
-    departure - approach >= 100 && departure < closeWidth && approach >= 0 && lane > arrival && lane + 12 <= closeHeight))
-  // A card dragged under its source is entered from the top, not through a lane under every card.
-  const stackedMarkup = drawPair({ "n:1": [36, 36], "n:2": [80, 160] }, [forward], false)
-  const [, stackedPath] = stackedMarkup.match(/<path d="(M[^"]+)" fill="none"/)
-  assert.match(stackedPath, /^M[\d.]+,84 V/, "it leaves the source through its bottom")
-  assert.match(stackedPath, / V160$/, "and enters the target at its top")
-  assert.equal(detours(stackedMarkup).length, 0)
-  assert.equal(detours(drawPair({ "n:1": [36, 36], "n:2": [80, 60] }, [forward])).length, 1, "side by side, it still takes a lane")
+  // Saved positions are read as grid cells: nearly touching cards side by side share a
+  // column, so the second goes under the first and is reached through the bottom.
+  const close = drawPair({ "n:1": [0, 36], "n:2": [196, 36] }, [forward], false)
+  const [closePath] = lines(close)
+  assert.match(closePath, new RegExp(`^M[\\d.]+,${PAD + CARD_H} V`), "it leaves the source through its bottom")
+  assert.match(closePath, new RegExp(` V${PAD + ROW}$`), "and enters the target at its top")
+  assert.equal(detours(close).length, 0)
+  // Level cards in neighbouring columns are joined by one straight line.
+  assert.deepEqual(lines(drawPair({ "n:1": [36, 36], "n:2": [420, 40] }, [forward], false)),
+    [`M${PAD + CARD_W},${PAD + CARD_H / 2} H${PAD + COL}`])
+
+  // The user's chain: a start and Po0 into two entries, which forward to two landings.
+  const chain = ["l:3", "n:24", "n:17", "n:21", "n:10", "n:9"].map((key) => ({ key }))
+  const link = (from, to) => ({ from, to })
+  const chainEdges = [link("l:3", "n:17"), link("l:3", "n:21"), link("n:24", "n:21"), link("n:17", "n:10"), link("n:21", "n:10"), link("n:21", "n:9")]
+  const cellOf = (placed) => Object.fromEntries([...placed].map(([key, { c, r }]) => [key, `${c}:${r}`]))
+  const expected = { "l:3": "0:0", "n:24": "0:1", "n:17": "1:0", "n:21": "1:1", "n:10": "2:0", "n:9": "2:1" }
+  assert.deepEqual(cellOf(gridCells(chain.map((n) => n.key), {}, chainEdges)), expected,
+    "cards are ordered by their neighbours, so lines run level where they can")
+  // A layout saved before the grid keeps its arrangement; an unsaved start goes beside its entry.
+  const legacy = { "n:10": [734, 34], "n:17": [333, 35], "n:21": [342, 278], "n:24": [29, 289], "n:9": [767, 310] }
+  assert.deepEqual(cellOf(gridCells(chain.map((n) => n.key), legacy, chainEdges)), expected)
+  // Two cards falling on one cell are kept apart.
+  assert.deepEqual(cellOf(gridCells(["a", "b"], { a: cellAt({ c: 0, r: 0 }), b: [PAD + 10, PAD + 10] })), { a: "0:0", b: "0:1" })
+  const chainNodes = chain.map(({ key }) => ({ ...nodes[0], key, id: undefined, name: key }))
+  const chainHops = chainEdges.map(({ from, to }, i) => hop(`c${i}`, from, to, 443, 1000 + i))
+  const chainMarkup = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: chainNodes, edges: chainHops, positions: legacy }))
+  const level = lines(chainMarkup).filter((d) => /^M[\d.]+,[\d.]+ H[\d.]+$/.test(d))
+  assert.equal(level.length, 4, "every hop between level cards is straight")
+  assert.equal(lines(chainMarkup).filter((d) => turns(d).length === 2).length, 2, "the rest turn once")
+  const labelSpots = Array.from(chainMarkup.matchAll(/style="left:([\d.]+)px;top:([\d.]+)px;color/g), ([, x, y]) => [Number(x), Number(y)])
+  assert.equal(labelSpots.length, chainHops.length)
+  assert.ok(labelSpots.every(([x, y], i) => labelSpots.every(([ox, oy], j) => i === j || Math.abs(x - ox) >= 72 || Math.abs(y - oy) >= 24)),
+    "no label covers another")
 
   // Chosen latency monitors start chains at the entries running them.
   const card = (key, name, kind = "node") => ({ key, id: kind === "node" ? Number(key.slice(2)) : undefined, kind, name, address: "", label: "", country: "", managed: false, services: [] })

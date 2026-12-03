@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Globe, X } from "lucide-react"
 
 import {
-  autoPositions, bundleOf, Canvas, chains, drawnNodes, edgeNotices, handshake, latencyText, measurementName, MODULES, region,
+  bundleOf, Canvas, chains, drawnNodes, edgeNotices, handshake, latencyText, measurementName, MODULES, region,
   Stats, TONE, usesAlternateMeasurer, type LinkEdge, type LinkNode, type MeasuringNode,
 } from "@/components/LinkCanvas"
 import { FLAGS } from "@/components/NodeCard"
@@ -123,10 +123,6 @@ export function Links({ onSessionExpired, measurers = [] }: { onSessionExpired: 
     void load()
     return () => { live = false; clearTimeout(timer) }
   }, [onSessionExpired])
-  const positions = useMemo(
-    () => (graph ? { ...autoPositions(graph.nodes, graph.edges), ...graph.layout.positions } : {}),
-    [graph],
-  )
   const paths = useMemo(() => (graph ? chains(graph.edges) : []), [graph])
 
   if (!graph) return error ? <p className="py-16 text-center text-sm text-destructive">{error}</p> : <Skeleton className="h-96" />
@@ -141,7 +137,7 @@ export function Links({ onSessionExpired, measurers = [] }: { onSessionExpired: 
       <div title={`每段由测量节点做 TCP 握手，每 ${graph.interval} 秒一次，取近 ${graph.window / 60} 分钟中位数`}>
         <Stats edges={graph.edges} paths={paths} />
       </div>
-      <Canvas nodes={graph.nodes} edges={graph.edges} positions={positions} flag={flag} measurers={measurers} selected={shown}
+      <Canvas nodes={graph.nodes} edges={graph.edges} positions={graph.layout.positions} flag={flag} measurers={measurers} selected={shown}
         onSelect={(key) => {
           setSelected(key)
           if (key) requestAnimationFrame(() => detail.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }))

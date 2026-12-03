@@ -10,7 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { ConfirmDialog, Field } from "@/features/shared/controls"
 import { api, ApiError, type Node } from "@/lib/api"
 import {
-  autoPositions, bundleOf, Canvas, chains, drawnNodes, edgeNotices, handshake, latencyText, measurementName, MODULES, Stats, TONE,
+  bundleOf, Canvas, chains, drawnNodes, edgeNotices, handshake, latencyText, measurementName, MODULES, Stats, TONE,
   usesAlternateMeasurer, validTcpPort,
   type LinkEdge, type LinkNode,
 } from "./LinkCanvas"
@@ -632,8 +632,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
     if (!graph) return null
     const shown = draft ? merged(graph, draft, availableNodes) : { nodes: drawnNodes(graph.nodes, graph.edges, graph.ignored), edges: graph.edges }
     const layout = draft ?? graph.layout
-    const positions = { ...autoPositions(shown.nodes, shown.edges), ...layout.positions }
-    return { nodes: shown.nodes, edges: shown.edges, positions }
+    return { nodes: shown.nodes, edges: shown.edges, positions: layout.positions }
   }, [graph, draft, availableNodes])
   const paths = useMemo(() => (view && !draft ? chains(view.edges) : []), [view, draft])
 
@@ -929,7 +928,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
                 setSelected(key)
                 if (key) requestAnimationFrame(() => detail.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }))
               }}
-              onMove={canvasEditing ? (key, at) => setDraft((current) => current && ({ ...current, positions: { ...current.positions, [key]: at } })) : undefined}
+              onMove={canvasEditing ? (placed) => setDraft((current) => current && ({ ...current, positions: { ...current.positions, ...placed } })) : undefined}
               onConnect={canvasEditing ? beginEdge : undefined}
             />
           </div>
