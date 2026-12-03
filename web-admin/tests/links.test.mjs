@@ -217,6 +217,11 @@ try {
   // A layout saved before the grid keeps its arrangement; an unsaved start goes beside its entry.
   const legacy = { "n:10": [734, 34], "n:17": [333, 35], "n:21": [342, 278], "n:24": [29, 289], "n:9": [767, 310] }
   assert.deepEqual(cellOf(gridCells(chain.map((n) => n.key), legacy, chainEdges)), expected)
+  // Several starts into one entry lead the layout; another chain runs level beneath them.
+  const tested = ["n:24", "n:17", "n:21", "n:10", "n:9", "l:1", "l:3", "l:5"]
+  const testedEdges = [link("l:1", "n:17"), link("l:3", "n:17"), link("l:5", "n:17"), link("n:24", "n:21"), link("n:17", "n:10"), link("n:21", "n:10"), link("n:21", "n:9")]
+  assert.deepEqual(cellOf(gridCells(tested, {}, testedEdges)),
+    { "l:1": "0:0", "l:3": "0:1", "l:5": "0:2", "n:24": "0:3", "n:17": "1:1", "n:21": "1:3", "n:10": "2:1", "n:9": "2:3" })
   // Two cards falling on one cell are kept apart.
   assert.deepEqual(cellOf(gridCells(["a", "b"], { a: cellAt({ c: 0, r: 0 }), b: [PAD + 10, PAD + 10] })), { a: "0:0", b: "0:1" })
   const chainNodes = chain.map(({ key }) => ({ ...nodes[0], key, id: undefined, name: key }))
@@ -247,6 +252,13 @@ try {
   const startCanvas = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: seen, edges: all, positions: autoPositions(seen, all) }))
   assert.match(startCanvas, /aria-label="广州移动 → 入口 · 延迟监控 · 由 入口 测量 · TCP 握手正常 · 中位 30 ms"/)
   assert.match(startCanvas, /<span>30 ms<\/span>/)
+  assert.doesNotMatch(startCanvas, />代</, "an entry measuring its own start hop is not marked")
+  // A start linked to a node that cannot be reached from the region is measured by a stand-in.
+  const borrowed = { ...hop("p:7:3", "l:7", "n:3", 0), auto: false, measurer: 4, ping: { task: 7, interval: 60, linked: true }, latency: 30 }
+  const standIn = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: seen, edges: [borrowed, ...route], positions: autoPositions(seen, [borrowed, ...route]) }))
+  assert.match(standIn, /aria-label="广州移动 → 落地 · 延迟监控 · 由 备用落地 代测/)
+  assert.match(standIn, /title="由其他节点代测"[^>]*>代</)
+  assert.deepEqual(drawnNodes(seen, route).map((n) => n.key), ["n:1", "n:2", "n:3", "n:4"], "a start without hops is not drawn")
   const lit = through(started, all, "l:7")
   assert.deepEqual(lit.paths.map((p) => p[0].key), ["p:7:1", "p:7:1"])
   assert.ok(["n:1", "n:2", "n:3", "n:4"].every((key) => lit.keys.has(key)) && !lit.keys.has("l:8"))

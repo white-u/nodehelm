@@ -111,6 +111,21 @@ pub struct Layout {
     /// nor alerted on.
     #[serde(default)]
     ignored: Vec<String>,
+    /// Start hops set by hand: into an entry that does not run the monitor, or
+    /// read from another node's measurement of it.
+    #[serde(default)]
+    start_hops: Vec<StartHop>,
+}
+
+/// A start's hop into an entry, read from `measurer`'s measurement of the
+/// monitor. An entry that only lets listed addresses in, so cannot be reached
+/// from the region's test address, can borrow a node in the same data centre.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct StartHop {
+    task: i64,
+    node: i64,
+    measurer: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -173,6 +188,8 @@ impl Layout {
         };
         self.edges.retain(|e| exists(&e.from) && exists(&e.to) && nodes.contains(&e.measurer));
         self.starts.retain(|id| tasks.contains(id));
+        self.start_hops
+            .retain(|h| tasks.contains(&h.task) && nodes.contains(&h.node) && nodes.contains(&h.measurer));
     }
 
     fn same_content(&self, other: &Self) -> bool {
@@ -181,14 +198,17 @@ impl Layout {
             && self.positions == other.positions
             && self.starts == other.starts
             && self.ignored == other.ignored
+            && self.start_hops == other.start_hops
     }
 
-    fn validate(&self, nodes: &HashSet<i64>, tasks: &HashSet<i64>) -> Result<()> {
+    /// `tasks` maps each latency monitor to the nodes running it.
+    fn validate(&self, nodes: &HashSet<i64>, tasks: &HashMap<i64, HashSet<i64>>) -> Result<()> {
         if self.externals.len() > MAX_EXTERNALS
             || self.edges.len() > MAX_EDGES
             || self.positions.len() > 1_000
             || self.starts.len() > 50
             || self.ignored.len() > MAX_EDGES
+            || self.start_hops.len() > MAX_EDGES
         {
             refuse!("拓扑内容过多");
         }
@@ -235,8 +255,17 @@ impl Layout {
         }
         let mut starts = HashSet::new();
         for id in &self.starts {
-            if !tasks.contains(id) || !starts.insert(id) {
+            if !tasks.contains_key(id) || !starts.insert(id) {
                 refuse!("链路起点已不存在或重复，请核对最新拓扑");
+            }
+        }
+        let mut hops = HashSet::new();
+        for h in &self.start_hops {
+            if !starts.contains(&h.task) || !nodes.contains(&h.node) || !hops.insert((h.task, h.node)) {
+                refuse!("起点连线无效或重复，请核对最新拓扑");
+            }
+            if !tasks.get(&h.task).is_some_and(|runs| runs.contains(&h.measurer)) {
+                refuse!("起点连线的测量节点没有运行这个延迟监控");
             }
         }
         let mut ignored = HashSet::new();
@@ -458,6 +487,9 @@ struct GraphEdge {
 struct PingView {
     task: i64,
     interval: i64,
+    /// Drawn only because the layout links the start to this entry.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    linked: bool,
 }
 
 /// A latency monitor some entry runs, so it can be chosen as a start.
@@ -465,6 +497,8 @@ struct PingView {
 struct StartOption {
     id: i64,
     name: String,
+    /// The nodes running the monitor, any of which can measure a start hop.
+    nodes: Vec<i64>,
 }
 
 struct Graph {
@@ -525,8 +559,9 @@ fn latency_probes(c: &Connection) -> Result<Vec<LatencyProbe>> {
 
 /// Draws the chosen latency monitors as start cards, each with a hop into
 /// every entry running it: the entry's readings of the region's test address
-/// stand for that region's users reaching the entry. Every monitor some entry
-/// runs, or already chosen, is listed as a candidate.
+/// stand for that region's users reaching the entry. The layout can link a
+/// start to another drawn node, or read a hop from another node running the
+/// monitor. Every monitor some node runs, or already chosen, is listed.
 fn add_starts(graph: &mut Graph, online: &HashSet<i64>, layout: &Layout, probes: &[LatencyProbe]) {
     let into: HashSet<&str> = graph.edges.iter().map(|e| e.to.as_str()).collect();
     let entries: HashSet<i64> = graph
@@ -535,17 +570,28 @@ fn add_starts(graph: &mut Graph, online: &HashSet<i64>, layout: &Layout, probes:
         .filter(|e| !into.contains(e.from.as_str()))
         .filter_map(|e| e.from.strip_prefix("n:")?.parse().ok())
         .collect();
+    let drawn: HashSet<String> = graph.nodes.iter().map(|n| n.key.clone()).collect();
     for p in probes {
-        let runs: Vec<i64> = p.nodes.iter().copied().filter(|n| entries.contains(n)).collect();
         let chosen = layout.starts.contains(&p.task);
-        // A chosen start no entry runs any more stays listed, so it can be unticked.
-        if !runs.is_empty() || chosen {
-            graph.candidates.push(StartOption { id: p.task, name: p.name.clone() });
+        // A chosen start no node runs any more stays listed, so it can be unticked.
+        if !p.nodes.is_empty() || chosen {
+            graph.candidates.push(StartOption { id: p.task, name: p.name.clone(), nodes: p.nodes.clone() });
         }
-        if runs.is_empty() || !chosen {
+        if !chosen {
             continue;
         }
+        // Each entry measures itself, unless the layout names another node; linked entries follow.
+        let mut hops: Vec<(i64, i64, bool)> =
+            p.nodes.iter().filter(|n| entries.contains(n)).map(|&n| (n, n, false)).collect();
+        for h in layout.start_hops.iter().filter(|h| h.task == p.task) {
+            match hops.iter_mut().find(|(node, ..)| *node == h.node) {
+                Some(hop) => hop.1 = h.measurer,
+                None if drawn.contains(&format!("n:{}", h.node)) => hops.push((h.node, h.measurer, true)),
+                None => {}
+            }
+        }
         let from = format!("l:{}", p.task);
+        // Drawn even without a hop, so the editor can link it.
         graph.nodes.push(GraphNode {
             key: from.clone(),
             kind: "origin",
@@ -558,7 +604,7 @@ fn add_starts(graph: &mut Graph, online: &HashSet<i64>, layout: &Layout, probes:
             managed: false,
             services: Vec::new(),
         });
-        for node in runs {
+        for (node, measurer, linked) in hops {
             graph.edges.push(GraphEdge {
                 key: format!("p:{}:{node}", p.task),
                 auto: false,
@@ -568,14 +614,14 @@ fn add_starts(graph: &mut Graph, online: &HashSet<i64>, layout: &Layout, probes:
                 port: 0,
                 name: p.name.clone(),
                 target: p.target.clone(),
-                measurer: node,
-                measurer_online: online.contains(&node),
+                measurer,
+                measurer_online: online.contains(&measurer),
                 service: None,
                 issue: None,
                 management_stale: None,
                 probe: None,
                 probe_paused: false,
-                ping: Some(PingView { task: p.task, interval: p.interval }),
+                ping: Some(PingView { task: p.task, interval: p.interval, linked }),
                 status: Status::default(),
             });
         }
@@ -939,12 +985,14 @@ fn build(app: &App, input: Option<Layout>) -> Result<(Graph, Layout)> {
         let node_ids = nodes.iter().map(|n| n.id).collect();
         let probes = latency_probes(&tx)?;
         let task_ids = probes.iter().map(|p| p.task).collect();
+        let runs: HashMap<i64, HashSet<i64>> =
+            probes.iter().map(|p| (p.task, p.nodes.iter().copied().collect())).collect();
         saved.prune(&node_ids, &task_ids);
         let (mut layout, previous) = match input {
             Some(layout) => {
                 // A submitted hop must survive the save. Only previously persisted
                 // orphaned hops may disappear when building the current view.
-                layout.validate(&node_ids, &task_ids)?;
+                layout.validate(&node_ids, &runs)?;
                 if layout.rev == saved.rev {
                     (layout, Some(saved))
                 } else if layout.same_content(&saved) {
@@ -1142,7 +1190,10 @@ fn baseline(db: &Db, series: Series, now: i64) -> Result<Option<latency::Baselin
 }
 
 fn status(db: &Db, series: impl Into<Series>, baseline: Option<i64>, now: i64) -> Result<Status> {
-    let recent = recent_samples(db, series, now, WINDOW, i64::MIN)?;
+    let series = series.into();
+    // A monitor read every few minutes still needs a few readings before it is judged.
+    let window = WINDOW.max(series.interval() * 5);
+    let recent = recent_samples(db, series, now, window, i64::MIN)?;
     let Some(&last) = recent.last() else {
         return Ok(Status { state: "unknown", ..Default::default() });
     };
@@ -1573,7 +1624,7 @@ mod tests {
         let probes = [
             probe(7, "广州移动", vec![1, 2, 3]),
             probe(8, "北京联通", vec![1]),
-            // Run only by a relay and a landing, it reaches no entry.
+            // Run only by a relay and a landing, it reaches no entry by itself.
             probe(9, "上海电信", vec![2, 3]),
         ];
         let online = HashSet::from([1]);
@@ -1581,13 +1632,15 @@ mod tests {
         add_starts(&mut unchosen, &online, &Layout::default(), &probes);
         assert!(unchosen.edges.iter().all(|e| e.ping.is_none()), "starts are drawn only once chosen");
         let offered: Vec<_> = unchosen.candidates.iter().map(|c| (c.id, c.name.as_str())).collect();
-        assert_eq!(offered, [(7, "广州移动"), (8, "北京联通")]);
+        assert_eq!(
+            offered,
+            [(7, "广州移动"), (8, "北京联通"), (9, "上海电信")],
+            "any monitor a node runs can be linked"
+        );
 
         let chosen = Layout { starts: vec![7, 9], ..Layout::default() };
         let mut graph = derive(&nodes, &managed, &HashSet::new(), &online, &chosen);
         add_starts(&mut graph, &online, &chosen, &probes);
-        let offered: Vec<_> = graph.candidates.iter().map(|c| c.id).collect();
-        assert_eq!(offered, [7, 8, 9], "a chosen start no entry runs can still be unticked");
         let starts: Vec<_> = graph
             .edges
             .iter()
@@ -1598,11 +1651,36 @@ mod tests {
         assert_eq!(starts, [("p:7:1", "l:7", "n:1", 1, 7)], "only the entry measures the region's users");
         let card = graph.nodes.iter().find(|n| n.key == "l:7").unwrap();
         assert_eq!((card.kind, card.name.as_str()), ("origin", "广州移动"));
-        assert!(graph
+        assert!(graph.nodes.iter().any(|n| n.key == "l:9"), "a start without a hop is drawn, to be linked");
+
+        // An entry that only lets listed addresses in borrows a node in its data centre.
+        let linked = Layout {
+            starts: vec![7, 9],
+            start_hops: vec![
+                StartHop { task: 7, node: 1, measurer: 2 },
+                StartHop { task: 9, node: 1, measurer: 2 },
+                StartHop { task: 9, node: 99, measurer: 2 },
+            ],
+            ..Layout::default()
+        };
+        let mut graph = derive(&nodes, &managed, &HashSet::new(), &online, &linked);
+        add_starts(&mut graph, &online, &linked, &probes);
+        let starts: Vec<_> = graph
             .edges
             .iter()
-            .filter(|e| e.ping.is_some())
-            .all(|e| e.probe.is_none() && e.measurer_online));
+            .filter_map(|e| {
+                e.ping.map(|p| (e.key.as_str(), e.to.as_str(), e.measurer, p.linked, e.measurer_online))
+            })
+            .collect();
+        assert_eq!(
+            starts,
+            [("p:7:1", "n:1", 2, false, false), ("p:9:1", "n:1", 2, true, false)],
+            "a link sets the measuring node; one to a card not drawn is left out"
+        );
+        assert!(
+            graph.edges.iter().filter(|e| e.ping.is_some()).all(|e| e.probe.is_none()),
+            "a start has no probe of its own"
+        );
     }
 
     #[test]
@@ -1626,6 +1704,19 @@ mod tests {
             status(&app.db, Series::Ping { node: id, task: 8, interval: 60 }, None, now).unwrap().state,
             "unknown"
         );
+        // Read every five minutes, one timeout among five readings is no outage.
+        for (ts, latency) in [(now - 1_200, 40), (now - 900, 41), (now - 600, -1), (now - 300, 42), (now, 43)]
+        {
+            app.db
+                .conn()
+                .execute(
+                    "INSERT INTO ping_record (node_id, task_id, ts, latency) VALUES (?1, 9, ?2, ?3)",
+                    params![id, ts, latency],
+                )
+                .unwrap();
+        }
+        let sparse = status(&app.db, Series::Ping { node: id, task: 9, interval: 300 }, None, now).unwrap();
+        assert_eq!((sparse.state, sparse.latency, sparse.loss), ("ok", Some(42), Some(20)));
     }
 
     #[test]
@@ -1764,7 +1855,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        layout.validate(&HashSet::from([1, 2]), &HashSet::new()).unwrap();
+        layout.validate(&HashSet::from([1, 2]), &HashMap::new()).unwrap();
         let g = derive(&nodes, &managed, &HashSet::new(), &HashSet::from([2]), &layout);
         assert!(!g.edges[0].measurer_online);
         assert!(g.edges[1].measurer_online);
@@ -1773,12 +1864,27 @@ mod tests {
         assert_eq!(g.edges[1].target, "8.8.8.8:8443");
         assert!(g.nodes.iter().all(|n| n.kind != "target"));
         let bad = Layout { edges: vec![ManualEdge { measurer: 7, ..layout.edges[0].clone() }], ..layout };
-        assert!(bad.validate(&HashSet::from([1]), &HashSet::new()).is_err());
+        assert!(bad.validate(&HashSet::from([1]), &HashMap::new()).is_err());
         let start = Layout { starts: vec![7], ..Layout::default() };
-        assert!(start.validate(&HashSet::new(), &HashSet::from([7])).is_ok());
-        assert!(start.validate(&HashSet::new(), &HashSet::new()).is_err(), "a deleted monitor is no start");
+        let runs = HashMap::from([(7, HashSet::from([2]))]);
+        assert!(start.validate(&HashSet::new(), &runs).is_ok());
+        assert!(start.validate(&HashSet::new(), &HashMap::new()).is_err(), "a deleted monitor is no start");
         let twice = Layout { starts: vec![7, 7], ..Layout::default() };
-        assert!(twice.validate(&HashSet::new(), &HashSet::from([7])).is_err());
+        assert!(twice.validate(&HashSet::new(), &runs).is_err());
+        // A start hop is read from a node running the monitor, into a node that exists.
+        let hop = |node, measurer| Layout {
+            starts: vec![7],
+            start_hops: vec![StartHop { task: 7, node, measurer }],
+            ..Layout::default()
+        };
+        assert!(hop(1, 2).validate(&HashSet::from([1, 2]), &runs).is_ok());
+        assert!(
+            hop(1, 1).validate(&HashSet::from([1, 2]), &runs).is_err(),
+            "the measurer must run the monitor"
+        );
+        assert!(hop(9, 2).validate(&HashSet::from([1, 2]), &runs).is_err());
+        let unchosen = Layout { starts: vec![], ..hop(1, 2) };
+        assert!(unchosen.validate(&HashSet::from([1, 2]), &runs).is_err(), "a hop needs its start chosen");
     }
 
     #[test]

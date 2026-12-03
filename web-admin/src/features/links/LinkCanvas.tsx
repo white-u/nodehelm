@@ -36,8 +36,9 @@ export type LinkEdge = {
   management_stale?: "source" | "target" | "both"
   probe: number | null
   probe_paused?: boolean
-  /** A chain start: the latency monitor's readings at the entry it runs on. */
-  ping?: { task: number; interval: number }
+  /** A chain start: the latency monitor's readings at the entry, or at the
+   * node measuring for it. `linked` is a hop the layout adds. */
+  ping?: { task: number; interval: number; linked?: boolean }
   last: number | null
   latency: number | null
   loss: number | null
@@ -92,6 +93,25 @@ const SLOT = 54
 /** Spacing between parallel tracks in one gutter or channel, and return lanes under the cards. */
 const TRACK = 12
 const LANE = 26
+/** The least the canvas narrows to before it scrolls. */
+const NARROW = { card: 150, gutter: 150, pad: 20 }
+
+/** Card and gutter widths as drawn, narrowed to fit the room. */
+type Metrics = { card: number; gutter: number; pad: number; col: number }
+const WIDE: Metrics = { card: CARD_W, gutter: GUTTER, pad: PAD, col: COL }
+
+/** Gutters narrow first, then cards, then margins, until the columns fit. */
+function fit(columns: number, room: number): Metrics {
+  if (room <= 0) return WIDE
+  const width = (m: Omit<Metrics, "col">) => 2 * m.pad + columns * m.card + (columns - 1) * m.gutter
+  const m = { card: CARD_W, gutter: GUTTER, pad: PAD }
+  for (const [key, count] of [["gutter", columns - 1], ["card", columns], ["pad", 2]] as const) {
+    const over = width(m) - room
+    if (over <= 0 || count === 0) continue
+    m[key] = Math.max(NARROW[key], m[key] - Math.ceil(over / count))
+  }
+  return { ...m, col: m.card + m.gutter }
+}
 
 export function latencyText(e: Pick<LinkEdge, "latency">) {
   return e.latency === null ? "—" : `${e.latency} ms`
@@ -109,6 +129,10 @@ export type MeasuringNode = { id?: number; name: string; online?: boolean }
 
 export function usesAlternateMeasurer(e: LinkEdge) {
   return !e.ping && e.from !== `n:${e.measurer}`
+}
+/** A start hop read from another node's measurement, such as one in the entry's data centre. */
+export function measuredForEntry(e: LinkEdge) {
+  return !!e.ping && e.to !== `n:${e.measurer}`
 }
 
 export function measurementName(e: LinkEdge, source?: MeasuringNode) {
@@ -228,8 +252,11 @@ export function autoPositions(nodes: Pick<LinkNode, "key">[], edges: Pick<LinkEd
     }
     if (!moved) break
   }
+  // Starts lead their column, so the chains they test take the top rows.
   const columns: string[][] = []
-  for (const n of nodes) (columns[depth.get(n.key)!] ??= []).push(n.key)
+  for (const n of [...nodes].sort((a, b) => Number(b.key.startsWith("l:")) - Number(a.key.startsWith("l:")))) {
+    (columns[depth.get(n.key)!] ??= []).push(n.key)
+  }
   const row = new Map<string, number>()
   for (const column of columns) column?.forEach((key, i) => row.set(key, i))
   const links = edges.filter((e) => depth.has(e.from) && depth.has(e.to) && depth.get(e.from) !== depth.get(e.to))
@@ -250,12 +277,13 @@ export function autoPositions(nodes: Pick<LinkNode, "key">[], edges: Pick<LinkEd
     sweep("from", columns)
     sweep("to", [...columns].reverse())
   }
-  // Placed column by column, level with the sources where the order allows.
+  // Placed column by column, level with the source nearest their middle where the order allows.
   for (const column of columns) {
     let free = 0
     for (const key of column ?? []) {
-      const wanted = centre(key, "from")
-      const r = Math.max(free, wanted === null ? free : Math.ceil(wanted - 0.5))
+      const mean = centre(key, "from")
+      const level = links.filter((e) => e.to === key).map((e) => row.get(e.from)!).filter((r) => r >= free).sort((a, b) => a - b)
+      const r = mean === null || !level.length ? free : level.reduce((a, b) => (Math.abs(b - mean) < Math.abs(a - mean) ? b : a))
       row.set(key, r)
       free = r + 1
     }
@@ -302,11 +330,11 @@ export function chains(edges: LinkEdge[]) {
   return [...started, ...found.filter((path) => !led.has(path[0].from))]
 }
 
-/** The cards to draw: ones whose every hop is ignored go with their hops. */
+/** The cards to draw: ones whose every hop is ignored go with their hops, and a start needs a hop. */
 export function drawnNodes(nodes: LinkNode[], edges: LinkEdge[], ignored: LinkEdge[] = []) {
   const used = new Set(edges.flatMap((e) => [e.from, e.to]))
   const left = new Set(ignored.flatMap((e) => [e.from, e.to]))
-  return nodes.filter((n) => used.has(n.key) || !left.has(n.key) || n.kind === "external")
+  return nodes.filter((n) => used.has(n.key) || (n.kind !== "origin" && (!left.has(n.key) || n.kind === "external")))
 }
 
 /** Hops drawn as one line: same ends and kind, like two forwards from A to B. */
@@ -416,10 +444,10 @@ function stack<T extends { from: number; to: number }>(spans: T[]) {
  * to the left take lanes under every card. A label sits on a stretch of line
  * that is the hop's own: by the arrow, else by the source, else on the turn.
  */
-function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number) {
-  const left = (c: number) => PAD + c * COL
-  const right = (c: number) => left(c) + CARD_W
-  const top = (r: number) => PAD + r * ROW
+function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m: Metrics, width: (e: LinkEdge) => number) {
+  const left = (c: number) => m.pad + c * m.col
+  const right = (c: number) => left(c) + m.card
+  const top = (r: number) => m.pad + r * ROW
   const middle = (key: string) => top(cells.get(key)!.r) + CARD_H / 2
   const taken = new Set([...cells.values()].map(({ c, r }) => `${c}:${r}`))
   const kind = (s: Cell, t: Cell, e: LinkEdge) => {
@@ -465,9 +493,8 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number) {
     runs.set(id, { gutter, from: Math.min(a, b, known?.from ?? Infinity), to: Math.max(a, b, known?.to ?? -Infinity) })
     return id
   }
-  // Many-to-many hops each keep a track of their own, which their label can sit on.
-  const into = (l: (typeof lines)[number]) =>
-    fanIn(l) && fanOut(l) ? `e:${l.e.key}` : fanIn(l) ? `i:${l.e.to}` : `o:${l.e.from}`
+  // Hops from one card split at one point; hops into one card that none other leaves with merge at one.
+  const into = (l: (typeof lines)[number]) => (fanIn(l) && !fanOut(l) ? `i:${l.e.to}` : `o:${l.e.from}`)
   const turns = new Map<string, string[]>()
   for (const l of lines) {
     const ys = [middle(l.e.from), middle(l.e.to)]
@@ -478,10 +505,14 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number) {
       turns.set(l.e.key, [run(l.s.c, `o:${l.e.from}`, ys[0], y), run(l.t.c - 1, `i:${l.e.to}`, y, ys[1])])
     }
   }
+  // Merges sit toward the target and splits toward the source, leaving their labels room.
   const trackX = new Map<string, number>()
   for (const gutter of new Set([...runs.values()].map((r) => r.gutter))) {
-    const here = [...runs].filter(([, r]) => r.gutter === gutter).map(([id, r]) => ({ id, ...r }))
-    for (const r of stack(here)) trackX.set(r.id, right(gutter) + GUTTER / 2 + offset(r.index) * TRACK)
+    for (const merge of [true, false]) {
+      const here = [...runs].filter(([id, r]) => r.gutter === gutter && id.includes("|i:") === merge).map(([id, r]) => ({ id, ...r }))
+      const base = right(gutter) + m.gutter * (merge ? 0.62 : 0.38)
+      for (const r of stack(here)) trackX.set(r.id, base + offset(r.index) * TRACK)
+    }
   }
 
   const cardsBottom = top(Math.max(rows, 1) - 1) + CARD_H
@@ -491,42 +522,52 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number) {
     const ends = new Map<string, LinkEdge[]>()
     for (const l of lines) if (l.kind === "stacked") ends.set(l.e[side], [...(ends.get(l.e[side]) ?? []), l.e])
     for (const [key, list] of ends) {
-      list.forEach((e, i) => spread.set(`${side}:${e.key}`, left(cells.get(key)!.c) + (CARD_W * (i + 1)) / (list.length + 1)))
+      list.forEach((e, i) => spread.set(`${side}:${e.key}`, left(cells.get(key)!.c) + (m.card * (i + 1)) / (list.length + 1)))
     }
   }
   let lanes = 0
   let reach = 0
   const draw = (points: Point[]) => {
     reach = Math.max(reach, ...points.map(([x]) => x))
-    return polyline(points)
+    return { d: polyline(points), points }
   }
   // Places along a stretch of line, from its middle outwards.
   const along = (a: Point, b: Point, room = 30) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) < room ? []
     : [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9].map((f): Point => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f])
-  const drafts: { e: LinkEdge; d: string; options: Point[] }[] = []
+  const drafts: { e: LinkEdge; d: string; points: Point[]; options: Point[] }[] = []
   for (const l of lines) {
     const { e, s, t } = l
     const ay = middle(e.from), by = middle(e.to)
     const ax = right(s.c), bx = left(t.c)
-    const byArrow: Point[] = fanIn(l) ? [] : [[bx - SLOT, by]]
-    const bySource: Point[] = fanOut(l) ? [] : [[ax + SLOT, ay]]
+    const w = width(e)
+    // By the arrow or by the source, on a level stretch from `from` to `to` that the label fits in.
+    const level = (from: number, to: number, y: number, atEnd: boolean): Point[] => {
+      // Edges line up: by the arrow flush right, by the source flush left.
+      const x = atEnd ? to - 16 - w / 2 : from + 10 + w / 2
+      return x - w / 2 >= from + 4 && x + w / 2 <= to - 6 ? [[x, y]] : []
+    }
     if (l.kind === "straight") {
-      drafts.push({ e, d: draw([[ax, ay], [bx, by]]), options: [...byArrow, ...bySource, ...along([ax + SLOT, ay], [bx - SLOT, by], 0)] })
+      drafts.push({ e, ...draw([[ax, ay], [bx, by]]), options: [
+        ...(fanIn(l) ? [] : level(ax, bx, ay, true)), ...(fanOut(l) ? [] : level(ax, bx, ay, false)), ...along([ax + SLOT, ay], [bx - SLOT, by], 0),
+      ] })
     } else if (l.kind === "bend") {
       const x = trackX.get(turns.get(e.key)![0])!
-      drafts.push({ e, d: draw([[ax, ay], [x, ay], [x, by], [bx, by]]), options: [...byArrow, ...bySource, ...along([x, ay], [x, by]), [bx - SLOT, by], [ax + SLOT, ay]] })
+      drafts.push({ e, ...draw([[ax, ay], [x, ay], [x, by], [bx, by]]), options: [
+        ...(fanIn(l) ? [] : level(x + 10, bx, by, true)), ...(fanOut(l) ? [] : level(ax, x - 10, ay, false)), ...along([x, ay], [x, by]),
+        ...level(x + 10, bx, by, true), ...level(ax, x - 10, ay, false), [x, (ay + by) / 2],
+      ] })
     } else if (l.kind === "skip") {
       const [first, second] = turns.get(e.key)!.map((id) => trackX.get(id)!)
       const y = channelY.get(e.key)!
-      drafts.push({ e, d: draw([[ax, ay], [first, ay], [first, y], [second, y], [second, by], [bx, by]]), options: along([first, y], [second, y], 0) })
+      drafts.push({ e, ...draw([[ax, ay], [first, ay], [first, y], [second, y], [second, by], [bx, by]]), options: along([first, y], [second, y], 0) })
     } else if (l.kind === "side") {
       const x = trackX.get(turns.get(e.key)![0])!
-      drafts.push({ e, d: draw([[ax, ay], [x, ay], [x, by], [ax, by]]), options: [...along([x, ay], [x, by]), [x, (ay + by) / 2]] })
+      drafts.push({ e, ...draw([[ax, ay], [x, ay], [x, by], [ax, by]]), options: [...along([x, ay], [x, by]), [x, (ay + by) / 2]] })
     } else if (l.kind === "stacked") {
       const down = t.r > s.r
       const sx = spread.get(`from:${e.key}`)!, tx = spread.get(`to:${e.key}`)!
       const y1 = down ? top(s.r) + CARD_H : top(s.r), y2 = down ? top(t.r) : top(t.r) + CARD_H
-      drafts.push({ e, d: draw([[sx, y1], [sx, (y1 + y2) / 2], [tx, (y1 + y2) / 2], [tx, y2]]), options: [[(sx + tx) / 2, (y1 + y2) / 2]] })
+      drafts.push({ e, ...draw([[sx, y1], [sx, (y1 + y2) / 2], [tx, (y1 + y2) / 2], [tx, y2]]), options: [[(sx + tx) / 2, (y1 + y2) / 2]] })
     } else {
       // Back to the left, on a lane of its own under every card.
       const lane = cardsBottom + LANE * ++lanes
@@ -534,20 +575,30 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number) {
       const approach = bx - 16 - (lanes - 1) * 10
       // With no room left of the target, it is entered from below.
       const below = approach < 8
-      const end = below ? left(t.c) + CARD_W / 2 - (lanes - 1) * 10 : approach
+      const end = below ? left(t.c) + m.card / 2 - (lanes - 1) * 10 : approach
       const tail: Point[] = below ? [[end, top(t.r) + CARD_H]] : [[end, by], [bx, by]]
-      drafts.push({ e, d: draw([[ax, ay], [departure, ay], [departure, lane], [end, lane], ...tail]), options: [[(departure + end) / 2, lane]] })
+      drafts.push({ e, ...draw([[ax, ay], [departure, ay], [departure, lane], [end, lane], ...tail]), options: [[(departure + end) / 2, lane]] })
     }
   }
-  // Labels go where they cover no other, the most constrained first.
-  const labels: Point[] = []
-  const overlap = ([x, y]: Point) =>
-    labels.reduce((sum, [ox, oy]) => sum + Math.max(0, 72 - Math.abs(x - ox)) * Math.max(0, 24 - Math.abs(y - oy)), 0)
+  // A label sits on its own line only: it covers no other line, so it cannot be read as
+  // another hop's, and no other label. The preferred places come first, then anywhere
+  // along the line; the most constrained lines are placed first.
+  const segments = drafts.map(({ points }) => points.slice(1).map((p, i) => [points[i], p] as const))
+  const crosses = (own: number, [x, y]: Point, w: number) => segments.reduce((sum, list, i) => sum + (i === own ? 0
+    : list.filter(([a, b]) => Math.max(a[0], b[0]) > x - w / 2 + 2 && Math.min(a[0], b[0]) < x + w / 2 - 2
+      && Math.max(a[1], b[1]) > y - 8 && Math.min(a[1], b[1]) < y + 8).length), 0)
+  const labels: [number, number, number][] = []
+  const overlap = ([x, y]: Point, w: number) => labels.reduce((sum, [ox, oy, ow]) =>
+    sum + Math.max(0, (w + ow) / 2 + 6 - Math.abs(x - ox)) * Math.max(0, 24 - Math.abs(y - oy)), 0)
   const label = new Map<string, Point>()
-  for (const { e, options } of [...drafts].sort((a, b) => a.options.length - b.options.length)) {
-    // Failing a clear place, the least covered one.
-    const spot = options.find((o) => overlap(o) === 0) ?? options.reduce((a, b) => (overlap(b) < overlap(a) ? b : a))
-    labels.push(spot)
+  const order = drafts.map((draft, i) => ({ ...draft, i })).sort((a, b) => a.options.length - b.options.length)
+  for (const { e, options, i } of order) {
+    const w = width(e)
+    const anywhere = segments[i].flatMap(([a, b]) => along(a, b, w + 24))
+    const spots = [...options, ...anywhere]
+    const cost = (o: Point) => crosses(i, o, w) * 10_000 + overlap(o, w)
+    const spot = spots.find((o) => cost(o) === 0) ?? spots.reduce((a, b) => (cost(b) < cost(a) ? b : a))
+    labels.push([...spot, w])
     label.set(e.key, spot)
   }
   const paths: ({ e: LinkEdge } & LinkRoute)[] = drafts.map(({ e, d }) => ({ e, d, label: label.get(e.key)! }))
@@ -602,10 +653,13 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
   const placed = gridCells(nodes.map((n) => n.key), positions, edges)
   const columns = Math.max(1, ...[...placed.values()].map((cell) => cell.c + 1)) + (editing ? 1 : 0)
   const rows = Math.max(1, ...[...placed.values()].map((cell) => cell.r + 1)) + (editing ? 1 : 0)
+  // Narrowed to the room, and past that drawn smaller, down to a readable size; then it scrolls.
+  const m = fit(columns, room[0])
+  const place = ({ c, r }: Cell): [number, number] => [m.pad + c * m.col, m.pad + r * ROW]
   // While a card is dragged, it shows where it would land and what it would swap with.
   const target = drag?.kind === "move" && drag.moved ? {
-    c: Math.min(columns - 1, Math.max(0, Math.round((drag.x - drag.dx - PAD) / COL))),
-    r: Math.min(rows - 1, Math.max(0, Math.round((drag.y - drag.dy - PAD) / ROW))),
+    c: Math.min(columns - 1, Math.max(0, Math.round((drag.x - drag.dx - m.pad) / m.col))),
+    r: Math.min(rows - 1, Math.max(0, Math.round((drag.y - drag.dy - m.pad) / ROW))),
   } : null
   const cells = new Map(placed)
   if (drag?.kind === "move" && target && placed.has(drag.key)) {
@@ -613,20 +667,21 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
     if (other) cells.set(other[0], placed.get(drag.key)!)
     cells.set(drag.key, target)
   }
-  const at = (key: string) => cellAt(cells.get(key) ?? { c: 0, r: 0 })
+  const at = (key: string) => place(cells.get(key) ?? { c: 0, r: 0 })
   // Viewing, parallel hops share a line; editing keeps each one to pick.
   const groups = editing ? edges.map((e) => [e]) : bundles(edges)
   // A line keeps its first hop's key as states change; it shows the worst hop.
   const drawn = groups.map((group) => ({ ...lead(group), key: group[0].key }))
   const members = new Map(drawn.map((e, i) => [e.key, groups[i]]))
-  const { paths, right, bottom } = routeLines(drawn, cells, rows)
+  const { paths, right, bottom } = routeLines(drawn, cells, rows, m, (e) => labelWidth(e, members.get(e.key)!))
   // The worst hops are drawn last, over any line they share a stretch with.
   const painted = [...paths].sort((a, b) => RANK[hopState(a.e)] - RANK[hopState(b.e)])
-  const contentWidth = Math.max(PAD + columns * COL - GUTTER, right) + PAD
-  const contentHeight = bottom + PAD
-  const width = Math.max(contentWidth, room[0])
-  const height = Math.max(contentHeight, full ? room[1] : editing ? 360 : 300)
-  const shift: [number, number] = [Math.round((width - contentWidth) / 2), Math.round((height - contentHeight) / 2)]
+  const contentWidth = Math.max(m.pad + columns * m.col - m.gutter, right) + m.pad
+  const contentHeight = bottom + m.pad
+  const scale = room[0] > 0 ? Math.min(1, Math.max(0.75, room[0] / contentWidth)) : 1
+  const width = Math.max(contentWidth * scale, room[0])
+  const height = Math.max(contentHeight * scale, full ? room[1] : editing ? 360 : 300)
+  const shift: [number, number] = [Math.round((width - contentWidth * scale) / 2), Math.round((height - contentHeight * scale) / 2)]
   // Outside editing, keep the chains under the pointer, else the selected ones, in the foreground.
   const routes = editing ? [] : chains(edges)
   const focus = editing ? null : hover ?? selected
@@ -637,7 +692,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
   /** The pointer in drawing coordinates. */
   const point = (e: React.PointerEvent) => {
     const r = ref.current!.getBoundingClientRect()
-    return [e.clientX - r.left, e.clientY - r.top] as const
+    return [(e.clientX - r.left) / scale, (e.clientY - r.top) / scale] as const
   }
   const free = editing ? Array.from({ length: columns * rows }, (_, i) => ({ c: i % columns, r: Math.floor(i / columns) }))
     .filter(({ c, r }) => ![...cells.values()].some((cell) => cell.c === c && cell.r === r)) : []
@@ -710,7 +765,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
             if (e.target === e.currentTarget || e.target === ref.current) onSelect?.(null)
           }}
         >
-        <div ref={ref} className="absolute" style={{ left: shift[0], top: shift[1], width: contentWidth, height: contentHeight }}>
+        <div ref={ref} className="absolute origin-top-left" style={{ left: shift[0], top: shift[1], width: contentWidth, height: contentHeight, transform: scale < 1 ? `scale(${scale})` : undefined }}>
           <svg aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-visible" width={contentWidth} height={contentHeight}>
             <defs>
               {(Object.keys(STROKE) as LinkState[]).map((state) => (
@@ -725,14 +780,14 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
               </filter>
             </defs>
             {free.map(({ c, r }) => {
-              const [x, y] = cellAt({ c, r })
+              const [x, y] = place({ c, r })
               const aimed = target?.c === c && target.r === r
-              return <rect key={`${c}:${r}`} x={x + 0.5} y={y + 0.5} width={CARD_W - 1} height={CARD_H - 1} rx={12}
+              return <rect key={`${c}:${r}`} x={x + 0.5} y={y + 0.5} width={m.card - 1} height={CARD_H - 1} rx={12}
                 fill={aimed ? "#38bdf814" : "none"} stroke={aimed ? "#7dd3fc" : "#334155"} strokeDasharray="4 5" opacity={aimed ? 1 : 0.6} />
             })}
             {drag?.kind === "move" && target && (() => {
-              const [x, y] = cellAt(target)
-              return <rect x={x + 0.5} y={y + 0.5} width={CARD_W - 1} height={CARD_H - 1} rx={12} fill="#38bdf814" stroke="#7dd3fc" strokeDasharray="4 5" />
+              const [x, y] = place(target)
+              return <rect x={x + 0.5} y={y + 0.5} width={m.card - 1} height={CARD_H - 1} rx={12} fill="#38bdf814" stroke="#7dd3fc" strokeDasharray="4 5" />
             })()}
             {painted.map(({ e, d }) => {
               const state = hopState(e)
@@ -746,14 +801,15 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
                     strokeWidth={picked(e.key) ? 2.6 : alarm ? 2.2 : 1.3} strokeDasharray={e.auto ? undefined : e.ping ? "2 4" : "5 4"} />
                   {/* Traffic flowing along a healthy forwarding rule. */}
                   {e.auto && state === "ok" && !editing && !still && (
-                    <circle r={2} fill="#bae6fd" opacity={0.85}><animateMotion dur="3.2s" repeatCount="indefinite" path={d} /></circle>
+                    // Keyed by the path: a changed path is not picked up by a running animation.
+                    <circle key={d} r={2} fill="#bae6fd" opacity={0.85}><animateMotion dur="3.2s" repeatCount="indefinite" path={d} /></circle>
                   )}
                 </g>
               )
             })}
             {drag?.kind === "connect" && (() => {
               const [x, y] = at(drag.from)
-              return <path d={`M${x + CARD_W},${y + CARD_H / 2} L${drag.x},${drag.y}`} stroke="#7dd3fc" strokeDasharray="4 4" />
+              return <path d={`M${x + m.card},${y + CARD_H / 2} L${drag.x},${drag.y}`} stroke="#7dd3fc" strokeDasharray="4 4" />
             })()}
           </svg>
           {nodes.map((n) => {
@@ -772,7 +828,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
             const Tag = onSelect ? "button" : "div"
             const movable = editing && onMove
             return (
-              <div key={n.key} data-card={n.key} className={`absolute focus-within:z-20 ${held ? "z-20 opacity-90 drop-shadow-2xl" : ""}`} style={{ left: x, top: y, width: CARD_W, height: CARD_H }}
+              <div key={n.key} data-card={n.key} className={`absolute focus-within:z-20 ${held ? "z-20 opacity-90 drop-shadow-2xl" : ""}`} style={{ left: x, top: y, width: m.card, height: CARD_H }}
                 {...hovering(n.key)}>
                 <Tag
                   type={onSelect ? "button" : undefined}
@@ -819,7 +875,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
                     <span className={`size-2 shrink-0 rounded-full ${n.online ? "bg-emerald-400 shadow-[0_0_6px_#34d399]" : "bg-slate-500"}`} />
                   )}
                 </Tag>
-                {editing && onConnect && n.kind !== "target" && n.kind !== "origin" && (
+                {editing && onConnect && n.kind !== "target" && (
                   <span
                     title="拖到另一张卡片以连线"
                     aria-hidden="true"
@@ -839,15 +895,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
           })}
           {paths.map(({ e, label: [x, y] }) => {
             const state = hopState(e)
-            const delegated = usesAlternateMeasurer(e)
-            const notices = members.get(e.key)!.flatMap(edgeNotices)
-            const result = e.pending ? "待保存"
-              : forwardingBlocked(e) ? "异常"
-              : e.probe_paused || e.issue === "over_limit" ? "暂停"
-              : delegated ? "代测"
-              : state === "unknown" ? "待确认"
-              : e.loss === 100 ? "不通"
-              : latencyText(e)
+            const { result, loss, count, notice, borrowed } = labelParts(e, members.get(e.key)!)
             const alarm = state === "down" || state === "high"
             const Tag = onSelect ? "button" : "span"
             return (
@@ -866,21 +914,21 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
                 className={`absolute z-10 inline-flex h-5 -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border px-2 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums ${picked(e.key) ? "bg-slate-800" : "bg-slate-950/90"} ${dim(e.key) ? "opacity-40 hover:opacity-100 focus-visible:opacity-100" : ""} ${focusClass}`}
               >
                 <span>{result}</span>
-                {state !== "unknown" && !delegated && !forwardingBlocked(e) && !!e.loss && e.loss < 100 &&
-                  <span className={state === "down" ? "text-red-300" : "text-amber-300"}>{e.loss}%</span>}
-                {members.get(e.key)!.length > 1 && <span className="font-normal text-slate-400">×{members.get(e.key)!.length}</span>}
-                {notices.length > 0 && <TriangleAlert aria-hidden="true" className="size-3 shrink-0 text-amber-300" />}
+                {loss !== null && <span className={state === "down" ? "text-red-300" : "text-amber-300"}>{loss}%</span>}
+                {count > 1 && <span className="font-normal text-slate-400">×{count}</span>}
+                {borrowed && <span title="由其他节点代测" className="rounded-sm bg-slate-700/80 px-0.5 font-sans text-[10px] font-normal leading-3.5 text-slate-300">代</span>}
+                {notice && <TriangleAlert aria-hidden="true" className="size-3 shrink-0 text-amber-300" />}
               </Tag>
             )
           })}
           {hover && !editing && !drag && (() => {
             const edge = paths.find((p) => p.e.key === hover)
             const node = nodes.find((n) => n.key === hover)
-            const [ax, ay] = edge ? edge.label : node ? [at(node.key)[0] + CARD_W + 10, at(node.key)[1]] : [0, 0]
-            const below = ay + shift[1] < height / 2
+            const [ax, ay] = edge ? edge.label : node ? [at(node.key)[0] + m.card + 10, at(node.key)[1]] : [0, 0]
+            const below = ay * scale + shift[1] < height / 2
             return (edge || node) && (
               <div role="tooltip" className="pointer-events-none absolute z-30 w-max max-w-md rounded-lg border border-slate-600 bg-slate-900/95 px-3 py-2 text-xs leading-6 text-slate-200 shadow-2xl"
-                style={{ left: Math.max(8 - shift[0], Math.min(ax - (edge ? 40 : 0), width - shift[0] - 456)), ...(below ? { top: ay + (edge ? 14 : 0) } : { bottom: contentHeight - ay + 14 }) }}>
+                style={{ left: Math.max((8 - shift[0]) / scale, Math.min(ax - (edge ? 40 : 0), (width - shift[0]) / scale - 456)), ...(below ? { top: ay + (edge ? 14 : 0) } : { bottom: contentHeight - ay + 14 }) }}>
                 {edge ? members.get(edge.e.key)!.map((m, i) => (
                   <div key={m.key} className={i ? "mt-1.5 border-t border-slate-700 pt-1.5" : ""}>
                     <HopTip e={m} names={names} source={sources.get(m.measurer)} titled={i === 0} />
@@ -901,10 +949,36 @@ const BACKDROP = "radial-gradient(ellipse 60% 70% at 15% 0%, #1e3a8a33, transpar
   "radial-gradient(ellipse 50% 60% at 95% 100%, #0e749033, transparent 70%), " +
   "radial-gradient(#94a3b81a 1px, transparent 1px) 0 0 / 22px 22px"
 
+/** What a line's label shows: its result, a partial loss, how many hops share it, a warning. */
+function labelParts(e: LinkEdge, group: LinkEdge[]) {
+  const state = hopState(e)
+  const delegated = usesAlternateMeasurer(e)
+  const result = e.pending ? "待保存"
+    : forwardingBlocked(e) ? "异常"
+    : e.probe_paused || e.issue === "over_limit" ? "暂停"
+    : delegated ? "代测"
+    : state === "unknown" ? "待确认"
+    : e.loss === 100 ? "不通"
+    : latencyText(e)
+  const partial = state !== "unknown" && !delegated && !forwardingBlocked(e) && !!e.loss && e.loss < 100
+  return {
+    result, loss: partial ? e.loss : null, count: group.length,
+    notice: group.some((m) => edgeNotices(m).length > 0), borrowed: measuredForEntry(e),
+  }
+}
+
+/** About how wide a label is drawn: 11px monospace, wider for Chinese characters. */
+function labelWidth(e: LinkEdge, group: LinkEdge[]) {
+  const { result, loss, count, notice, borrowed } = labelParts(e, group)
+  const text = (t: string) => [...t].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 0x2e80 ? 11 : 6.7), 0)
+  return 18 + text(result) + (loss !== null ? 4 + text(`${loss}%`) : 0) + (count > 1 ? 4 + text(`×${count}`) : 0)
+    + (notice ? 16 : 0) + (borrowed ? 20 : 0)
+}
+
 /** How a hop was measured, for its tooltip and accessible name. */
 function hopKind(e: LinkEdge, source?: MeasuringNode) {
   if (e.auto) return `realm 转发${e.listen === undefined ? "" : ` · 监听 ${e.listen}`} · 目标端口 ${e.port}`
-  if (e.ping) return `延迟监控 · 由 ${measurementName(e, source)} 测量`
+  if (e.ping) return `延迟监控 · 由 ${measurementName(e, source)}${measuredForEntry(e) ? " 代测" : " 测量"}`
   return `手动测量 · ${validTcpPort(e.port) ? `目标端口 ${e.port}` : "目标端口未填写"}`
 }
 

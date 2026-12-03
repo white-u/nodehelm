@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { ArrowDown, EyeOff, Globe, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react"
+import { ArrowDown, EyeOff, Globe, LayoutGrid, Pencil, Plus, Radio, RefreshCw, Trash2, X } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -10,7 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { ConfirmDialog, Field } from "@/features/shared/controls"
 import { api, ApiError, type Node } from "@/lib/api"
 import {
-  bundleOf, Canvas, chains, drawnNodes, edgeNotices, handshake, latencyText, measurementName, MODULES, Stats, TONE,
+  autoPositions, bundleOf, Canvas, chains, drawnNodes, edgeNotices, handshake, latencyText, measurementName, MODULES, Stats, TONE,
   usesAlternateMeasurer, validTcpPort,
   type LinkEdge, type LinkNode,
 } from "./LinkCanvas"
@@ -31,8 +31,14 @@ function flag(country: string) {
 
 type External = { id: string; name: string; host: string; label: string; country: string }
 type ManualEdge = { id: string; from: string; to: string; port: number; measurer: number }
-type Layout = { rev: number; externals: External[]; edges: ManualEdge[]; positions: Record<string, [number, number]>; starts: number[]; ignored: string[] }
-type LinkGraph = { rev: number; layout: Layout; nodes: LinkNode[]; edges: LinkEdge[]; candidates: { id: number; name: string }[]; ignored: LinkEdge[]; interval: number; window: number }
+/** A start's hop into a node, read from `measurer`'s measurement of the monitor. */
+type StartHop = { task: number; node: number; measurer: number }
+type Layout = {
+  rev: number; externals: External[]; edges: ManualEdge[]; positions: Record<string, [number, number]>
+  starts: number[]; ignored: string[]; start_hops: StartHop[]
+}
+type StartOption = { id: number; name: string; nodes: number[] }
+type LinkGraph = { rev: number; layout: Layout; nodes: LinkNode[]; edges: LinkEdge[]; candidates: StartOption[]; ignored: LinkEdge[]; interval: number; window: number }
 type NewEdge = { from: string; to: string; port: string; measurerOverride: string; external: External }
 
 type ConflictChoice = "draft" | "latest"
@@ -123,12 +129,17 @@ function compareLayouts(base: Layout, draft: Layout, latest: Layout,
     if (restore && choices[key] === "draft") externals.set(id, candidate)
     if (choices[key] === "latest") for (const edge of affected) edges.delete(edge.id)
   }
-  // The starts and the ignored hops each go as one choice: the draft's where it changed them.
+  // The starts, their hops and the ignored hops each go as one choice: the draft's where it changed them.
   const starts = sameLayoutData(base.starts, draft.starts) ? latest.starts : draft.starts
   const ignored = sameLayoutData(base.ignored, draft.ignored) ? latest.ignored : draft.ignored
+  const start_hops = (sameLayoutData(base.start_hops, draft.start_hops) ? latest.start_hops : draft.start_hops)
+    .filter((hop) => starts.includes(hop.task))
   return {
     conflicts,
-    layout: { rev: latest.rev, externals: [...externals.values()], edges: [...edges.values()], positions: Object.fromEntries(positions), starts, ignored },
+    layout: {
+      rev: latest.rev, externals: [...externals.values()], edges: [...edges.values()], positions: Object.fromEntries(positions),
+      starts, ignored, start_hops,
+    },
   }
 }
 
@@ -156,9 +167,12 @@ function draftTarget(edge: ManualEdge, host: string) {
  */
 function merged(graph: LinkGraph, draft: Layout, monitored: Node[]): { nodes: LinkNode[]; edges: LinkEdge[] } {
   const savedNodes = new Map(graph.nodes.map((n) => [n.key, n]))
-  // A start stays while the draft keeps it; a newly chosen one appears once saved.
+  // A start stays while the draft keeps it; a newly chosen one is there to link at once.
   const kept = (n: LinkNode) => n.kind === "node" || (n.kind === "origin" && draft.starts.includes(Number(n.key.slice(2))))
   const nodes = new Map(graph.nodes.filter(kept).map((n) => [n.key, n]))
+  for (const start of graph.candidates.filter((c) => draft.starts.includes(c.id) && !nodes.has(`l:${c.id}`))) {
+    nodes.set(`l:${start.id}`, { key: `l:${start.id}`, kind: "origin", name: start.name, address: "", label: "", country: "", managed: false, services: [] })
+  }
   const externalByHost = new Map<string, string>()
   for (const x of draft.externals) {
     const key = `x:${x.id}`
@@ -168,8 +182,28 @@ function merged(graph: LinkGraph, draft: Layout, monitored: Node[]): { nodes: Li
   // An ignored hop leaves the editor; a restored one is back, to be measured once saved.
   const derived = [...graph.edges.filter((e) => e.auto || e.ping), ...graph.ignored.map((e) => ({ ...e, pending: true }))]
     .filter((e) => !draft.ignored.includes(e.key))
+  // A start hop follows the draft's measuring node; a link the draft dropped goes, a new one waits for the save.
+  const startHop = (task: number, to: string) => draft.start_hops.find((h) => h.task === task && `n:${h.node}` === to)
+  const waiting = (e: LinkEdge, measurer: number): LinkEdge =>
+    ({ ...e, measurer, measurer_online: undefined, last: null, latency: null, loss: null, baseline: null, state: "unknown", pending: true })
+  const starts = derived.flatMap((e) => {
+    if (!e.ping) return [e]
+    const hop = startHop(e.ping.task, e.to)
+    if (e.ping.linked && !hop) return []
+    const measurer = hop?.measurer ?? Number(e.to.slice(2))
+    return [measurer === e.measurer ? e : waiting(e, measurer)]
+  })
+  for (const h of draft.start_hops) {
+    const key = `p:${h.task}:${h.node}`
+    if (starts.some((e) => e.key === key) || draft.ignored.includes(key)) continue
+    starts.push({
+      key, auto: false, from: `l:${h.task}`, to: `n:${h.node}`, port: 0, name: nodes.get(`l:${h.task}`)?.name ?? "", target: "",
+      measurer: h.measurer, service: null, issue: null, probe: null, last: null, latency: null, loss: null, baseline: null,
+      state: "unknown", pending: true, ping: { task: h.task, interval: 60, linked: true },
+    })
+  }
   // Realm keeps forwarding to its configured host while names and external addresses are edited.
-  const edges = derived.map((e) => {
+  const edges = starts.map((e) => {
     const target = savedNodes.get(e.to)
     if (!target || target.kind === "node") return e
     const host = target.address.toLowerCase()
@@ -240,11 +274,12 @@ function PortField({ value, services, showRequired = false, onChange }: {
   )
 }
 
-function MeasurerField({ value, monitored, onChange, reset }: {
+function MeasurerField({ value, monitored, onChange, reset, about = "由该节点连接终点的 TCP 端口。" }: {
   value: string
   monitored: Node[]
   onChange: (id: string) => void
   reset?: () => void
+  about?: string
 }) {
   const hint = useId()
   const offline = monitored.find((n) => String(n.id) === value)?.online === false
@@ -260,7 +295,7 @@ function MeasurerField({ value, monitored, onChange, reset }: {
         {reset && <Button type="button" size="sm" variant="ghost" onClick={reset}>跟随起点</Button>}
       </div>
       <p id={hint} aria-live="polite" className="text-xs leading-relaxed text-muted-foreground">
-        {offline ? "所选节点离线，上线后开始测量。" : "由该节点连接终点的 TCP 端口。"}
+        {offline ? "所选节点离线，上线后开始测量。" : about}
       </p>
     </Field>
   )
@@ -332,10 +367,14 @@ function AddEdgePanel({ value, monitored, externals, services, onChange, onConne
 }
 
 /** One hop, or the parallel hops drawn as its line, such as two forwards from A to B. */
-function EdgePanel({ edges, nodes, monitored, editing, draft, setDraft, onClose }: {
+/** What a start hop can be read from: the nodes running its monitor. */
+const START_MEASURER = "该节点测到的延迟代表这个地区到终点的延迟。终点只放行白名单时，可选同地区、同服务商的节点代测。"
+
+function EdgePanel({ edges, nodes, monitored, candidates, editing, draft, setDraft, onClose }: {
   edges: LinkEdge[]
   nodes: LinkNode[]
   monitored: Node[]
+  candidates: StartOption[]
   editing: boolean
   draft: Layout
   setDraft: (d: Layout) => void
@@ -347,6 +386,14 @@ function EdgePanel({ edges, nodes, monitored, editing, draft, setDraft, onClose 
   const update = (patch: Partial<ManualEdge>) =>
     manual && setDraft({ ...draft, edges: draft.edges.map((e) => (e.id === manual.id ? { ...e, ...patch } : e)) })
   const services = nodes.find((n) => n.key === edge.to)?.services.filter((service) => service.running === true) ?? []
+  // A start hop is read from any node running its monitor; the entry itself needs no record.
+  const task = edge.ping?.task, entry = Number(edge.to.slice(2))
+  const runs = edge.ping ? candidates.find((c) => c.id === task)?.nodes ?? [] : []
+  const others = draft.start_hops.filter((h) => !(h.task === task && h.node === entry))
+  const measureStart = (measurer: number) => setDraft({
+    ...draft,
+    start_hops: edge.ping?.linked || measurer !== entry ? [...others, { task: task!, node: entry, measurer }] : others,
+  })
   return (
     <div className="space-y-4">
       <PanelTitle title={`${name(edge.from)} → ${name(edge.to)}`} onClose={onClose} />
@@ -360,11 +407,23 @@ function EdgePanel({ edges, nodes, monitored, editing, draft, setDraft, onClose 
             <Trash2 /> 删除连线
           </Button>
         </div>
+      ) : editing && edge.ping ? (
+        <div className="space-y-3">
+          <MeasurerField value={String(edge.measurer)} monitored={monitored.filter((n) => runs.includes(n.id))} about={START_MEASURER}
+            onChange={(measurer) => measureStart(Number(measurer))} />
+          {edge.ping.linked ? (
+            <Button variant="ghost" className="text-destructive" onClick={() => { setDraft({ ...draft, start_hops: others }); onClose() }}>
+              <Trash2 /> 删除连线
+            </Button>
+          ) : (
+            <Button variant="outline" onClick={() => { setDraft({ ...draft, ignored: [...draft.ignored, edge.key] }); onClose() }}>
+              <EyeOff /> 忽略此连线
+            </Button>
+          )}
+        </div>
       ) : editing && (
         <div className="space-y-3">
-          <p className="text-xs text-muted-foreground">
-            {edge.ping ? "来自「延迟」页的监控，在那里修改。忽略后不再显示。" : "由 realm 转发规则生成，修改规则后自动更新。忽略后不再显示、测量和告警。"}
-          </p>
+          <p className="text-xs text-muted-foreground">由 realm 转发规则生成，修改规则后自动更新。忽略后不再显示、测量和告警。</p>
           <Button variant="outline" onClick={() => { setDraft({ ...draft, ignored: [...draft.ignored, edge.key] }); onClose() }}>
             <EyeOff /> 忽略此连线
           </Button>
@@ -466,7 +525,7 @@ function NodePanel({ node, editing, draft, setDraft, onClose, onSelect, onConnec
           ? <Button variant="outline" onClick={name}><Plus /> 命名为外部节点</Button>
           : <p className="text-xs text-muted-foreground">在编辑拓扑中命名后，可以从它继续连线。</p>
       )}
-      {node.kind === "origin" && editing && <p className="text-xs text-muted-foreground">在「链路起点」中取消勾选即可移除。</p>}
+      {node.kind === "origin" && editing && <p className="text-xs text-muted-foreground">从卡片右侧圆点拖到节点可添加连线；在「链路起点」中取消勾选即可移除。</p>}
       {node.kind !== "target" && node.kind !== "origin" && onConnectFrom && (
         <Button variant="outline" onClick={() => onConnectFrom(node.key)}><Plus /> 从此节点连线</Button>
       )}
@@ -496,18 +555,41 @@ function ExternalFields({ value, showDetails = true, onChange, onRemove }: {
 }
 
 /** Which latency monitors start chains: the ones some entry runs. */
+/** Links a start to a node, read from a node running its monitor. */
+function LinkStartPanel({ value, title, monitored, runs, onChange, onConnect, onClose }: {
+  value: StartHop
+  title: string
+  monitored: Node[]
+  runs: number[]
+  onChange: (value: StartHop) => void
+  onConnect: () => void
+  onClose: () => void
+}) {
+  return (
+    <form aria-label="添加起点连线" className="space-y-4" onSubmit={(e) => { e.preventDefault(); onConnect() }}>
+      <PanelTitle title={title} onClose={onClose} />
+      <MeasurerField value={String(value.measurer)} monitored={monitored.filter((n) => runs.includes(n.id))} about={START_MEASURER}
+        onChange={(measurer) => onChange({ ...value, measurer: Number(measurer) })} />
+      <Button type="submit" disabled={!runs.includes(value.measurer)}>添加连线</Button>
+    </form>
+  )
+}
+
 function StartsPanel({ draft, candidates, setDraft, onClose }: {
   draft: Layout
   candidates: LinkGraph["candidates"]
   setDraft: (d: Layout) => void
   onClose: () => void
 }) {
-  const toggle = (id: number, on: boolean) =>
-    setDraft({ ...draft, starts: on ? [...draft.starts, id] : draft.starts.filter((p) => p !== id) })
+  const toggle = (id: number, on: boolean) => setDraft({
+    ...draft,
+    starts: on ? [...draft.starts, id] : draft.starts.filter((p) => p !== id),
+    start_hops: on ? draft.start_hops : draft.start_hops.filter((h) => h.task !== id),
+  })
   return (
     <div className="space-y-4">
       <PanelTitle title="链路起点" onClose={onClose} />
-      <p className="text-xs text-muted-foreground">「延迟」页的监控代表一个地区，线路首个节点测到它的延迟即该地区用户到该节点的延迟。</p>
+      <p className="text-xs text-muted-foreground">「延迟」页的监控代表一个地区，线路首个节点测到它的延迟即该地区用户到该节点的延迟。勾选后会自动连到运行它的首个节点；也可以从起点卡片右侧圆点拖到其他节点，选择由哪个节点代测。</p>
       {candidates.length ? (
         <ul className="space-y-2 text-sm">
           {candidates.map((c) => (
@@ -519,7 +601,7 @@ function StartsPanel({ draft, candidates, setDraft, onClose }: {
             </li>
           ))}
         </ul>
-      ) : <p className="text-sm text-muted-foreground">没有线路首个节点运行「延迟」页的监控。</p>}
+      ) : <p className="text-sm text-muted-foreground">还没有节点运行「延迟」页的监控。</p>}
     </div>
   )
 }
@@ -578,6 +660,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
   const [listing, setListing] = useState<"starts" | "ignored" | null>(null)
   const [adding, setAdding] = useState<External | null>(null)
   const [edgeForm, setEdgeForm] = useState<NewEdge | null>(null)
+  const [linking, setLinking] = useState<StartHop | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState("")
   const [review, setReview] = useState<LayoutReview | null>(null)
@@ -585,7 +668,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
   const [leaving, setLeaving] = useState<((leave: boolean) => void) | null>(null)
   const readVersion = useRef(0)
   const editing = draft !== null
-  const formOpen = adding !== null || edgeForm !== null
+  const formOpen = adding !== null || edgeForm !== null || linking !== null
   const editorBusy = saving || review !== null
   const availableNodes = checkedNodes ?? monitored
 
@@ -651,6 +734,23 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
 
   const beginEdge = (from = "", to = "") => {
     if (!availableNodes.length || editorBusy || formOpen) return
+    // A start links to a node only, read from a node running its monitor.
+    if (from.startsWith("l:")) {
+      if (!to.startsWith("n:")) {
+        toast.error("起点只能连到节点")
+        return
+      }
+      const task = Number(from.slice(2)), node = Number(to.slice(2))
+      const runs = graph.candidates.find((c) => c.id === task)?.nodes ?? []
+      const known = view.edges.find((e) => e.key === `p:${task}:${node}`)
+      setListing(null)
+      if (known) setSelected(known.key)
+      else {
+        setSelected(null)
+        setLinking({ task, node, measurer: runs.includes(node) ? node : runs[0] ?? 0 })
+      }
+      return
+    }
     const layout = draft ?? graph.layout
     if (!draft) openEditor()
     const onlyNode = availableNodes.length === 1 ? String(availableNodes[0].id) : ""
@@ -682,7 +782,8 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
     setSelected(`m:${id}`)
   }
 
-  const nameOf = (key: string) => graph.nodes.find((node) => node.key === key)?.name
+  const nameOf = (key: string) => view.nodes.find((node) => node.key === key)?.name
+    ?? graph.nodes.find((node) => node.key === key)?.name
     ?? review?.latest.nodes.find((node) => node.key === key)?.name
     ?? draft?.externals.find((node) => `x:${node.id}` === key)?.name
     ?? monitored.find((node) => `n:${node.id}` === key)?.name ?? key
@@ -756,12 +857,21 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
     }
   }
 
+  function linkStart() {
+    if (!draft || !linking) return
+    const others = draft.start_hops.filter((h) => !(h.task === linking.task && h.node === linking.node))
+    setDraft({ ...draft, start_hops: [...others, linking] })
+    setLinking(null)
+    setSelected(`p:${linking.task}:${linking.node}`)
+  }
+
   function stop() {
     setDraft(null)
     setReview(null)
     setCheckedNodes(null)
     setAdding(null)
     setEdgeForm(null)
+    setLinking(null)
     setListing(null)
     setSaveError("")
     setSelected(null)
@@ -773,6 +883,10 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
     <StartsPanel draft={draft} candidates={graph.candidates} setDraft={setDraft} onClose={() => setListing(null)} />
   ) : draft && listing === "ignored" ? (
     <IgnoredPanel graph={graph} draft={draft} setDraft={setDraft} onClose={() => setListing(null)} />
+  ) : draft && linking ? (
+    <LinkStartPanel value={linking} title={`${nameOf(`l:${linking.task}`)} → ${nameOf(`n:${linking.node}`)}`} monitored={availableNodes}
+      runs={graph.candidates.find((c) => c.id === linking.task)?.nodes ?? []}
+      onChange={setLinking} onConnect={linkStart} onClose={() => setLinking(null)} />
   ) : draft && edgeForm ? (
     <AddEdgePanel value={edgeForm} monitored={availableNodes} externals={draft.externals}
       services={view.nodes.find((node) => node.key === edgeForm.to)?.services.filter((service) => service.running === true) ?? []}
@@ -793,7 +907,8 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
       </Button>
     </div>
   ) : selectedEdge ? (
-    <EdgePanel edges={editing ? [selectedEdge] : bundleOf(view.edges, selectedEdge.key)} nodes={view.nodes} monitored={availableNodes} editing={editing} draft={draft ?? graph.layout} setDraft={setDraft} onClose={() => setSelected(null)} />
+    <EdgePanel edges={editing ? [selectedEdge] : bundleOf(view.edges, selectedEdge.key)} nodes={view.nodes} monitored={availableNodes}
+      candidates={graph.candidates} editing={editing} draft={draft ?? graph.layout} setDraft={setDraft} onClose={() => setSelected(null)} />
   ) : selectedNode ? (
     <NodePanel node={selectedNode} editing={editing} draft={draft ?? graph.layout} setDraft={setDraft}
       onClose={() => setSelected(null)} onSelect={setSelected} onConnectFrom={editing && availableNodes.length > 0 ? beginEdge : undefined} />
@@ -814,7 +929,9 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {editing ? (
-          view.nodes.length > 0 && <p className="text-sm text-muted-foreground">拖动卡片调整位置；从卡片右侧圆点拖到另一张卡片连线。</p>
+          <p className="text-sm text-muted-foreground">
+            {view.nodes.length > 0 ? "拖动卡片调整位置；从卡片右侧圆点拖到另一张卡片连线。" : "添加连线或外部节点开始绘制拓扑。"}
+          </p>
         ) : (
           <div title={`每段由测量节点做 TCP 握手，每 ${graph.interval} 秒一次，取近 ${graph.window / 60} 分钟中位数`}>
             {graph.nodes.length > 0 && <Stats edges={view.edges} paths={paths} />}
@@ -823,16 +940,6 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
         <div className="flex flex-wrap gap-2">
           {editing ? (
             <>
-              {view.nodes.length > 0 && (availableNodes.length > 0
-                ? <Button variant="outline" disabled={editorBusy || formOpen} onClick={() => beginEdge()}><Plus /> 添加连线</Button>
-                : nodesPage)}
-              <Button variant="outline" disabled={editorBusy || formOpen} onClick={() => { setSelected(null); setAdding(newExternal()) }}><Plus /> 外部节点</Button>
-              <Button variant="outline" disabled={editorBusy || formOpen} aria-pressed={listing === "starts"} onClick={() => { setSelected(null); setListing(listing === "starts" ? null : "starts") }}>链路起点</Button>
-              {(draft.ignored.length > 0 || listing === "ignored") && (
-                <Button variant="outline" disabled={editorBusy || formOpen} aria-pressed={listing === "ignored"} onClick={() => { setSelected(null); setListing(listing === "ignored" ? null : "ignored") }}>
-                  已忽略 {draft.ignored.length}
-                </Button>
-              )}
               <Button variant="ghost" onClick={stop} disabled={saving}>取消</Button>
               <Button onClick={save} disabled={editorBusy || formOpen || !dirty || invalidReferences.length > 0} aria-label="保存拓扑" aria-busy={saving}>
                 {saving ? "保存拓扑中…" : "保存拓扑"}
@@ -850,6 +957,34 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
           )}
         </div>
       </div>
+      {/* Editing tools, by what they act on: hops and cards, starts and ignored hops, then the layout. */}
+      {editing && (
+        <div role="toolbar" aria-label="编辑工具" className="flex flex-wrap items-center gap-1 rounded-lg border bg-muted/40 p-1">
+          {availableNodes.length > 0
+            ? <Button variant="ghost" size="sm" disabled={editorBusy || formOpen} onClick={() => beginEdge()}><Plus /> 添加连线</Button>
+            : nodesPage}
+          <Button variant="ghost" size="sm" disabled={editorBusy || formOpen} onClick={() => { setSelected(null); setListing(null); setAdding(newExternal()) }}>
+            <Globe /> 外部节点
+          </Button>
+          <span aria-hidden="true" className="mx-1 h-5 w-px bg-border" />
+          <Button variant="ghost" size="sm" disabled={editorBusy || formOpen} aria-pressed={listing === "starts"} className="aria-pressed:bg-background aria-pressed:shadow-sm"
+            onClick={() => { setSelected(null); setListing(listing === "starts" ? null : "starts") }}>
+            <Radio /> 链路起点
+          </Button>
+          {(draft.ignored.length > 0 || listing === "ignored") && (
+            <Button variant="ghost" size="sm" disabled={editorBusy || formOpen} aria-pressed={listing === "ignored"} className="aria-pressed:bg-background aria-pressed:shadow-sm"
+              onClick={() => { setSelected(null); setListing(listing === "ignored" ? null : "ignored") }}>
+              <EyeOff /> 已忽略 {draft.ignored.length}
+            </Button>
+          )}
+          <span aria-hidden="true" className="mx-1 h-5 w-px bg-border" />
+          {/* Lays the cards out afresh, by their links; kept only once saved. */}
+          <Button variant="ghost" size="sm" disabled={editorBusy || formOpen || view.nodes.length < 2} onClick={() =>
+            setDraft((current) => current && ({ ...current, positions: { ...current.positions, ...autoPositions(view.nodes, view.edges) } }))}>
+            <LayoutGrid /> 自动排列
+          </Button>
+        </div>
+      )}
 
       {(saveError || loadError) && (
         <div className="flex flex-wrap items-center gap-2">
