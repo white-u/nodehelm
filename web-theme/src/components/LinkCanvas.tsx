@@ -653,10 +653,9 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
   const crosses = (own: number, [x, y]: Point, w: number) => segments.reduce((sum, list, i) => sum + (i === own ? 0
     : list.filter(([a, b]) => Math.max(a[0], b[0]) > x - w / 2 + 2 && Math.min(a[0], b[0]) < x + w / 2 - 2
       && Math.max(a[1], b[1]) > y - 8 && Math.min(a[1], b[1]) < y + 8).length), 0)
-  // How much of the cards a label covers: a corner on a card's edge beats two labels on each other.
-  const covers = ([x, y]: Point, w: number) => [...cells.values()].reduce((sum, { c, r }) =>
-    sum + Math.max(0, Math.min(x + w / 2, right(c) + 4) - Math.max(x - w / 2, left(c) - 4))
-      * Math.max(0, Math.min(y + 10, top(r) + CARD_H) - Math.max(y - 10, top(r))) / 2, 0)
+  // The cards a label covers: worse than crossing lines, though not as bad as covering a label.
+  const covers = ([x, y]: Point, w: number) => [...cells.values()].filter(({ c, r }) =>
+    x + w / 2 > left(c) && x - w / 2 < right(c) && y + 10 > top(r) && y - 10 < top(r) + CARD_H).length
   // The stretch before a hop's arrow, where its label would crowd it.
   const arrows = drafts.map(({ points }) => {
     const [a, b] = points.slice(-2)
@@ -680,7 +679,7 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     const w = width(e)
     const anywhere = segments[i].flatMap(([a, b]) => along(a, b, w + 24))
     const spots = [...options, ...anywhere]
-    const cost = (o: Point) => (crosses(i, o, w) + crowds(i, o, w)) * 10_000 + covers(o, w) + overlap(o, w)
+    const cost = (o: Point) => (crosses(i, o, w) + crowds(i, o, w)) * 10_000 + covers(o, w) * 100_000 + overlap(o, w)
     const spot = spots.find((o) => cost(o) === 0) ?? spots.reduce((a, b) => (cost(b) < cost(a) ? b : a))
     labels.push([...spot, w])
     label.set(e.key, spot)
