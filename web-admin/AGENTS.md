@@ -12,7 +12,7 @@
 | 节点 | [nodes/Nodes.tsx](src/features/nodes/Nodes.tsx)：列表与节点操作；[NodeForms.tsx](src/features/nodes/NodeForms.tsx)：新增、分组及编辑节点的基本、流量、计费页 |
 | 节点控件与安装 | [nodes/NodeControls.tsx](src/features/nodes/NodeControls.tsx)：地址、筛选与节点选择；[AgentInstall.tsx](src/features/nodes/AgentInstall.tsx)：监控 Agent 安装、注册及命令辅助 |
 | 延迟探测 | [monitoring/Ping.tsx](src/features/monitoring/Ping.tsx)：探测列表、表单、节点关联与视图切换 |
-| 链路 | [links/Links.tsx](src/features/links/Links.tsx)：从空拓扑或拖拽进入连线表单，选择两端、外部目标、测量节点和实际可访问的目标 TCP 端口，保存布局；[LinkCanvas.tsx](src/features/links/LinkCanvas.tsx)：拓扑画布（网格排列与吸附互换、居中与按宽度收窄缩放、正交连线、交叉跨越弧与按宽度避让的标签、起点分色与流光、仅标延迟、同端点连线合并、异常段高亮、悬停预览、全屏）、转发／手动测量／延迟监控图例、统计、链路起点卡片与线路推导，与默认主题的同名文件保持一致；Links.tsx 另含编辑工具栏、「自动排列」、「链路起点」勾选面板、起点连线与测量节点（代测）表单和「已忽略」连线的恢复面板 |
+| 链路 | [links/Links.tsx](src/features/links/Links.tsx)：从空拓扑或拖拽进入连线表单，选择两端、外部目标、测量节点和实际可访问的目标 TCP 端口，保存布局；[LinkCanvas.tsx](src/features/links/LinkCanvas.tsx)：拓扑画布（网格排列与吸附互换、居中与按宽度收窄缩放、正交连线、交叉跨越弧、按标签需要加宽列间距且互不遮挡的标签、起点分色与流光、仅标延迟、同端点连线合并、异常段高亮、悬停预览、全屏）、转发／手动测量／延迟监控图例、统计、链路起点卡片与线路推导，与默认主题的同名文件保持一致；Links.tsx 另含编辑工具栏、「自动排列」、「链路起点」勾选面板、起点连线与测量节点（代测）表单和「已忽略」连线的恢复面板 |
 | 服务总览 | [services/Management.tsx](src/features/services/Management.tsx)：节点卡片、卡片内展开、接入筛选、状态读取、选择和结果确认调度 |
 | 服务配置与维护 | [services/ServiceDetail.tsx](src/features/services/ServiceDetail.tsx)：模块配置、Snell／singbox／realm 转发页内表单、配置文本、独立节点管理（生成一行接入命令）及顶部核心维护和操作记录 |
 | 服务页交互 | [services/ServiceInteractions.tsx](src/features/services/ServiceInteractions.tsx)：页内展开区、异步操作确认、放弃草稿和节点名称确认 |

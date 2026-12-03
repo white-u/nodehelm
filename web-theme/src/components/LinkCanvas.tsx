@@ -119,24 +119,61 @@ const BY_ARROW = 24
 /** Spacing between parallel tracks in one gutter or channel, and return lanes under the cards. */
 const TRACK = 12
 const LANE = 26
+/** Rows apart for labels on starts that enter one card from the same side: a label high, and a little. */
+const LABEL_ROW = 22
+/** Where hops split, from a gutter's left; the least room between the splits and the merges. */
+const SPLIT = Math.round(GUTTER * 0.38)
+const MIDDLE = 24
+/** The least room from a gutter's left to its merges, for the splits. */
+const SPLIT_LEAST = 72
 /** The least the canvas narrows to before it scrolls. */
 const NARROW = { card: 150, gutter: 150, pad: 20 }
 
-/** Card and gutter widths as drawn, narrowed to fit the room. */
-type Metrics = { card: number; gutter: number; pad: number; col: number }
-const WIDE: Metrics = { card: CARD_W, gutter: GUTTER, pad: PAD, col: COL }
+/**
+ * Cards and gutters as drawn: each column's left, and in each gutter how far from its
+ * left hops split and how far from its right they merge.
+ */
+type Metrics = { card: number; pad: number; x: number[]; split: number[]; merge: number[] }
 
-/** Gutters narrow first, then cards, then margins, until the columns fit. */
-function fit(columns: number, room: number): Metrics {
-  if (room <= 0) return WIDE
-  const width = (m: Omit<Metrics, "col">) => 2 * m.pad + columns * m.card + (columns - 1) * m.gutter
-  const m = { card: CARD_W, gutter: GUTTER, pad: PAD }
-  for (const [key, count] of [["gutter", columns - 1], ["card", columns], ["pad", 2]] as const) {
-    const over = width(m) - room
-    if (over <= 0 || count === 0) continue
-    m[key] = Math.max(NARROW[key], m[key] - Math.ceil(over / count))
+/**
+ * Each gutter is as wide as the labels by its arrows need. Gutters narrow first, but never
+ * below the room for those labels, then cards, then margins; past that the drawing is scaled.
+ */
+function fit(columns: number, room: number, entry: number[]): Metrics {
+  const merge = Array.from({ length: columns - 1 }, (_, g) => Math.max(SPLIT, entry[g] ?? 0))
+  const wanted = merge.map((m) => Math.max(GUTTER, SPLIT + m + MIDDLE))
+  const least = merge.map((m, g) => Math.max(NARROW.gutter, Math.min(wanted[g], m + SPLIT_LEAST)))
+  let gutters = wanted, card = CARD_W, pad = PAD
+  const over = () => 2 * pad + columns * card + gutters.reduce((sum, g) => sum + g, 0) - room
+  if (room > 0) {
+    const slack = wanted.reduce((sum, g, i) => sum + g - least[i], 0)
+    if (over() > 0 && slack > 0) {
+      const cut = Math.min(1, over() / slack)
+      gutters = wanted.map((g, i) => Math.floor(g - (g - least[i]) * cut))
+    }
+    if (over() > 0) card = Math.max(NARROW.card, card - Math.ceil(over() / columns))
+    if (over() > 0) pad = Math.max(NARROW.pad, pad - Math.ceil(over() / 2))
   }
-  return { ...m, col: m.card + m.gutter }
+  const x = [pad]
+  for (const g of gutters) x.push(x[x.length - 1] + card + g)
+  // The merges keep the labels' room; the splits take what is left.
+  const merges = gutters.map((g, i) => Math.min(merge[i], g - SPLIT_LEAST))
+  return { card, pad, x, merge: merges, split: gutters.map((g, i) => Math.min(SPLIT, (g - merges[i]) / 2)) }
+}
+
+/** The room each gutter needs between its merges and the next column, for a label by every arrow. */
+function entryRoom(edges: LinkEdge[], cells: Map<string, Cell>, width: (e: LinkEdge) => number) {
+  const room: number[] = []
+  // Every hop into the next column may merge on a track of its own, half of them toward the cards.
+  const merging = (c: number) => edges.filter((o) => cells.get(o.to)?.c === c + 1 && (cells.get(o.from)?.c ?? c + 1) <= c).length
+  for (const e of edges) {
+    const s = cells.get(e.from), t = cells.get(e.to)
+    if (!s || !t || t.c !== s.c + 1) continue
+    const starts = edges.filter((o) => o.to === e.to && fromStart(o) && cells.get(o.from)?.c === s.c).length
+    room[s.c] = Math.max(room[s.c] ?? 0,
+      width(e) + BY_ARROW + 14 + 6 * Math.max(0, starts - 1) + TRACK * Math.ceil((merging(s.c) - 1) / 2))
+  }
+  return room
 }
 
 export function latencyText(e: Pick<LinkEdge, "latency">) {
@@ -490,7 +527,7 @@ function stack<T extends { from: number; to: number }>(spans: T[]) {
  * that is the hop's own: by the arrow, else by the source, else on the turn.
  */
 function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m: Metrics, width: (e: LinkEdge) => number) {
-  const left = (c: number) => m.pad + c * m.col
+  const left = (c: number) => m.x[c]
   const right = (c: number) => left(c) + m.card
   const top = (r: number) => m.pad + r * ROW
   const middle = (key: string) => top(cells.get(key)!.r) + CARD_H / 2
@@ -498,6 +535,8 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
   // Starts into a card that other hops also enter each get their own height on its edge, so a
   // start's line never shares a stretch with another's: from above they enter higher, from below lower.
   const enter = new Map<string, number>()
+  const row = new Map<string, number>()
+  const step = new Map<string, number>()
   for (const to of new Set(edges.filter(fromStart).map((e) => e.to))) {
     const t = cells.get(to)
     if (!t) continue
@@ -506,11 +545,25 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     const rowOf = (e: LinkEdge) => cells.get(e.from)!.r
     const starts = coming.filter(fromStart).sort((a, b) => rowOf(a) - rowOf(b) || a.key.localeCompare(b.key))
     const above = starts.filter((e) => rowOf(e) < t.r), below = starts.filter((e) => rowOf(e) > t.r)
-    const room = CARD_H / 2 - 8
+    // Clear of the card's rounded corners.
+    const room = CARD_H / 2 - 6
     above.forEach((e, i) => enter.set(e.key, -Math.round(((above.length - i) * room) / above.length)))
     below.forEach((e, i) => enter.set(e.key, Math.round(((i + 1) * room) / below.length)))
+    // Labels need rows further apart than the entries can be: a start whose label has no room at
+    // its entry runs on a row further out and steps to the entry just before the arrow, the
+    // outermost nearest the card, so no steps cross.
+    for (const side of [[...above].reverse(), below]) {
+      let last = 0
+      side.forEach((e, i) => {
+        const y = enter.get(e.key)!, out = Math.sign(y)
+        last = out * Math.max(Math.abs(y), Math.abs(last) + LABEL_ROW)
+        row.set(e.key, last)
+        step.set(e.key, side.length - 1 - i)
+      })
+    }
   }
   const endY = (e: LinkEdge) => middle(e.to) + (enter.get(e.key) ?? 0)
+  const rowY = (e: LinkEdge) => middle(e.to) + (row.get(e.key) ?? enter.get(e.key) ?? 0)
   const kind = (s: Cell, t: Cell, e: LinkEdge) => {
     if (e.from === e.to || t.c < s.c) return "back"
     if (t.c === s.c) {
@@ -561,7 +614,7 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
   const turns = new Map<string, string[]>()
   for (const l of lines) {
     const ys = [middle(l.e.from), endY(l.e)]
-    if (l.kind === "bend") turns.set(l.e.key, [run(l.s.c, into(l), ys[0], ys[1])])
+    if (l.kind === "bend") turns.set(l.e.key, [run(l.s.c, into(l), ys[0], rowY(l.e))])
     if (l.kind === "side") turns.set(l.e.key, [run(l.s.c, `s:${l.e.key}`, ys[0], ys[1])])
     if (l.kind === "skip") {
       const y = channelY.get(l.e.key)!
@@ -573,7 +626,7 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
   for (const gutter of new Set([...runs.values()].map((r) => r.gutter))) {
     for (const merge of [true, false]) {
       const here = [...runs].filter(([id, r]) => r.gutter === gutter && id.includes("|i:") === merge).map(([id, r]) => ({ id, ...r }))
-      const base = right(gutter) + m.gutter * (merge ? 0.62 : 0.38)
+      const base = merge ? left(gutter + 1) - m.merge[gutter] : right(gutter) + m.split[gutter]
       for (const r of stack(here)) trackX.set(r.id, base + offset(r.index) * TRACK)
     }
   }
@@ -604,9 +657,9 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     const ax = right(s.c), bx = left(t.c)
     const w = width(e)
     // By the arrow or by the source, on a level stretch from `from` to `to` that the label fits in.
-    const level = (from: number, to: number, y: number, atEnd: boolean): Point[] => {
+    const level = (from: number, to: number, y: number, atEnd: boolean, gap = BY_ARROW): Point[] => {
       // Edges line up: by the arrow flush right, by the source flush left.
-      const x = atEnd ? to - BY_ARROW - w / 2 : from + 10 + w / 2
+      const x = atEnd ? to - gap - w / 2 : from + 10 + w / 2
       return x - w / 2 >= from + 4 && x + w / 2 <= to - 6 ? [[x, y]] : []
     }
     // In a narrow gutter: by the arrow still, over the hop's own turn but clear of other lines.
@@ -617,8 +670,12 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
       ] })
     } else if (l.kind === "bend") {
       const x = trackX.get(turns.get(e.key)![0])!
-      const byArrow = fanIn(l) ? [] : level(x + 10, bx, by, true), bySource = fanOut(l) ? [] : level(ax, x - 10, ay, false)
-      drafts.push({ e, ...draw([[ax, ay], [x, ay], [x, by], [bx, by]]), options: [
+      // A start on a row of its own steps to its entry before the arrow; its label sits on the row.
+      const ry = rowY(e), sx = bx - BY_ARROW - 6 - (step.get(e.key) ?? 0) * 6
+      const byArrow = fanIn(l) ? [] : ry === by ? level(x + 10, bx, by, true) : level(x + 10, sx, ry, true, 10)
+      const bySource = fanOut(l) ? [] : level(ax, x - 10, ay, false)
+      const corners: Point[] = ry === by ? [[x, by]] : [[x, ry], [sx, ry], [sx, by]]
+      drafts.push({ e, ...draw([[ax, ay], [x, ay], ...corners, [bx, by]]), options: [
         ...(fromStart(e) ? [...bySource, ...byArrow] : [...byArrow, ...bySource]), ...tight(by), ...along([x, ay], [x, by]),
         ...level(x + 10, bx, by, true), ...level(ax, x - 10, ay, false), [x, (ay + by) / 2],
       ] })
@@ -769,12 +826,19 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
   const placed = gridCells(nodes.map((n) => n.key), positions, edges)
   const columns = Math.max(1, ...[...placed.values()].map((cell) => cell.c + 1)) + (editing ? 1 : 0)
   const rows = Math.max(1, ...[...placed.values()].map((cell) => cell.r + 1)) + (editing ? 1 : 0)
+  // Viewing, parallel hops share a line; editing keeps each one to pick.
+  const groups = editing ? edges.map((e) => [e]) : bundles(edges)
+  // A line keeps its first hop's key as states change; it shows the worst hop.
+  const drawn = groups.map((group) => ({ ...lead(group), key: group[0].key }))
+  const members = new Map(drawn.map((e, i) => [e.key, groups[i]]))
+  const labelSize = (e: LinkEdge) => labelWidth(e, members.get(e.key)!)
   // Narrowed to the room, and past that drawn smaller, down to a readable size; then it scrolls.
-  const m = fit(columns, room[0])
-  const place = ({ c, r }: Cell): [number, number] => [m.pad + c * m.col, m.pad + r * ROW]
+  const m = fit(columns, room[0], entryRoom(drawn, placed, labelSize))
+  const place = ({ c, r }: Cell): [number, number] => [m.x[c], m.pad + r * ROW]
   // While a card is dragged, it shows where it would land and what it would swap with.
+  const dropX = drag?.kind === "move" ? drag.x - drag.dx : 0
   const target = drag?.kind === "move" && drag.moved ? {
-    c: Math.min(columns - 1, Math.max(0, Math.round((drag.x - drag.dx - m.pad) / m.col))),
+    c: m.x.reduce((best, x, c) => (Math.abs(x - dropX) < Math.abs(m.x[best] - dropX) ? c : best), 0),
     r: Math.min(rows - 1, Math.max(0, Math.round((drag.y - drag.dy - m.pad) / ROW))),
   } : null
   const cells = new Map(placed)
@@ -784,15 +848,10 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
     cells.set(drag.key, target)
   }
   const at = (key: string) => place(cells.get(key) ?? { c: 0, r: 0 })
-  // Viewing, parallel hops share a line; editing keeps each one to pick.
-  const groups = editing ? edges.map((e) => [e]) : bundles(edges)
-  // A line keeps its first hop's key as states change; it shows the worst hop.
-  const drawn = groups.map((group) => ({ ...lead(group), key: group[0].key }))
-  const members = new Map(drawn.map((e, i) => [e.key, groups[i]]))
-  const { paths, right, bottom } = routeLines(drawn, cells, rows, m, (e) => labelWidth(e, members.get(e.key)!))
+  const { paths, right, bottom } = routeLines(drawn, cells, rows, m, labelSize)
   // The worst hops are drawn last, over any line they share a stretch with.
   const painted = [...paths].sort((a, b) => RANK[hopState(a.e)] - RANK[hopState(b.e)])
-  const contentWidth = Math.max(m.pad + columns * m.col - m.gutter, right) + m.pad
+  const contentWidth = Math.max(m.x[columns - 1] + m.card, right) + m.pad
   const contentHeight = bottom + m.pad
   const scale = room[0] > 0 ? Math.min(1, Math.max(0.75, room[0] / contentWidth)) : 1
   // Whole pixels, the width never over the room: a fraction too wide would show a scrollbar,
