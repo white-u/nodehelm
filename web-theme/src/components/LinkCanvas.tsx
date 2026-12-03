@@ -169,9 +169,9 @@ function entryRoom(edges: LinkEdge[], cells: Map<string, Cell>, width: (e: LinkE
   for (const e of edges) {
     const s = cells.get(e.from), t = cells.get(e.to)
     if (!s || !t || t.c !== s.c + 1) continue
-    const starts = edges.filter((o) => o.to === e.to && fromStart(o) && cells.get(o.from)?.c === s.c).length
+    const arrows = edges.filter((o) => o.to === e.to && (cells.get(o.from)?.c ?? t.c) < t.c).length
     room[s.c] = Math.max(room[s.c] ?? 0,
-      width(e) + BY_ARROW + 26 + 8 * Math.max(0, starts - 1) + TRACK * Math.ceil((merging(s.c) - 1) / 2))
+      width(e) + BY_ARROW + 26 + 8 * Math.max(0, arrows - 1) + TRACK * Math.ceil((merging(s.c) - 1) / 2))
   }
   return room
 }
@@ -537,33 +537,37 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
   const enter = new Map<string, number>()
   const row = new Map<string, number>()
   const step = new Map<string, number>()
-  for (const to of new Set(edges.filter(fromStart).map((e) => e.to))) {
-    const t = cells.get(to)
-    if (!t) continue
-    const coming = edges.filter((e) => e.to === to && cells.has(e.from) && cells.get(e.from)!.c < t.c)
+  // Every hop into a card's left side has an arrow of its own, and the arrows share the edge
+  // evenly: one in the middle, two at the thirds. They are ordered by where they come from, so
+  // they do not cross; hops back from the right come round from below.
+  for (const [to, t] of cells) {
+    const coming = edges.filter((e) => {
+      const s = cells.get(e.from)
+      return e.to === to && s && (s.c < t.c || (t.c > 0 && (s.c > t.c || e.from === to)))
+    })
     if (coming.length < 2) continue
-    const rowOf = (e: LinkEdge) => cells.get(e.from)!.r
-    const starts = coming.filter(fromStart).sort((a, b) => rowOf(a) - rowOf(b) || a.key.localeCompare(b.key))
-    const above = starts.filter((e) => rowOf(e) < t.r), below = starts.filter((e) => rowOf(e) > t.r)
-    // Clear of the card's rounded corners.
-    const room = CARD_H / 2 - 6
-    above.forEach((e, i) => enter.set(e.key, -Math.round(((above.length - i) * room) / above.length)))
-    below.forEach((e, i) => enter.set(e.key, Math.round(((i + 1) * room) / below.length)))
-    // Labels need rows further apart than the entries can be: a start whose label has no room at
-    // its entry runs on a row further out and steps to the entry before the arrow, the outermost
-    // nearest the card, so no steps cross. A row is never at another's entry, where it would
-    // seem to run into that line's arrow.
-    for (const side of [[...above].reverse(), below]) {
-      const entries = side.map((e) => Math.abs(enter.get(e.key)!))
-      let last = 0
-      side.forEach((e, i) => {
-        const y = enter.get(e.key)!
-        let at = Math.max(Math.abs(y), last + LABEL_ROW)
-        while (at !== Math.abs(y) && entries.some((o) => Math.abs(o - at) < 8)) at += 4
+    const order = (e: LinkEdge) => (cells.get(e.from)!.c < t.c ? cells.get(e.from)!.r : Infinity)
+    coming.sort((a, b) => order(a) - order(b) || a.key.localeCompare(b.key))
+    const n = coming.length, middleIndex = (n - 1) / 2
+    const entries = coming.map((_, i) => (i - middleIndex) * (CARD_H / (n + 1)))
+    // Labels need rows further apart than the arrows: from the middle out, each row is a label
+    // from the last and clear of the other arrows, and a line steps from its row to its arrow
+    // before the card, the outermost nearest, so no steps cross. An arrow nearly level with its
+    // row moves onto the row instead.
+    for (const side of [-1, 1]) {
+      const indices = coming.map((_, i) => i).filter((i) => (i - middleIndex) * side > 0)
+      if (side < 0) indices.reverse()
+      let last = n % 2 ? 0 : -LABEL_ROW / 2
+      for (const i of indices) {
+        const own = Math.abs(entries[i])
+        let at = Math.max(own, last + LABEL_ROW)
+        while (at - own >= 4 && indices.some((j) => j !== i && Math.abs(Math.abs(entries[j]) - at) < 8)) at += 4
+        if (at - own < 4) entries[i] = side * at
         last = at
-        row.set(e.key, Math.sign(y) * at)
-        step.set(e.key, side.length - 1 - i)
-      })
+        enter.set(coming[i].key, Math.round(entries[i]))
+        row.set(coming[i].key, side * at)
+        step.set(coming[i].key, side < 0 ? i : n - 1 - i)
+      }
     }
   }
   const endY = (e: LinkEdge) => middle(e.to) + (enter.get(e.key) ?? 0)

@@ -228,8 +228,20 @@ try {
   const chainHops = chainEdges.map(({ from, to }, i) => hop(`c${i}`, from, to, 443, 1000 + i))
   const chainMarkup = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: chainNodes, edges: chainHops, positions: legacy }))
   const level = lines(chainMarkup).filter((d) => /^M[\d.]+,[\d.]+ H[\d.]+$/.test(d))
-  assert.equal(level.length, 4, "every hop between level cards is straight")
-  assert.equal(lines(chainMarkup).filter((d) => turns(d).length === 2).length, 2, "the rest turn once")
+  assert.equal(level.length, 2, "a hop that is a card's only arrow runs straight between level cards")
+  // Arrows into one card share its edge evenly about the middle, in the order their lines come from.
+  const end = (d) => {
+    const after = Array.from(d.matchAll(/Q[\d.-]+,[\d.-]+ ([\d.-]+),([\d.-]+)/g)).at(-1)
+    return [Number(d.match(/H([\d.-]+)$/)[1]), Number(after ? after[2] : d.match(/^M[\d.-]+,([\d.-]+)/)[1])]
+  }
+  const arrows = Map.groupBy(lines(chainMarkup).map(end), ([x, y]) => `${x}:${Math.floor((y - PAD) / ROW)}`)
+  const pairs = [...arrows.values()].filter((list) => list.length === 2)
+  assert.equal(pairs.length, 2, "two cards have two arrows each")
+  for (const [[, a], [, b]] of pairs) {
+    const middle = (a + b) / 2
+    assert.ok(Math.abs(b - a) >= CARD_H / 3 && Math.abs(b - a) <= CARD_H / 2, "two arrows sit about the thirds of the edge")
+    assert.equal((middle - PAD - CARD_H / 2) % ROW, 0, "about the card's middle")
+  }
   const labelSpots = Array.from(chainMarkup.matchAll(/style="left:([\d.]+)px;top:([\d.]+)px;color/g), ([, x, y]) => [Number(x), Number(y)])
   assert.equal(labelSpots.length, chainHops.length)
   assert.ok(labelSpots.every(([x, y], i) => labelSpots.every(([ox, oy], j) => i === j || Math.abs(x - ox) >= 72 || Math.abs(y - oy) >= 24)),
