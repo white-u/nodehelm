@@ -14,7 +14,7 @@
 set -eu
 die() { echo "$*" >&2; exit 1; }
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-MODE=deploy AGENT= DATA=
+MODE=deploy AGENT='' DATA=''
 while [ $# -gt 0 ]; do
   case $1 in
     --agent) AGENT=1 ;;
