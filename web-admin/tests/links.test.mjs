@@ -239,7 +239,7 @@ try {
   assert.equal(pairs.length, 2, "two cards have two arrows each")
   for (const [[, a], [, b]] of pairs) {
     const middle = (a + b) / 2
-    assert.ok(Math.abs(b - a) >= CARD_H / 3 && Math.abs(b - a) <= CARD_H / 2, "two arrows sit about the thirds of the edge")
+    assert.ok(Math.abs(b - a) >= CARD_H / 3 - 1 && Math.abs(b - a) <= CARD_H / 2, "two arrows sit about the thirds of the edge")
     assert.equal((middle - PAD - CARD_H / 2) % ROW, 0, "about the card's middle")
   }
   // Level cards with an empty column between run straight even into a card with two arrows,

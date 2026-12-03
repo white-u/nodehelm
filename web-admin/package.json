@@ -10,7 +10,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node src/lib/api.test.ts && node src/features/services/model.test.ts && node tests/links.test.mjs",
+    "test": "node src/lib/api.test.ts && node src/features/services/model.test.ts && node tests/links.test.mjs && node tests/link-layout.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

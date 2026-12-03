@@ -139,12 +139,12 @@ type Metrics = { card: number; pad: number; x: number[]; split: number[]; merge:
  * Each gutter is as wide as the labels by its arrows need. Gutters narrow first, but never
  * below the room for those labels, then cards, then margins; past that the drawing is scaled.
  */
-function fit(columns: number, room: number, entry: number[]): Metrics {
+function fit(columns: number, room: number, entry: number[], lead = 0): Metrics {
   const merge = Array.from({ length: columns - 1 }, (_, g) => Math.max(SPLIT, entry[g] ?? 0))
   const wanted = merge.map((m) => Math.max(GUTTER, SPLIT + m + MIDDLE))
   const least = merge.map((m, g) => Math.max(NARROW.gutter, Math.min(wanted[g], m + SPLIT_LEAST)))
   let gutters = wanted, card = CARD_W, pad = PAD
-  const over = () => 2 * pad + columns * card + gutters.reduce((sum, g) => sum + g, 0) - room
+  const over = () => pad + Math.max(pad, lead) + columns * card + gutters.reduce((sum, g) => sum + g, 0) - room
   if (room > 0) {
     const slack = wanted.reduce((sum, g, i) => sum + g - least[i], 0)
     if (over() > 0 && slack > 0) {
@@ -154,11 +154,23 @@ function fit(columns: number, room: number, entry: number[]): Metrics {
     if (over() > 0) card = Math.max(NARROW.card, card - Math.ceil(over() / columns))
     if (over() > 0) pad = Math.max(NARROW.pad, pad - Math.ceil(over() / 2))
   }
-  const x = [pad]
+  const x = [Math.max(pad, lead)]
   for (const g of gutters) x.push(x[x.length - 1] + card + g)
   // The merges keep the labels' room; the splits take what is left.
   const merges = gutters.map((g, i) => Math.min(merge[i], g - SPLIT_LEAST))
   return { card, pad, x, merge: merges, split: gutters.map((g, i) => Math.min(SPLIT, (g - merges[i]) / 2)) }
+}
+
+/** How far left of its target a hop back turns up, by its place among the hops back. */
+const backReach = (index: number) => 16 + index * 10
+
+/** The room left of the first column for the hops back into it. */
+function leadRoom(edges: LinkEdge[], cells: Map<string, Cell>) {
+  const back = edges.filter((e) => {
+    const s = cells.get(e.from), t = cells.get(e.to)
+    return s && t && (e.from === e.to || t.c < s.c)
+  })
+  return Math.max(0, ...back.map((e, i) => (cells.get(e.to)!.c === 0 ? backReach(i) + 8 : 0)))
 }
 
 /** The room each gutter needs between its merges and the next column, for a label by every arrow. */
@@ -526,50 +538,12 @@ function stack<T extends { from: number; to: number }>(spans: T[]) {
  * to the left take lanes under every card. A label sits on a stretch of line
  * that is the hop's own: by the arrow, else by the source, else on the turn.
  */
-function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m: Metrics, width: (e: LinkEdge) => number) {
+export function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m: Metrics, width: (e: LinkEdge) => number) {
   const left = (c: number) => m.x[c]
   const right = (c: number) => left(c) + m.card
   const top = (r: number) => m.pad + r * ROW
   const middle = (key: string) => top(cells.get(key)!.r) + CARD_H / 2
   const taken = new Set([...cells.values()].map(({ c, r }) => `${c}:${r}`))
-  const enter = new Map<string, number>()
-  const row = new Map<string, number>()
-  const step = new Map<string, number>()
-  // Every hop into a card's left side has an arrow of its own, and the arrows share the edge
-  // evenly: one in the middle, two at the thirds. They are ordered by where they come from, so
-  // they do not cross; hops back from the right come round from below.
-  for (const [to, t] of cells) {
-    const coming = edges.filter((e) => {
-      const s = cells.get(e.from)
-      return e.to === to && s && (s.c < t.c || (t.c > 0 && (s.c > t.c || e.from === to)))
-    })
-    if (coming.length < 2) continue
-    const order = (e: LinkEdge) => (cells.get(e.from)!.c < t.c ? cells.get(e.from)!.r : Infinity)
-    coming.sort((a, b) => order(a) - order(b) || a.key.localeCompare(b.key))
-    const n = coming.length, middleIndex = (n - 1) / 2
-    const entries = coming.map((_, i) => (i - middleIndex) * (CARD_H / (n + 1)))
-    // Labels need rows further apart than the arrows: from the middle out, each row is a label
-    // from the last and clear of the other arrows, and a line steps from its row to its arrow
-    // before the card, the outermost nearest, so no steps cross. An arrow nearly level with its
-    // row moves onto the row instead.
-    for (const side of [-1, 1]) {
-      const indices = coming.map((_, i) => i).filter((i) => (i - middleIndex) * side > 0)
-      if (side < 0) indices.reverse()
-      let last = n % 2 ? 0 : -LABEL_ROW / 2
-      for (const i of indices) {
-        const own = Math.abs(entries[i])
-        let at = Math.max(own, last + LABEL_ROW)
-        while (at - own >= 4 && indices.some((j) => j !== i && Math.abs(Math.abs(entries[j]) - at) < 8)) at += 4
-        if (at - own < 4) entries[i] = side * at
-        last = at
-        enter.set(coming[i].key, Math.round(entries[i]))
-        row.set(coming[i].key, side * at)
-        step.set(coming[i].key, side < 0 ? i : n - 1 - i)
-      }
-    }
-  }
-  const endY = (e: LinkEdge) => middle(e.to) + (enter.get(e.key) ?? 0)
-  const rowY = (e: LinkEdge) => middle(e.to) + (row.get(e.key) ?? enter.get(e.key) ?? 0)
   const kind = (s: Cell, t: Cell, e: LinkEdge) => {
     if (e.from === e.to || t.c < s.c) return "back"
     if (t.c === s.c) {
@@ -585,6 +559,47 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     }
     return t.c === s.c + 1 ? "bend" : "skip"
   }
+  const enter = new Map<string, number>()
+  const row = new Map<string, number>()
+  const step = new Map<string, number>()
+  // Every hop into a card's left side has an arrow of its own, and the arrows share the edge
+  // evenly: one in the middle, two at the thirds. They are ordered by where they come from, so
+  // they do not cross; hops back from the right come round from below.
+  for (const [to, t] of cells) {
+    const coming = edges.filter((e) => {
+      const s = cells.get(e.from)
+      return e.to === to && s && (s.c !== t.c || e.from === to)
+    })
+    if (coming.length < 2) continue
+    const order = (e: LinkEdge) => (cells.get(e.from)!.c < t.c ? cells.get(e.from)!.r : Infinity)
+    coming.sort((a, b) => order(a) - order(b) || a.key.localeCompare(b.key))
+    const n = coming.length
+    const entries = coming.map((_, i) => (i - (n - 1) / 2) * (CARD_H / (n + 1)))
+    // Labels need rows further apart than the arrows: from the middle out, each row is a label
+    // from the last and clear of the other arrows, and a line steps from its row to its arrow
+    // before the card, the outermost nearest, so no steps cross. An arrow nearly level with its
+    // row moves onto the row instead. A level line keeps the middle row whatever its arrow.
+    const straight = coming.findIndex((e) => kind(cells.get(e.from)!, t, e) === "straight")
+    const pivot = straight >= 0 ? straight : (n - 1) / 2
+    if (straight >= 0) enter.set(coming[straight].key, Math.round(entries[straight]))
+    for (const side of [-1, 1]) {
+      const indices = coming.map((_, i) => i).filter((i) => (i - pivot) * side > 0)
+      if (side < 0) indices.reverse()
+      let last = Number.isInteger(pivot) ? 0 : -LABEL_ROW / 2
+      for (const i of indices) {
+        const own = side * entries[i]
+        let at = Math.max(own, last + LABEL_ROW)
+        while (at - own >= 4 && coming.some((_, j) => j !== i && Math.abs(side * entries[j] - at) < 8)) at += 4
+        if (at - own < 4) entries[i] = side * at
+        last = at
+        enter.set(coming[i].key, Math.round(entries[i]))
+        row.set(coming[i].key, side * at)
+        step.set(coming[i].key, side < 0 ? i : n - 1 - i)
+      }
+    }
+  }
+  const endY = (e: LinkEdge) => middle(e.to) + (enter.get(e.key) ?? 0)
+  const rowY = (e: LinkEdge) => middle(e.to) + (row.get(e.key) ?? enter.get(e.key) ?? 0)
   const lines = edges.filter((e) => cells.has(e.from) && cells.has(e.to)).map((e) => {
     const s = cells.get(e.from)!, t = cells.get(e.to)!
     return { e, s, t, kind: kind(s, t, e) }
@@ -623,7 +638,7 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     if (l.kind === "side") turns.set(l.e.key, [run(l.s.c, `s:${l.e.key}`, ys[0], ys[1])])
     if (l.kind === "skip") {
       const y = channelY.get(l.e.key)!
-      turns.set(l.e.key, [run(l.s.c, `o:${l.e.from}`, ys[0], y), run(l.t.c - 1, `i:${l.e.to}:${ys[1]}`, y, ys[1])])
+      turns.set(l.e.key, [run(l.s.c, `o:${l.e.from}`, ys[0], y), run(l.t.c - 1, `i:${l.e.to}:${ys[1]}`, y, rowY(l.e))])
     }
   }
   // Merges sit toward the target and splits toward the source, leaving their labels room.
@@ -631,20 +646,31 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
   for (const gutter of new Set([...runs.values()].map((r) => r.gutter))) {
     for (const merge of [true, false]) {
       const here = [...runs].filter(([id, r]) => r.gutter === gutter && id.includes("|i:") === merge).map(([id, r]) => ({ id, ...r }))
-      const base = merge ? left(gutter + 1) - m.merge[gutter] : right(gutter) + m.split[gutter]
+      const base = merge ? left(gutter + 1) - m.merge[gutter] : right(gutter) + (m.split[gutter] ?? SPLIT)
       for (const r of stack(here)) trackX.set(r.id, base + offset(r.index) * TRACK)
     }
   }
 
   const cardsBottom = top(Math.max(rows, 1) - 1) + CARD_H
-  // Same-column hops spread along the card edges they leave and enter.
+  // Same-column hops spread along the card edges they leave and enter, both ways in one order,
+  // so hops each way between two cards run side by side.
   const spread = new Map<string, number>()
-  for (const side of ["from", "to"] as const) {
-    const ends = new Map<string, LinkEdge[]>()
-    for (const l of lines) if (l.kind === "stacked") ends.set(l.e[side], [...(ends.get(l.e[side]) ?? []), l.e])
-    for (const [key, list] of ends) {
-      list.forEach((e, i) => spread.set(`${side}:${e.key}`, left(cells.get(key)!.c) + (m.card * (i + 1)) / (list.length + 1)))
+  const shared = new Set<string>()
+  const ends = new Map<string, [string, LinkEdge][]>()
+  for (const l of lines.filter((l) => l.kind === "stacked")) {
+    const down = l.t.r > l.s.r
+    for (const [side, key, edge] of [["from", l.e.from, down], ["to", l.e.to, !down]] as const) {
+      const id = `${key}:${edge}`
+      ends.set(id, [...(ends.get(id) ?? []), [side, l.e]])
     }
+  }
+  for (const [id, list] of ends) {
+    const x = left(cells.get(id.slice(0, id.lastIndexOf(":")))!.c)
+    list.sort(([, a], [, b]) => a.key.localeCompare(b.key))
+      .forEach(([side, e], i) => {
+        spread.set(`${side}:${e.key}`, x + (m.card * (i + 1)) / (list.length + 1))
+        if (list.length > 1) shared.add(e.key)
+      })
   }
   let lanes = 0
   let reach = 0
@@ -682,13 +708,16 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
       const corners: Point[] = ry === by ? [[x, by]] : [[x, ry], [sx, ry], [sx, by]]
       // In a narrow gutter, by the arrow still: over the hop's own turn but clear of other lines.
       drafts.push({ e, ...draw([[ax, ay], [x, ay], ...corners, [bx, by]]), options: [
-        ...(fromStart(e) ? [...bySource, ...byArrow] : [...byArrow, ...bySource]), [bx - BY_ARROW - w / 2, by], ...along([x, ay], [x, by]),
-        ...level(x + 10, bx, by, true), ...level(ax, x - 10, ay, false), [x, (ay + by) / 2],
+        ...(fromStart(e) ? [...bySource, ...byArrow] : [...byArrow, ...bySource]), [ry === by ? bx - BY_ARROW - w / 2 : Math.max(x, Math.min(bx - BY_ARROW - w / 2, sx)), ry], ...along([x, ay], [x, ry]),
+        ...level(ax, x - 10, ay, false), [x, (ay + by) / 2],
       ] })
     } else if (l.kind === "skip") {
       const [first, second] = turns.get(e.key)!.map((id) => trackX.get(id)!)
       const y = channelY.get(e.key)!
-      drafts.push({ e, ...draw([[ax, ay], [first, ay], [first, y], [second, y], [second, by], [bx, by]]), options: along([first, y], [second, y], 0) })
+      // Into the target on its row, stepping to its arrow, as a bend does.
+      const ry = rowY(e), sx = bx - BY_ARROW - 16 - (step.get(e.key) ?? 0) * 8
+      const end: Point[] = ry === by ? [[second, by]] : [[second, ry], [sx, ry], [sx, by]]
+      drafts.push({ e, ...draw([[ax, ay], [first, ay], [first, y], [second, y], ...end, [bx, by]]), options: along([first, y], [second, y], 0) })
     } else if (l.kind === "side") {
       const x = trackX.get(turns.get(e.key)![0])!
       drafts.push({ e, ...draw([[ax, ay], [x, ay], [x, by], [ax, by]]), options: [...along([x, ay], [x, by]), [x, (ay + by) / 2]] })
@@ -696,17 +725,18 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
       const down = t.r > s.r
       const sx = spread.get(`from:${e.key}`)!, tx = spread.get(`to:${e.key}`)!
       const y1 = down ? top(s.r) + CARD_H : top(s.r), y2 = down ? top(t.r) : top(t.r) + CARD_H
-      drafts.push({ e, ...draw([[sx, y1], [sx, (y1 + y2) / 2], [tx, (y1 + y2) / 2], [tx, y2]]), options: [[(sx + tx) / 2, (y1 + y2) / 2]] })
+      // Hops sharing an edge label by their sources, a row apart; a crossing line in the middle is passed too.
+      const dir = down ? 1 : -1
+      const near: Point[] = [[sx, y1 + dir * 12], [tx, y2 - dir * 12]]
+      const centre: Point = [(sx + tx) / 2, (y1 + y2) / 2]
+      drafts.push({ e, ...draw([[sx, y1], [sx, (y1 + y2) / 2], [tx, (y1 + y2) / 2], [tx, y2]]),
+        options: shared.has(e.key) ? [...near, centre] : [centre, ...near] })
     } else {
-      // Back to the left, on a lane of its own under every card.
+      // Back to the left, on a lane of its own under every card; the margin has room for its approach.
       const lane = cardsBottom + LANE * ++lanes
       const departure = ax + 16 + (lanes - 1) * 10
-      const approach = bx - 16 - (lanes - 1) * 10
-      // With no room left of the target, it is entered from below.
-      const below = approach < 8
-      const end = below ? left(t.c) + m.card / 2 - (lanes - 1) * 10 : approach
-      const tail: Point[] = below ? [[end, top(t.r) + CARD_H]] : [[end, by], [bx, by]]
-      drafts.push({ e, ...draw([[ax, ay], [departure, ay], [departure, lane], [end, lane], ...tail]), options: [[(departure + end) / 2, lane]] })
+      const approach = bx - backReach(lanes - 1)
+      drafts.push({ e, ...draw([[ax, ay], [departure, ay], [departure, lane], [approach, lane], [approach, by], [bx, by]]), options: [[(departure + approach) / 2, lane]] })
     }
   }
   // A label sits on its own line only: it covers no other line, so it cannot be read as
@@ -750,18 +780,33 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
   // Where a level stretch crosses another line's upright one away from either's ends, it hops
   // over it, so a crossing is not read as a junction.
   const uprights = segments.map((list) => list.filter(([a, b]) => a[0] === b[0]))
-  const paths: ({ e: LinkEdge } & LinkRoute)[] = drafts.map(({ e, points }, i) => {
+  const paths: ({ e: LinkEdge; points: Point[] } & LinkRoute)[] = drafts.map(({ e, points }, i) => {
     const hops = segments[i].filter(([a, b]) => a[1] === b[1]).flatMap(([a, b]) => uprights.flatMap((list, j) => j === i ? [] : list
       .filter(([c, d]) => c[0] > Math.min(a[0], b[0]) + 14 && c[0] < Math.max(a[0], b[0]) - 14
         && Math.min(c[1], d[1]) < a[1] - 2 && Math.max(c[1], d[1]) > a[1] + 2)
       .map(([c]): Point => [c[0], a[1]])))
     const length = segments[i].reduce((sum, [a, b]) => sum + Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]), 0)
-    return { e, d: polyline(points, 10, hops), label: label.get(e.key)!, length }
+    return { e, points, d: polyline(points, 10, hops), label: label.get(e.key)!, length }
   })
   return { paths, right: reach, bottom: cardsBottom + LANE * lanes }
 }
 
 // ---- canvas ----
+
+/** The lines to draw, each the worst of the hops it stands for, and the grid sized to the room. */
+export function measure(edges: LinkEdge[], placed: Map<string, Cell>, room: number, editing: boolean) {
+  const columns = Math.max(1, ...[...placed.values()].map((cell) => cell.c + 1)) + (editing ? 1 : 0)
+  const rows = Math.max(1, ...[...placed.values()].map((cell) => cell.r + 1)) + (editing ? 1 : 0)
+  // Viewing, parallel hops share a line; editing keeps each one to pick.
+  const groups = editing ? edges.map((e) => [e]) : bundles(edges)
+  // A line keeps its first hop's key as states change; it shows the worst hop.
+  const drawn = groups.map((group) => ({ ...lead(group), key: group[0].key }))
+  const members = new Map(drawn.map((e, i) => [e.key, groups[i]]))
+  const labelSize = (e: LinkEdge) => labelWidth(e, members.get(e.key)!)
+  // Narrowed to the room, and past that drawn smaller, down to a readable size; then it scrolls.
+  const m = fit(columns, room, entryRoom(drawn, placed, labelSize), leadRoom(drawn, placed))
+  return { columns, rows, groups, drawn, members, labelSize, m }
+}
 
 type Drag = { pointer: number } & (
   | { kind: "move"; key: string; dx: number; dy: number; startX: number; startY: number; x: number; y: number; moved: boolean }
@@ -830,16 +875,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
   const [hover, setHover] = useState<string | null>(null)
   const moved = useRef(false)
   const placed = gridCells(nodes.map((n) => n.key), positions, edges)
-  const columns = Math.max(1, ...[...placed.values()].map((cell) => cell.c + 1)) + (editing ? 1 : 0)
-  const rows = Math.max(1, ...[...placed.values()].map((cell) => cell.r + 1)) + (editing ? 1 : 0)
-  // Viewing, parallel hops share a line; editing keeps each one to pick.
-  const groups = editing ? edges.map((e) => [e]) : bundles(edges)
-  // A line keeps its first hop's key as states change; it shows the worst hop.
-  const drawn = groups.map((group) => ({ ...lead(group), key: group[0].key }))
-  const members = new Map(drawn.map((e, i) => [e.key, groups[i]]))
-  const labelSize = (e: LinkEdge) => labelWidth(e, members.get(e.key)!)
-  // Narrowed to the room, and past that drawn smaller, down to a readable size; then it scrolls.
-  const m = fit(columns, room[0], entryRoom(drawn, placed, labelSize))
+  const { columns, rows, groups, drawn, members, labelSize, m } = measure(edges, placed, room[0], editing)
   const place = ({ c, r }: Cell): [number, number] => [m.x[c], m.pad + r * ROW]
   // While a card is dragged, it shows where it would land and what it would swap with.
   const dropX = drag?.kind === "move" ? drag.x - drag.dx : 0
