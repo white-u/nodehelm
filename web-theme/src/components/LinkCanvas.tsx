@@ -78,6 +78,30 @@ const KINDS: Record<LinkNode["kind"], { text: string; color: string; icon: typeo
   external: { text: "外部", color: "#a78bfa", icon: Globe },
   target: { text: "地址", color: "#64748b", icon: Globe },
 }
+// One per start, so its lines can be told apart where they run close; none is a state colour.
+const START_COLORS = ["#f472b6", "#a78bfa", "#38bdf8", "#2dd4bf", "#818cf8", "#e879f9"]
+const FLOW = "#bae6fd"
+const COMET_TAIL = 110
+/** The share of each pass spent moving; the rest is a pause. */
+const COMET_RUN = 0.65
+/**
+ * Speeds up from the source, slows into the target, then still. The comet fades in as it leaves
+ * and out as its tail runs in, so it never lingers under the label and arrow by the target.
+ */
+const COMET_EASE = "0.4 0 0.2 1; 0 0 1 1"
+const COMET_FADE = `0;1;1;0;0`
+const COMET_FADE_TIMES = `0;${COMET_RUN * 0.12};${COMET_RUN * 0.7};${COMET_RUN};1`
+/**
+ * The comet on a working line: tail layers of falling length and rising strength, so it fades
+ * toward the back, a soft glow round the front and a white head, all ending at the same point.
+ */
+const COMET = [
+  { dash: 110, width: 1.6, opacity: 0.1, core: false },
+  { dash: 56, width: 2, opacity: 0.18, core: false },
+  { dash: 16, width: 6, opacity: 0.12, core: false },
+  { dash: 24, width: 2.4, opacity: 0.5, core: false },
+  { dash: 4, width: 2.6, opacity: 1, core: true },
+]
 export const MODULES: Record<string, string> = { snell: "Snell", sb: "singbox" }
 const REGIONS = new Intl.DisplayNames(["zh-CN"], { type: "region", style: "short" })
 
@@ -393,15 +417,34 @@ export function totalOf(path: LinkEdge[]): { text: string; state: LinkState; ms:
   return { text: `≈ ${ms} ms`, state: states.includes("high") ? "high" : "ok", ms }
 }
 
-type LinkRoute = { d: string; label: [number, number] }
+type LinkRoute = { d: string; label: [number, number]; length: number }
 type Point = [number, number]
 
-/** A right-angled path through the given corners, rounded at each turn. */
-function polyline(points: Point[], radius = 10) {
+/** A small stable number for a key. */
+function hash(key: string) {
+  let h = 0
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0
+  return h
+}
+
+/** A hop from a start card. */
+const fromStart = (e: LinkEdge) => e.from.startsWith("l:")
+
+/** Half the width of the arc where a level stretch hops over a line it crosses. */
+const HOP = 4
+
+/** A right-angled path through the given corners, rounded at each turn; level stretches hop over the given crossings. */
+function polyline(points: Point[], radius = 10, hops: Point[] = []) {
   const unique = points.filter((p, i) => i === 0 || p[0] !== points[i - 1][0] || p[1] !== points[i - 1][1])
   const corners = unique.filter((p, i) => i === 0 || i === unique.length - 1 ||
     !((unique[i - 1][0] === p[0] && p[0] === unique[i + 1][0]) || (unique[i - 1][1] === p[1] && p[1] === unique[i + 1][1])))
-  const step = (from: Point, to: Point) => (from[1] === to[1] ? ` H${to[0]}` : ` V${to[1]}`)
+  const step = (from: Point, to: Point) => {
+    if (from[0] === to[0]) return ` V${to[1]}`
+    const dir = Math.sign(to[0] - from[0])
+    const over = hops.filter(([x, y]) => y === from[1] && (x - from[0]) * dir > HOP && (to[0] - x) * dir > HOP)
+      .sort((a, b) => (a[0] - b[0]) * dir)
+    return over.map(([x]) => ` H${x - dir * HOP} a${HOP},${HOP} 0 0 ${dir > 0 ? 1 : 0} ${2 * dir * HOP},0`).join("") + ` H${to[0]}`
+  }
   const length = (a: Point, b: Point) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1])
   let d = `M${corners[0][0]},${corners[0][1]}`
   let last = corners[0]
@@ -450,6 +493,22 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
   const top = (r: number) => m.pad + r * ROW
   const middle = (key: string) => top(cells.get(key)!.r) + CARD_H / 2
   const taken = new Set([...cells.values()].map(({ c, r }) => `${c}:${r}`))
+  // Starts into a card that other hops also enter each get their own height on its edge, so a
+  // start's line never shares a stretch with another's: from above they enter higher, from below lower.
+  const enter = new Map<string, number>()
+  for (const to of new Set(edges.filter(fromStart).map((e) => e.to))) {
+    const t = cells.get(to)
+    if (!t) continue
+    const coming = edges.filter((e) => e.to === to && cells.has(e.from) && cells.get(e.from)!.c < t.c)
+    if (coming.length < 2) continue
+    const rowOf = (e: LinkEdge) => cells.get(e.from)!.r
+    const starts = coming.filter(fromStart).sort((a, b) => rowOf(a) - rowOf(b) || a.key.localeCompare(b.key))
+    const above = starts.filter((e) => rowOf(e) < t.r), below = starts.filter((e) => rowOf(e) > t.r)
+    const room = CARD_H / 2 - 8
+    above.forEach((e, i) => enter.set(e.key, -Math.round(((above.length - i) * room) / above.length)))
+    below.forEach((e, i) => enter.set(e.key, Math.round(((i + 1) * room) / below.length)))
+  }
+  const endY = (e: LinkEdge) => middle(e.to) + (enter.get(e.key) ?? 0)
   const kind = (s: Cell, t: Cell, e: LinkEdge) => {
     if (e.from === e.to || t.c < s.c) return "back"
     if (t.c === s.c) {
@@ -457,7 +516,7 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
       for (let r = low + 1; r < high; r++) if (taken.has(`${s.c}:${r}`)) return "side"
       return "stacked"
     }
-    if (t.r === s.r) {
+    if (t.r === s.r && !enter.get(e.key)) {
       let clear = true
       for (let c = s.c + 1; c < t.c; c++) if (taken.has(`${c}:${s.r}`)) clear = false
       if (clear) return "straight"
@@ -470,7 +529,8 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
   })
   const across = lines.filter((l) => l.kind === "straight" || l.kind === "bend" || l.kind === "skip")
   const count = (side: "from" | "to", key: string) => across.filter((l) => l.e[side] === key).length
-  const fanIn = (l: (typeof lines)[number]) => count("to", l.e.to) > 1
+  // Hops into one card merge where they enter at the same height.
+  const fanIn = (l: (typeof lines)[number]) => across.filter((o) => o.e.to === l.e.to && endY(o.e) === endY(l.e)).length > 1
   const fanOut = (l: (typeof lines)[number]) => count("from", l.e.from) > 1
 
   // A hop past a column crosses in the channel by its source row, toward the target.
@@ -494,15 +554,16 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     return id
   }
   // Hops from one card split at one point; hops into one card that none other leaves with merge at one.
-  const into = (l: (typeof lines)[number]) => (fanIn(l) && !fanOut(l) ? `i:${l.e.to}` : `o:${l.e.from}`)
+  // A start's single hop turns by its target: its label then sits by the start card, on a row of its own.
+  const into = (l: (typeof lines)[number]) => ((fanIn(l) || fromStart(l.e)) && !fanOut(l) ? `i:${l.e.to}:${endY(l.e)}` : `o:${l.e.from}`)
   const turns = new Map<string, string[]>()
   for (const l of lines) {
-    const ys = [middle(l.e.from), middle(l.e.to)]
+    const ys = [middle(l.e.from), endY(l.e)]
     if (l.kind === "bend") turns.set(l.e.key, [run(l.s.c, into(l), ys[0], ys[1])])
     if (l.kind === "side") turns.set(l.e.key, [run(l.s.c, `s:${l.e.key}`, ys[0], ys[1])])
     if (l.kind === "skip") {
       const y = channelY.get(l.e.key)!
-      turns.set(l.e.key, [run(l.s.c, `o:${l.e.from}`, ys[0], y), run(l.t.c - 1, `i:${l.e.to}`, y, ys[1])])
+      turns.set(l.e.key, [run(l.s.c, `o:${l.e.from}`, ys[0], y), run(l.t.c - 1, `i:${l.e.to}:${ys[1]}`, y, ys[1])])
     }
   }
   // Merges sit toward the target and splits toward the source, leaving their labels room.
@@ -529,15 +590,15 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
   let reach = 0
   const draw = (points: Point[]) => {
     reach = Math.max(reach, ...points.map(([x]) => x))
-    return { d: polyline(points), points }
+    return { points }
   }
   // Places along a stretch of line, from its middle outwards.
   const along = (a: Point, b: Point, room = 30) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) < room ? []
     : [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9].map((f): Point => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f])
-  const drafts: { e: LinkEdge; d: string; points: Point[]; options: Point[] }[] = []
+  const drafts: { e: LinkEdge; points: Point[]; options: Point[] }[] = []
   for (const l of lines) {
     const { e, s, t } = l
-    const ay = middle(e.from), by = middle(e.to)
+    const ay = middle(e.from), by = endY(e)
     const ax = right(s.c), bx = left(t.c)
     const w = width(e)
     // By the arrow or by the source, on a level stretch from `from` to `to` that the label fits in.
@@ -546,14 +607,17 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
       const x = atEnd ? to - 16 - w / 2 : from + 10 + w / 2
       return x - w / 2 >= from + 4 && x + w / 2 <= to - 6 ? [[x, y]] : []
     }
+    // In a narrow gutter: by the arrow still, over the hop's own turn but clear of other lines.
+    const tight = (y: number): Point[] => fanIn(l) ? [] : [[bx - 16 - w / 2, y]]
     if (l.kind === "straight") {
       drafts.push({ e, ...draw([[ax, ay], [bx, by]]), options: [
         ...(fanIn(l) ? [] : level(ax, bx, ay, true)), ...(fanOut(l) ? [] : level(ax, bx, ay, false)), ...along([ax + SLOT, ay], [bx - SLOT, by], 0),
       ] })
     } else if (l.kind === "bend") {
       const x = trackX.get(turns.get(e.key)![0])!
+      const byArrow = fanIn(l) ? [] : level(x + 10, bx, by, true), bySource = fanOut(l) ? [] : level(ax, x - 10, ay, false)
       drafts.push({ e, ...draw([[ax, ay], [x, ay], [x, by], [bx, by]]), options: [
-        ...(fanIn(l) ? [] : level(x + 10, bx, by, true)), ...(fanOut(l) ? [] : level(ax, x - 10, ay, false)), ...along([x, ay], [x, by]),
+        ...(fromStart(e) ? [...bySource, ...byArrow] : [...byArrow, ...bySource]), ...tight(by), ...along([x, ay], [x, by]),
         ...level(x + 10, bx, by, true), ...level(ax, x - 10, ay, false), [x, (ay + by) / 2],
       ] })
     } else if (l.kind === "skip") {
@@ -601,7 +665,17 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     labels.push([...spot, w])
     label.set(e.key, spot)
   }
-  const paths: ({ e: LinkEdge } & LinkRoute)[] = drafts.map(({ e, d }) => ({ e, d, label: label.get(e.key)! }))
+  // Where a level stretch crosses another line's upright one away from either's ends, it hops
+  // over it, so a crossing is not read as a junction.
+  const uprights = segments.map((list) => list.filter(([a, b]) => a[0] === b[0]))
+  const paths: ({ e: LinkEdge } & LinkRoute)[] = drafts.map(({ e, points }, i) => {
+    const hops = segments[i].filter(([a, b]) => a[1] === b[1]).flatMap(([a, b]) => uprights.flatMap((list, j) => j === i ? [] : list
+      .filter(([c, d]) => c[0] > Math.min(a[0], b[0]) + 14 && c[0] < Math.max(a[0], b[0]) - 14
+        && Math.min(c[1], d[1]) < a[1] - 2 && Math.max(c[1], d[1]) > a[1] + 2)
+      .map(([c]): Point => [c[0], a[1]])))
+    const length = segments[i].reduce((sum, [a, b]) => sum + Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]), 0)
+    return { e, d: polyline(points, 10, hops), label: label.get(e.key)!, length }
+  })
   return { paths, right: reach, bottom: cardsBottom + LANE * lanes }
 }
 
@@ -647,6 +721,29 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
+  // The comets stop while the drawing is out of view or the page is hidden.
+  const lines = useRef<SVGSVGElement>(null)
+  useEffect(() => {
+    const element = frame.current
+    if (!element || typeof IntersectionObserver === "undefined") return
+    let seen = true
+    const apply = () => {
+      const svg = lines.current
+      if (!svg?.pauseAnimations) return
+      if (seen && !document.hidden) svg.unpauseAnimations()
+      else svg.pauseAnimations()
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      seen = entry.isIntersecting
+      apply()
+    })
+    observer.observe(element)
+    document.addEventListener("visibilitychange", apply)
+    return () => {
+      observer.disconnect()
+      document.removeEventListener("visibilitychange", apply)
+    }
+  }, [])
   const [drag, setDrag] = useState<Drag | null>(null)
   const [hover, setHover] = useState<string | null>(null)
   const moved = useRef(false)
@@ -679,8 +776,11 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
   const contentWidth = Math.max(m.pad + columns * m.col - m.gutter, right) + m.pad
   const contentHeight = bottom + m.pad
   const scale = room[0] > 0 ? Math.min(1, Math.max(0.75, room[0] / contentWidth)) : 1
-  const width = Math.max(contentWidth * scale, room[0])
-  const height = Math.max(contentHeight * scale, full ? room[1] : editing ? 360 : 300)
+  // Whole pixels, the width never over the room: a fraction too wide would show a scrollbar,
+  // which narrows the room and changes the scale, and the frame would keep resizing. The frame
+  // grows to the height and never scrolls up and down.
+  const width = Math.max(Math.floor(contentWidth * scale), room[0])
+  const height = Math.max(Math.ceil(contentHeight * scale), full ? room[1] : editing ? 360 : 300)
   const shift: [number, number] = [Math.round((width - contentWidth * scale) / 2), Math.round((height - contentHeight * scale) / 2)]
   // Outside editing, keep the chains under the pointer, else the selected ones, in the foreground.
   const routes = editing ? [] : chains(edges)
@@ -689,6 +789,16 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
   const lit = focus ? new Set(focused.flatMap(({ key }) => [...through(routes, edges, key).keys])) : null
   const dim = (key: string) => lit !== null && !(members.get(key) ?? [{ key }]).some((e) => lit.has(e.key))
   const picked = (key: string) => (members.get(key) ?? []).some((e) => e.key === selected)
+  // Each start has its colour; focusing a start or one of its hops lights its whole route in it.
+  // By monitor number, so a start keeps its colour on both pages and as others are added.
+  const hue = new Map(nodes.filter((n) => n.kind === "origin").map((n) => n.key)
+    .sort((a, b) => Number(a.slice(2)) - Number(b.slice(2))).map((key, i) => [key, START_COLORS[i % START_COLORS.length]]))
+  const focusEdge = focus ? edges.find((e) => e.key === focus) : undefined
+  const tint = focus ? hue.get(focus) ?? (focusEdge ? hue.get(focusEdge.from) : undefined) : undefined
+  const strokeOf = (e: LinkEdge, state: LinkState) => state === "high" || state === "down" ? STROKE[state]
+    : tint && lit && !dim(e.key) ? tint : hue.get(e.from) ?? STROKE[state]
+  const strokes = [...new Set([...Object.values(STROKE), ...START_COLORS])]
+  const arrow = (color: string) => `url(#${marker}-a${strokes.indexOf(color)})`
   /** The pointer in drawing coordinates. */
   const point = (e: React.PointerEvent) => {
     const r = ref.current!.getBoundingClientRect()
@@ -739,7 +849,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
         role="region"
         aria-label="链路拓扑"
         tabIndex={0}
-        className={`isolate min-w-0 max-w-full overscroll-x-contain ${full ? "overflow-auto" : "overflow-x-auto rounded-xl"} border border-slate-800 bg-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500`}
+        className={`isolate min-w-0 max-w-full overscroll-x-contain ${full ? "overflow-auto [scrollbar-gutter:stable]" : "overflow-x-auto overflow-y-hidden rounded-xl"} border border-slate-800 bg-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500`}
       >
         {full && (
           <button type="button" onClick={() => document.exitFullscreen().catch(() => {})}
@@ -766,11 +876,11 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
           }}
         >
         <div ref={ref} className="absolute origin-top-left" style={{ left: shift[0], top: shift[1], width: contentWidth, height: contentHeight, transform: scale < 1 ? `scale(${scale})` : undefined }}>
-          <svg aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-visible" width={contentWidth} height={contentHeight}>
+          <svg ref={lines} aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-visible" width={contentWidth} height={contentHeight}>
             <defs>
-              {(Object.keys(STROKE) as LinkState[]).map((state) => (
-                <marker key={state} id={`${marker}-${state}`} viewBox="0 0 8 8" refX={7} refY={4} markerWidth={6} markerHeight={6} orient="auto">
-                  <path d="M0,0 L8,4 L0,8 z" fill={STROKE[state]} />
+              {strokes.map((color, i) => (
+                <marker key={color} id={`${marker}-a${i}`} viewBox="0 0 8 8" refX={7} refY={4} markerWidth={6} markerHeight={6} orient="auto">
+                  <path d="M0,0 L8,4 L0,8 z" fill={color} />
                 </marker>
               ))}
               {/* In drawing units: a level line has no height for a relative region to grow from. */}
@@ -789,20 +899,36 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
               const [x, y] = place(target)
               return <rect x={x + 0.5} y={y + 0.5} width={m.card - 1} height={CARD_H - 1} rx={12} fill="#38bdf814" stroke="#7dd3fc" strokeDasharray="4 5" />
             })()}
-            {painted.map(({ e, d }) => {
+            {painted.map(({ e, d, length }) => {
               const state = hopState(e)
               const alarm = state === "down" || state === "high"
+              const color = strokeOf(e, state)
+              const flow = color === STROKE[state] ? (state === "high" ? STROKE.high : FLOW) : color
+              // A comet of light shoots out along each working hop, glides into the target and rests a
+              // moment. Lines start at different moments, so they do not pulse together.
+              const travel = Math.max(1.4, length / 120)
+              const dur = travel / COMET_RUN
+              const begin = -((hash(e.key) % 1000) / 1000) * dur
               return (
                 <g key={e.key} opacity={dim(e.key) ? 0.18 : 1}>
-                  <path d={d} fill="none" stroke={STROKE[state]} strokeLinejoin="round"
+                  <path d={d} fill="none" stroke={color} strokeLinejoin="round"
                     opacity={alarm || picked(e.key) ? 1 : 0.85}
-                    markerEnd={`url(#${marker}-${state})`}
+                    markerEnd={arrow(color)}
                     filter={alarm && !dim(e.key) ? `url(#${marker}-glow)` : undefined}
                     strokeWidth={picked(e.key) ? 2.6 : alarm ? 2.2 : 1.3} strokeDasharray={e.auto ? undefined : e.ping ? "2 4" : "5 4"} />
-                  {/* Traffic flowing along a healthy forwarding rule. */}
-                  {e.auto && state === "ok" && !editing && !still && (
+                  {(state === "ok" || state === "high") && !editing && !still && (
                     // Keyed by the path: a changed path is not picked up by a running animation.
-                    <circle key={d} r={2} fill="#bae6fd" opacity={0.85}><animateMotion dur="3.2s" repeatCount="indefinite" path={d} /></circle>
+                    <g key={d} fill="none" strokeLinecap="round" opacity={0}>
+                      <animate attributeName="opacity" values={COMET_FADE} keyTimes={COMET_FADE_TIMES}
+                        dur={`${dur.toFixed(2)}s`} begin={`${begin.toFixed(2)}s`} repeatCount="indefinite" />
+                      {COMET.map(({ dash, width, opacity, core }) => (
+                        <path key={`${dash}-${width}`} d={d} stroke={core ? "#f8fafc" : flow} strokeWidth={width} opacity={opacity}
+                          strokeDasharray={`${dash} ${length + COMET_TAIL + dash}`} strokeDashoffset={dash}>
+                          <animate attributeName="stroke-dashoffset" values={`${dash};${dash - length - COMET_TAIL};${dash - length - COMET_TAIL}`}
+                            keyTimes={`0;${COMET_RUN};1`} calcMode="spline" keySplines={COMET_EASE} dur={`${dur.toFixed(2)}s`} begin={`${begin.toFixed(2)}s`} repeatCount="indefinite" />
+                        </path>
+                      ))}
+                    </g>
                   )}
                 </g>
               )
@@ -816,7 +942,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
             // A dragged card follows the pointer; its cell shows where it lands.
             const held = drag?.kind === "move" && drag.key === n.key && target !== null
             const [x, y] = held ? [drag.x - drag.dx, drag.y - drag.dy] : at(n.key)
-            const look = KINDS[n.kind]
+            const look = hue.has(n.key) ? { ...KINDS[n.kind], color: hue.get(n.key)! } : KINDS[n.kind]
             const Icon = look.icon
             const into = edges.filter((e) => e.to === n.key).map(hopState)
             const failing = into.filter((state) => state === "down").length
@@ -895,6 +1021,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
           })}
           {paths.map(({ e, label: [x, y] }) => {
             const state = hopState(e)
+            const own = strokeOf(e, state)
             const { result, loss, count, notice, borrowed } = labelParts(e, members.get(e.key)!)
             const alarm = state === "down" || state === "high"
             const Tag = onSelect ? "button" : "span"
@@ -908,7 +1035,7 @@ export function Canvas({ nodes, edges, positions, flag, measurers = [], showAddr
                 {...hovering(e.key)}
                 style={{
                   left: x, top: y, color: FIGURE[state],
-                  borderColor: picked(e.key) ? "#38bdf8" : alarm ? `${FIGURE[state]}99` : "#334155",
+                  borderColor: picked(e.key) ? "#38bdf8" : alarm ? `${FIGURE[state]}99` : own === STROKE[state] ? "#334155" : `${own}b3`,
                   boxShadow: alarm ? `0 0 10px -2px ${FIGURE[state]}99` : undefined,
                 }}
                 className={`absolute z-10 inline-flex h-5 -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border px-2 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums ${picked(e.key) ? "bg-slate-800" : "bg-slate-950/90"} ${dim(e.key) ? "opacity-40 hover:opacity-100 focus-visible:opacity-100" : ""} ${focusClass}`}

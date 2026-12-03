@@ -259,6 +259,20 @@ try {
   assert.match(standIn, /aria-label="广州移动 → 落地 · 延迟监控 · 由 备用落地 代测/)
   assert.match(standIn, /title="由其他节点代测"[^>]*>代</)
   assert.deepEqual(drawnNodes(seen, route).map((n) => n.key), ["n:1", "n:2", "n:3", "n:4"], "a start without hops is not drawn")
+  // Starts into one card enter it at heights of their own, in their own colours, and a
+  // level stretch hops over a line it crosses.
+  const fan = [card("l:7", "广州移动", "origin"), card("l:8", "北京联通", "origin"), card("l:9", "上海电信", "origin"), card("n:1", "入口"), card("n:2", "出口")]
+  const into = [start(7, 30), { ...start(8, 50), key: "p:8:1" }, { ...start(9, 40), key: "p:9:2", to: "n:2" }, { ...start(9, 45), key: "p:9:1" }]
+  const fanned2 = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: fan, edges: into, positions: {
+    "l:7": cellAt({ c: 0, r: 0 }), "l:8": cellAt({ c: 0, r: 2 }), "l:9": cellAt({ c: 0, r: 1 }), "n:1": cellAt({ c: 1, r: 1 }), "n:2": cellAt({ c: 1, r: 0 }),
+  } }))
+  const ends = lines(fanned2).map((d) => Number(d.match(/V([\d.]+)(?: Q[^ ]+ [\d.]+,([\d.]+))? H[\d.]+$/)?.[2] ?? d.match(/,([\d.]+) H[\d.]+$/)?.[1]))
+  assert.equal(new Set(ends.filter((y, i) => into[i] && into[i].to === "n:1")).size, 3, "three starts enter the same card at three heights")
+  assert.equal(new Set(["#f472b6", "#a78bfa", "#38bdf8"].filter((color) => fanned2.includes(`stroke="${color}"`))).size, 3)
+  const crossing = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: fan, edges: [{ ...start(7, 30), key: "p:7:2", to: "n:2" }, { ...start(9, 45), key: "p:9:1" }], positions: {
+    "l:7": cellAt({ c: 0, r: 0 }), "l:9": cellAt({ c: 0, r: 1 }), "n:1": cellAt({ c: 1, r: 1 }), "n:2": cellAt({ c: 1, r: 2 }),
+  } }))
+  assert.match(crossing, /<path d="M[\d.]+,[\d.]+ H[\d.]+ a4,4 0 0 1 8,0 H[\d.]+" fill="none"/, "the level line hops over the one it crosses")
   const lit = through(started, all, "l:7")
   assert.deepEqual(lit.paths.map((p) => p[0].key), ["p:7:1", "p:7:1"])
   assert.ok(["n:1", "n:2", "n:3", "n:4"].every((key) => lit.keys.has(key)) && !lit.keys.has("l:8"))
