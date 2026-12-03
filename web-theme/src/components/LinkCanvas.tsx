@@ -171,7 +171,7 @@ function entryRoom(edges: LinkEdge[], cells: Map<string, Cell>, width: (e: LinkE
     if (!s || !t || t.c !== s.c + 1) continue
     const starts = edges.filter((o) => o.to === e.to && fromStart(o) && cells.get(o.from)?.c === s.c).length
     room[s.c] = Math.max(room[s.c] ?? 0,
-      width(e) + BY_ARROW + 14 + 6 * Math.max(0, starts - 1) + TRACK * Math.ceil((merging(s.c) - 1) / 2))
+      width(e) + BY_ARROW + 26 + 8 * Math.max(0, starts - 1) + TRACK * Math.ceil((merging(s.c) - 1) / 2))
   }
   return room
 }
@@ -550,14 +550,18 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     above.forEach((e, i) => enter.set(e.key, -Math.round(((above.length - i) * room) / above.length)))
     below.forEach((e, i) => enter.set(e.key, Math.round(((i + 1) * room) / below.length)))
     // Labels need rows further apart than the entries can be: a start whose label has no room at
-    // its entry runs on a row further out and steps to the entry just before the arrow, the
-    // outermost nearest the card, so no steps cross.
+    // its entry runs on a row further out and steps to the entry before the arrow, the outermost
+    // nearest the card, so no steps cross. A row is never at another's entry, where it would
+    // seem to run into that line's arrow.
     for (const side of [[...above].reverse(), below]) {
+      const entries = side.map((e) => Math.abs(enter.get(e.key)!))
       let last = 0
       side.forEach((e, i) => {
-        const y = enter.get(e.key)!, out = Math.sign(y)
-        last = out * Math.max(Math.abs(y), Math.abs(last) + LABEL_ROW)
-        row.set(e.key, last)
+        const y = enter.get(e.key)!
+        let at = Math.max(Math.abs(y), last + LABEL_ROW)
+        while (at !== Math.abs(y) && entries.some((o) => Math.abs(o - at) < 8)) at += 4
+        last = at
+        row.set(e.key, Math.sign(y) * at)
         step.set(e.key, side.length - 1 - i)
       })
     }
@@ -671,7 +675,7 @@ function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m
     } else if (l.kind === "bend") {
       const x = trackX.get(turns.get(e.key)![0])!
       // A start on a row of its own steps to its entry before the arrow; its label sits on the row.
-      const ry = rowY(e), sx = bx - BY_ARROW - 6 - (step.get(e.key) ?? 0) * 6
+      const ry = rowY(e), sx = bx - BY_ARROW - 16 - (step.get(e.key) ?? 0) * 8
       const byArrow = fanIn(l) ? [] : ry === by ? level(x + 10, bx, by, true) : level(x + 10, sx, ry, true, 10)
       const bySource = fanOut(l) ? [] : level(ax, x - 10, ay, false)
       const corners: Point[] = ry === by ? [[x, by]] : [[x, ry], [sx, ry], [sx, by]]
