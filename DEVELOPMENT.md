@@ -105,12 +105,28 @@ CI 在 Linux 上将当前 hub 与同一提交的 agent 配对；macOS 不能直�
 
 [release.yml](.github/workflows/release.yml) 先构建两个架构的 agent，再构建嵌入它们的 x86_64 / aarch64 musl 后台二进制，`v*` 标签必须匹配 Cargo 版本；发布二进制、各架构离线包 `node-manager-*.tar.gz`、入口脚本 `nodehelm.sh` 与 `sha256sums.txt`，再将同一批二进制打入容器镜像。在普通分支上手动触发只构建；发布步骤以标签 ref 为条件，手动选择标签运行也可能进入发布流程。
 
+发布前先在后台上试用改动（可以是生产后台）：
+
+```sh
+scripts/quick-deploy.sh root@后台 -p 33212 -i ~/.ssh/id_os            # 测试最新提交
+scripts/quick-deploy.sh --status root@后台 -p 33212 -i ~/.ssh/id_os   # 查看恢复点与当前程序
+scripts/quick-deploy.sh --revert root@后台 -p 33212 -i ~/.ssh/id_os   # 换回原程序，保留数据
+scripts/quick-deploy.sh --revert --data root@后台 …                   # 连同数据库换回恢复点
+scripts/quick-deploy.sh --finish root@后台 …                          # 正式发布后删除恢复点
+```
+
+只部署已提交的内容：脚本在缓存目录维护一份最新提交的干净检出（未提交的修改不会带上），先运行 CI 的检查（前端 lint、单元测试与构建，cargo fmt、clippy、test，管理组件测试与接口集成测试；浏览器流程不在其中，界面流程有改动时另行运行），再在本机交叉编译（需要 npm、zig 和 `cargo-zigbuild`）。
+
+后台侧由 [quick-deploy-hub.py](scripts/quick-deploy-hub.py) 经 SSH 执行，不安装任何文件。第一次快速更新前，它在 `/var/lib/node-manager-hub-quick` 保留恢复点：当时运行的程序和数据库的一致副本；之后的快速更新沿用同一个恢复点，直到后台换成其他程序（如正式更新）时重新保留。切换用后台已安装的 `hub-lifecycle.py`：先备份，切换后检查健康，失败自动回退；切换后再检查接口、管理页、公开页和 Agent 下载，不通过就换回恢复点的程序。`--revert` 只换程序，测试期间的数据保留（数据库结构变更都是增量的，原程序可以读）；新版本写入的数据原程序读不了时用 `--revert --data`，测试期间的数据会丢失。换回成功后恢复点删除；正式发布并更新后台后运行 `--finish` 删除它。
+
+版本号不变，「更新」页仍显示原版本。改了节点上的组件文件时，在节点上执行 `sudo nodehelm upgrade`：它按文件内容比较，版本号相同也会更新。首次运行约两分半，之后约一分半。确认无误后再按下面的步骤改版本号发布。
+
 发布新版本：
 
 1. 一批修改在 `main` 上完成后，修改 `Cargo.toml` 的版本，运行 `cargo update -p monitor-hub --offline` 同步 `Cargo.lock`，提交 `release: x.y.z` 并推送 `main`。
 2. 等该提交的 ci 通过后，在同一提交上推送标签：`git push origin "$(git rev-parse HEAD):refs/tags/vx.y.z"`。
 3. 发布页出现 `sha256sums.txt` 即完成；随后在后台主机运行 `sudo nodehelm-hub update`，节点运行 `sudo nodehelm upgrade`。
 
-已发布的标签不移动、不复用，有问题发布下一个版本。本地交叉编译的后台只用于测试：其中的 agent 与正式发布的字节不同，换回正式版本后节点会重装一次 agent。
+已发布的标签不移动、不复用，有问题发布下一个版本。本地交叉编译的后台只用于测试。`quick-deploy.sh` 默认把目标后台正在提供的 agent 原样嵌入，节点看到的 agent 不变；改了 `agent/` 时加 `--agent` 在本机构建，这样的 agent 与正式发布的字节不同，节点执行 `sudo nodehelm upgrade` 会换成它，换回正式版本后再重装一次。
 
 [audit.yml](.github/workflows/audit.yml) 检查依赖漏洞，并在定时/手动运行时核对最新发行版。修改默认主题时升高 `web-theme/theme.json` 的版本，CI 核对它与 `package.json`、`package-lock.json` 一致；默认主题只调用其 README 列出的主题契约接口。文档修改只需回读、检查本地链接与差异，无需为此下载所有依赖或发布版本。
