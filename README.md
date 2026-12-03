@@ -44,7 +44,7 @@ curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm
 | 目录 | 说明 |
 |---|---|
 | `src/`、`web-admin/` | hub：后台、API、公开页宿主（Rust／axum／SQLite，React／TypeScript） |
-| `agent/` | Linux 监控 Agent，随后台发布并嵌入后台，节点从后台下载 |
+| [`agent/`](agent/README.md) | Linux 监控 Agent，内嵌在发布的后台二进制中。[下载说明](DEPLOY.md#监控-agent-下载) |
 | `management/` | 节点服务管理组件（Python，Snell／singbox／realm 转发／端口流量统计） |
 | `web-theme/` | 内置默认主题，随后台发布并嵌入后台 |
 | `scripts/` | 后台安装、更新、卸载与发行打包工具 |

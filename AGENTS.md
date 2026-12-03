@@ -17,7 +17,7 @@ NodeHelm 是基于 monitor Hub 派生的独立节点管理项目，包含监控�
 | 管理界面 | `web-admin/` | [web-admin/AGENTS.md](web-admin/AGENTS.md) |
 | 默认公开主题 | `web-theme/` | [web-theme/README.md](web-theme/README.md) |
 | 部署、维护与打包工具 | `scripts/` | [scripts/AGENTS.md](scripts/AGENTS.md) |
-| 监控 Agent | `agent/` | [agent/README.md](agent/README.md) |
+| 监控 Agent | `agent/` | [源码与构建](agent/README.md)、[发布与下载](DEPLOY.md#监控-agent-下载) |
 
 ## 主要调用关系
 

@@ -83,7 +83,7 @@ cargo test
 cargo clippy --all-targets
 ```
 
-发布产物为 musl 静态链接二进制，由仓库根目录的 `.github/workflows/release.yml` 随后台一起构建并嵌入后台，节点从后台的 `/agent/{arch}` 下载。
+[发布流程](../.github/workflows/release.yml)构建 x86_64 和 aarch64 的 musl 静态链接二进制，再将两份 Agent 嵌入随 GitHub Release 发布的 Hub。节点安装或升级时从自己的 Hub 下载对应架构的文件，具体地址和手动下载方式见[部署文档](../DEPLOY.md#监控-agent-下载)。
 
 ## 许可
 
