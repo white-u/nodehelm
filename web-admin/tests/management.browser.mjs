@@ -20,7 +20,7 @@ try {
   assert(password)
   browser=await chromium.launch({headless:true,...(process.env.CHROME_BINARY?{executablePath:process.env.CHROME_BINARY}:{})})
   const context=await browser.newContext({viewport:{width:1280,height:900}})
-  const page=await context.newPage();const downloads=[];page.on('download',download=>downloads.push(download.suggestedFilename()));const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',message=>{if(/invalid form control.*not focusable/i.test(message.text()))errors.push(message.text())})
+  const page=await context.newPage();const downloads=[];page.on('download',download=>downloads.push(download.suggestedFilename()));const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',message=>{if(/invalid form control.*not focusable|Content Security Policy/i.test(message.text()))errors.push(message.text())})
   await page.goto(base+'/admin/manage')
   await page.getByLabel('应急密码').fill(password)
   await page.getByRole('button',{name:'登录',exact:true}).click()

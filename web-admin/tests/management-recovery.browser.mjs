@@ -33,6 +33,7 @@ try {
   const errors = []
   page.setDefaultTimeout(12_000)
   page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => { if (/Content Security Policy/.test(message.text())) errors.push(message.text()) })
 
   const button = (scope, name) => scope.getByRole('button', { name, exact: true })
   const card = id => page.getByTestId(`node-card-${id}`)

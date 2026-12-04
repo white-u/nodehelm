@@ -31,6 +31,7 @@ try {
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => { if (/Content Security Policy/.test(message.text())) errors.push(message.text()) })
   page.on('dialog', async dialog => {
     errors.push('Unexpected native dialog: ' + dialog.type())
     await dialog.dismiss()

@@ -25,7 +25,7 @@
 | [management/pm.rs](management/pm.rs) | 后台的端口流量统计逻辑：受管端口小时流量（由相邻两次上报算出增量，保留 7 天，删除规则时清除），读取失败时保留上次读数供下次比较，以及上报引起的到期、配额阈值和 IP 告警事件 |
 | [notify.rs](notify.rs) | 通知模板、队列及 Telegram／Webhook 发送 |
 | [latency.rs](latency.rs) | 延迟通知：按所选节点的探测对比自身基线（近 7 天中位数与同时段取高），持续高延迟或丢包过半时提醒并配对恢复 |
-| [frontend.rs](frontend.rs) | 管理静态资源、公开主题、主题包与图标 |
+| [frontend.rs](frontend.rs) | 管理静态资源及其安全头（CSP、禁止嵌入）、公开主题、主题包与图标 |
 | [testdata/](testdata/) | 旧数据库 schema 和分时流量回归材料 |
 
 服务管理集中在 `management/`：`mod.rs` 组合路由并放共用部分，`enroll.rs`、`tasks.rs`、`models.rs`、`lifecycle.rs`、`links.rs` 和 `pm.rs` 为其内部子模块，测试在 `tests.rs` 与 `lifecycle_tests.rs`。顶层模块由 `main.rs` 组合，服务管理路由由 `main.rs` 与 `management/mod.rs` 共同挂载。

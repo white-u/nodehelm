@@ -23,6 +23,7 @@ try {
   browser=await chromium.launch({headless:true,...(process.env.CHROME_BINARY?{executablePath:process.env.CHROME_BINARY}:{})})
   const context=await browser.newContext({viewport:{width:1280,height:900}}),page=await context.newPage(),errors=[]
   page.on('pageerror',error=>errors.push(error.message))
+  page.on('console',message=>{if(/Content Security Policy/.test(message.text()))errors.push(message.text())})
   page.on('dialog',async dialog=>{errors.push('unexpected native dialog: '+dialog.type());await dialog.dismiss()})
   await page.goto(base+'/admin/manage');await page.getByLabel('应急密码').fill(password)
   await page.getByRole('button',{name:'登录',exact:true}).click();await page.waitForURL('**/admin/nodes')

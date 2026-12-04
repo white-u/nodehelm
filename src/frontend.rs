@@ -118,13 +118,15 @@ fn respond(
         return Redirect::to(&query.map_or(first.to_owned(), |q| format!("{first}?{q}"))).into_response();
     }
     if let Some(path) = path.strip_prefix("admin/") {
-        return embedded::<AdminAssets>(
+        let mut response = embedded::<AdminAssets>(
             path,
             "面板没有构建，在 web-admin/ 下运行 npm run build",
             known,
             (packed::ADMIN, accept),
             shell,
         );
+        harden_panel(response.headers_mut());
+        return response;
     }
 
     let theme = app.db.get("theme").unwrap_or_default();
@@ -229,6 +231,23 @@ fn icon(path: &str, mime: &'static str, data: Vec<u8>, known: Option<&str>) -> R
         header::HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
     );
     response
+}
+
+/// The panel acts as an administrator of every managed node, so it loads code
+/// from the hub alone and is never framed. Styles stay inline-capable: the UI
+/// library injects `<style>` elements. Images allow `data:` and `blob:`, which
+/// the build uses for small flags and the settings page for an icon preview.
+/// The public pages get none of this: a third-party theme may load anything,
+/// and a status page may be embedded elsewhere.
+const PANEL_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+    img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; \
+    base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+fn harden_panel(headers: &mut HeaderMap) {
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(PANEL_POLICY));
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
 }
 
 fn is_api_path(path: &str) -> bool {
@@ -1166,6 +1185,29 @@ mod tests {
         assert_eq!(served.headers()[header::CONTENT_TYPE], "image/png");
         assert!(served.headers().contains_key(header::ETAG));
         assert!(served.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("sandbox"));
+    }
+
+    /// The panel is never framed and runs only the hub's own scripts; the
+    /// public pages, which a third-party theme renders, keep their freedom.
+    #[test]
+    fn only_the_panel_is_locked_down() {
+        let app = App::for_test(crate::db::Db::open(":memory:").unwrap());
+        let get = |path: &str| respond(&app, path, None, None, &HeaderMap::new(), &|html| html);
+        for path in ["admin/nodes", "admin/index.html", "admin/assets/missing.js"] {
+            let headers = get(path).headers().clone();
+            let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+            assert!(
+                policy.contains("frame-ancestors 'none'") && policy.contains("script-src 'self'"),
+                "{path}"
+            );
+            assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY", "{path}");
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{path}");
+        }
+        for path in ["", "links"] {
+            let headers = get(path).headers().clone();
+            assert!(!headers.contains_key(header::CONTENT_SECURITY_POLICY), "/{path}");
+            assert!(!headers.contains_key(header::X_FRAME_OPTIONS), "/{path}");
+        }
     }
 
     /// The shell names each icon after the bytes served for it, so a changed

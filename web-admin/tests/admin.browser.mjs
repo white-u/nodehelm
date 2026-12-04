@@ -21,6 +21,7 @@ try {
   browser=await chromium.launch({headless:true,...(process.env.CHROME_BINARY?{executablePath:process.env.CHROME_BINARY}:{})})
   const context=await browser.newContext({viewport:{width:1280,height:900}}),page=await context.newPage(),errors=[]
   page.on('pageerror',error=>errors.push(error.message))
+  page.on('console',message=>{if(/Content Security Policy/.test(message.text()))errors.push(message.text())})
   // Version discovery is external to page wiring; all CRUD below uses real APIs.
   await page.route('**/api/version',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({hub:'1.1.1',hub_latest:'',agent_latest:'',notice:false})}))
   // Existing admin Field labels are display labels; scope the input to that field.
