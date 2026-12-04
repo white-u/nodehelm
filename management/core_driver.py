@@ -30,7 +30,11 @@ CODE = pathlib.Path('/opt/node-manager')
 MAX_ARCHIVE = 96 * 1024 * 1024
 MAX_BINARY = 160 * 1024 * 1024
 SNAPSHOT_CACHE_MIN_CTIME_AGE_NS = 1_000_000_000
-SNAPSHOT_CACHE_TTL_SECONDS = 60
+# Any replacement, write or chmod changes the fingerprint and is hashed on the
+# next report; the timed rehash only covers an edit that keeps it. Hashing the
+# three cores took about 0.3 s, so once a minute cost more than every poll.
+# Operations never use this cache.
+SNAPSHOT_CACHE_TTL_SECONDS = 600
 
 
 class ReleaseRedirect(urllib.request.HTTPRedirectHandler):
