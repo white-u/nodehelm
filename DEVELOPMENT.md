@@ -108,9 +108,9 @@ CI 在 Linux 上将当前 hub 与同一提交的 agent 配对；macOS 不能直�
 发布前先在后台上试用改动（可以是生产后台）：
 
 ```sh
-scripts/quick-deploy.sh root@后台 -p 33212 -i ~/.ssh/id_os            # 测试最新提交
-scripts/quick-deploy.sh --status root@后台 -p 33212 -i ~/.ssh/id_os   # 查看恢复点与当前程序
-scripts/quick-deploy.sh --revert root@后台 -p 33212 -i ~/.ssh/id_os   # 换回原程序，保留数据
+scripts/quick-deploy.sh root@后台 -p <SSH 端口> -i <私钥>              # 测试最新提交
+scripts/quick-deploy.sh --status root@后台 -p <SSH 端口> -i <私钥>     # 查看恢复点与当前程序
+scripts/quick-deploy.sh --revert root@后台 -p <SSH 端口> -i <私钥>     # 换回原程序，保留数据
 scripts/quick-deploy.sh --revert --data root@后台 …                   # 连同数据库换回恢复点
 scripts/quick-deploy.sh --finish root@后台 …                          # 正式发布后删除恢复点
 ```
@@ -123,7 +123,7 @@ scripts/quick-deploy.sh --finish root@后台 …                          # 正�
 
 发布新版本：
 
-1. 一批修改在 `main` 上完成后，修改 `Cargo.toml` 的版本，运行 `cargo update -p monitor-hub --offline` 同步 `Cargo.lock`，提交 `release: x.y.z` 并推送 `main`。
+1. 一批修改在 `main` 上完成后，修改 `Cargo.toml` 的版本，运行 `cargo update -p monitor-hub --offline` 同步 `Cargo.lock`，在 [CHANGELOG.md](CHANGELOG.md) 顶部补上这个版本的变化，提交 `release: x.y.z` 并推送 `main`。
 2. 等该提交的 ci 通过后，在同一提交上推送标签：`git push origin "$(git rev-parse HEAD):refs/tags/vx.y.z"`。
 3. 发布页出现 `sha256sums.txt` 即完成；随后在后台主机运行 `sudo nodehelm-hub update`，节点运行 `sudo nodehelm upgrade`。
 

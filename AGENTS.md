@@ -33,7 +33,8 @@ NodeHelm 是基于 monitor Hub 派生的独立节点管理项目，包含监控�
 | [Cargo.toml](Cargo.toml)、[Cargo.lock](Cargo.lock) | Rust 包信息与依赖 |
 | [build.rs](build.rs)、[Cross.toml](Cross.toml) | 准备嵌入的监控 Agent；发布构建的环境透传 |
 | [nodehelm.sh](nodehelm.sh)、[install-hub.sh](install-hub.sh)、[update-hub.sh](update-hub.sh)、[install.sh](install.sh) | 后台一键入口与本机 `nodehelm-hub` 菜单、包内安装与更新、监控 Agent 的安装入口 |
-| [Dockerfile](Dockerfile)、[工作流目录](.github/workflows/) | 容器与自动化流程 |
+| [Dockerfile](Dockerfile)、[工作流目录](.github/workflows/)、[Issue 模板](.github/ISSUE_TEMPLATE/) | 容器、自动化流程与 Issue／PR 模板 |
+| [CHANGELOG.md](CHANGELOG.md)、[SECURITY.md](SECURITY.md)、[CONTRIBUTING.md](CONTRIBUTING.md) | 更新记录、安全说明、贡献约定；发布新版本时在 CHANGELOG 顶部补一节 |
 | [.gitignore](.gitignore)、[rustfmt.toml](rustfmt.toml)、[LICENSE](LICENSE) | 忽略规则、Rust 格式配置与许可证 |
 
 ## 文档维护

@@ -26,6 +26,9 @@
 | 服务管理详解：页面行为、四个模块的规则、升级卸载与中断恢复（随离线包分发） | [NODE_MANAGEMENT_DEPLOY.md](NODE_MANAGEMENT_DEPLOY.md) |
 | 运维速查：服务位置、维护命令、通知事件与延迟通知规则、备份与故障定位 | [OPERATIONS.md](OPERATIONS.md) |
 | 源码构建、联调、测试与发行 | [DEVELOPMENT.md](DEVELOPMENT.md) |
+| 各版本的变化 | [CHANGELOG.md](CHANGELOG.md) |
+| 信任边界、部署安全建议与漏洞报告 | [SECURITY.md](SECURITY.md) |
+| 提交问题与代码的约定 | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 ## 常用任务入口
 

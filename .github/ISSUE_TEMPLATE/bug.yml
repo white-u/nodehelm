@@ -1,0 +1,35 @@
+name: 问题报告
+description: 功能异常、安装或升级失败
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 后台「更新」页显示的版本，以及节点组件版本
+      placeholder: 后台 1.1.32，节点组件 1.1.32
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: 系统与架构
+      placeholder: Debian 13 x86_64
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤与实际结果
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志
+      description: "`sudo nodehelm-hub logs` 或 `sudo nodehelm logs` 的输出。贴出前去掉域名、IP、token 和登记码。"
+      render: text

@@ -2,7 +2,10 @@
 
 自托管的 VPS 节点监控与服务管理后台：一个 Rust 后台（hub）加上节点上的监控 Agent 和可选的服务管理组件。监控、分时流量和公开状态页开箱即用；需要时再为节点接入服务管理，在网页上维护 Snell、singbox、realm 转发和端口流量统计。
 
-文档：**[快速开始](QUICK_START.md)** · [部署文档](DEPLOY.md) · [服务管理与恢复](NODE_MANAGEMENT_DEPLOY.md) · [运维速查](OPERATIONS.md) · [开发与验证](DEVELOPMENT.md) · [完整索引](INDEX.md)
+| 读者 | 文档 |
+|---|---|
+| 使用者 | **[快速开始](QUICK_START.md)** · [部署文档](DEPLOY.md) · [服务管理与恢复](NODE_MANAGEMENT_DEPLOY.md) · [运维速查](OPERATIONS.md) · [更新记录](CHANGELOG.md) · [安全说明](SECURITY.md) |
+| 开发者 | [开发与验证](DEVELOPMENT.md) · [参与贡献](CONTRIBUTING.md) · [完整索引](INDEX.md) |
 
 ## 功能
 
@@ -29,7 +32,14 @@
 
 ## 安装
 
-在 systemd Linux 上以 root 运行，按提示填写 HTTPS 地址：
+| 项目 | 要求 |
+|---|---|
+| 后台主机 | Linux + systemd，root；`python3`（3.10+）、`curl`、`sha256sum`、`tar` |
+| 域名 | 一个由公共 CA 签发证书的 HTTPS 域名，以及一个反向代理（如 Caddy） |
+| 节点 | Linux，root；服务管理需要 systemd 和 Python 3.10+，端口流量统计另需 `nftables` |
+| 架构 | x86_64 已实机验证；aarch64 有构建产物 |
+
+在后台主机以 root 运行，按提示填写 HTTPS 地址：
 
 ```sh
 curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm.sh | sudo sh
@@ -55,6 +65,10 @@ curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm
 ```
 
 程序名 `monitor-hub`、服务名 `node-manager-*` 和 `/opt/node-manager` 等路径是已部署节点依赖的内部标识，与项目名 NodeHelm 不同属正常。
+
+## 安全
+
+后台管理员对接入服务管理的节点等同于拥有 root 权限，部署前请阅读 [安全说明](SECURITY.md)。漏洞请经 [Security → Report a vulnerability](https://github.com/white-u/nodehelm/security/advisories/new) 私下报告。
 
 ## 来源与许可
 
