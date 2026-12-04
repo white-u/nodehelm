@@ -89,18 +89,22 @@ fn peer() -> ConnectInfo<std::net::SocketAddr> {
 /// 503. Tokio's mutex, since the guard is held across awaits.
 static HISTORY_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// A lookup nobody can refresh must not hide an update for long, and a panel
-/// reloaded on a screen must not ask GitHub on every load.
+/// Every panel load asks again, while loads a moment apart share one lookup, and
+/// a failed lookup keeps what the last one found.
 #[test]
-fn a_release_lookup_is_held_for_an_hour_and_a_failed_one_for_ten_minutes() {
+fn each_panel_load_looks_the_release_up_and_a_failure_keeps_the_last_tag() {
     let now = Utc::now().timestamp();
     let read = |read_at, hub: &str| crate::Releases { read_at, hub: hub.into() };
     assert!(!fresh_enough(&crate::Releases::default(), now), "nothing has been read yet");
-    assert!(fresh_enough(&read(now - 3599, "1.2.0"), now));
-    assert!(!fresh_enough(&read(now - 3600, "1.2.0"), now));
-    assert!(fresh_enough(&read(now - 300, ""), now), "a failure is held briefly");
-    assert!(!fresh_enough(&read(now - 1200, ""), now), "and only briefly");
+    assert!(fresh_enough(&read(now - 59, "1.2.0"), now), "a reload a moment later shares the lookup");
+    assert!(!fresh_enough(&read(now - 60, "1.2.0"), now));
     assert!(!fresh_enough(&read(now + 3600, "1.2.0"), now), "read before the clock was set back");
+
+    let last = read(now - 600, "1.2.0");
+    assert_eq!(looked_up(&last, Some("1.3.0".into()), now).hub, "1.3.0");
+    assert_eq!(looked_up(&last, None, now).hub, "1.2.0");
+    assert_eq!(looked_up(&last, None, now).read_at, now, "and is not retried on every load");
+    assert_eq!(looked_up(&crate::Releases::default(), None, now).hub, "");
 }
 
 fn app_with_site(site: &str) -> App {

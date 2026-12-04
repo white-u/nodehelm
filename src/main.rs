@@ -99,7 +99,7 @@ pub struct App {
 pub struct Releases {
     /// The second these were read, 0 before the first read.
     pub read_at: i64,
-    /// The tag without its leading `v`, empty where the lookup failed.
+    /// The tag without its leading `v`, empty until a lookup succeeds.
     pub hub: String,
 }
 

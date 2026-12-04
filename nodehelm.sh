@@ -241,7 +241,8 @@ do_update() {
 		place_command
 		return
 	fi
-	confirm "更新到 $TAG？"
+	# Choosing update is the confirmation; failure rolls back on its own.
+	echo "更新到 $TAG…"
 	sh "$PKG/update-hub.sh"
 	place_command
 }

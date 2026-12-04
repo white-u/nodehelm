@@ -323,13 +323,11 @@ pub async fn db_vacuum(_: Admin, State(app): State<Shared>) -> Response {
     }
 }
 
-/// How long a release lookup stands before the panel asks GitHub again, and how
-/// long a failed one does. The short retry keeps one unreachable moment from
-/// hiding an update for the rest of the hour; the long one shows a release
-/// within the hour at one lookup an hour, well inside the 60 per hour an
-/// unauthenticated caller is allowed.
-const RELEASES_FRESH: i64 = 3600;
-const RELEASES_RETRY: i64 = 600;
+/// Each panel load looks the release up again; loads within this many seconds of
+/// a lookup share it, so several tabs or a quick reload ask GitHub once. GitHub
+/// caches the answer as long itself, and an administrator does not reload the
+/// panel anywhere near the 60 times an hour an unauthenticated caller is allowed.
+const RELEASES_SHARED: i64 = 60;
 
 /// What is running here, and what is published. The agent's own version travels
 /// in its hello and is already in the node list, so the panel compares the two
@@ -344,14 +342,14 @@ pub async fn versions(_: Admin, State(app): State<Shared>) -> Json<Value> {
     let latest = if fresh_enough(&cached, Utc::now().timestamp()) {
         cached
     } else {
-        let hub = latest_tag(&app, crate::HUB_REPO).await;
-        let read = crate::Releases { read_at: Utc::now().timestamp(), hub: hub.unwrap_or_default() };
+        let found = latest_tag(&app, crate::HUB_REPO).await;
+        let read = looked_up(&cached, found, Utc::now().timestamp());
         *app.releases.lock().unwrap() = read.clone();
         read
     };
     Json(json!({
         "hub": env!("CARGO_PKG_VERSION"),
-        // Empty where GitHub could not be reached, which the panel renders as no
+        // Empty where GitHub has never been reached, which the panel renders as no
         // update rather than as an error: a hub on a network that cannot reach
         // github.com is a supported deployment, not a fault to report.
         "hub_latest": latest.hub,
@@ -364,13 +362,16 @@ pub async fn versions(_: Admin, State(app): State<Shared>) -> Json<Value> {
     }))
 }
 
-/// Whether the cached lookup still answers. One that returned nothing is held
-/// for [`RELEASES_RETRY`] instead, so a single unreachable moment does not hide
-/// an update for the rest of the hour.
+/// Whether the last lookup still answers this load.
 pub(super) fn fresh_enough(cached: &crate::Releases, now: i64) -> bool {
-    let holds = if cached.hub.is_empty() { RELEASES_RETRY } else { RELEASES_FRESH };
     // A negative age is a clock set back since the lookup, not a fresh one.
-    cached.read_at != 0 && (0..holds).contains(&(now - cached.read_at))
+    cached.read_at != 0 && (0..RELEASES_SHARED).contains(&(now - cached.read_at))
+}
+
+/// A lookup's result. A failed one, such as a rate limit or a passing network
+/// fault, keeps the tag last found rather than hiding a known update.
+pub(super) fn looked_up(previous: &crate::Releases, found: Option<String>, now: i64) -> crate::Releases {
+    crate::Releases { read_at: now, hub: found.unwrap_or_else(|| previous.hub.clone()) }
 }
 
 /// Every live session, with the caller's own marked.

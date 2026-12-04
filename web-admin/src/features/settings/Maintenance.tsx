@@ -16,8 +16,8 @@ import { useSettings } from "@/features/settings/GeneralSettings"
 type Versions = { hub: string; hub_latest: string; agent_latest: string; notice: boolean }
 
 /**
- * What is running and what is published. Read once per panel load: the hub holds
- * the answer for an hour, so this costs one GitHub lookup an hour at most, and
+ * What is running and what is published. Read once per panel load, so entering
+ * the panel or reloading it finds a new release; the hub asks GitHub then, and
  * nothing at all while nobody opens the panel.
  *
  * A hub that cannot reach github.com answers with empty latest fields, which
