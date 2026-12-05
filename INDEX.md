@@ -36,7 +36,7 @@
 | --- | --- |
 | 登录、监控、数据库与分时流量 | [后端功能定位](src/AGENTS.md#按功能定位) |
 | 下载监控 Agent、手动提供二进制 | [监控 Agent 下载](DEPLOY.md#监控-agent-下载) |
-| 链路拓扑与逐段 TCP 延迟 | [links.rs](src/management/links.rs)、[Links.tsx](web-admin/src/features/links/Links.tsx) |
+| 链路拓扑与逐段 TCP 延迟 | [links/](src/management/links/mod.rs)、[Links.tsx](web-admin/src/features/links/Links.tsx) |
 | 前端业务目录与导航组合 | [业务文件索引](web-admin/AGENTS.md#业务文件索引) |
 | Snell／singbox／realm 转发／端口流量统计配置及驱动 | [四个业务模块入口](management/AGENTS.md#四个业务模块入口) |
 | 节点卡片与卡片内展开、页内表单与确认、客户端配置、独立节点管理及顶部核心维护、卸载进度与历史 | [服务管理页面定位](web-admin/AGENTS.md#服务管理页面定位) |

@@ -72,7 +72,7 @@ const SEEDS = 400
 const CROWDED = 30
 
 try {
-  const { measure, routeLines, CARD_H, ROW } = await vite.ssrLoadModule("/src/features/links/LinkCanvas.tsx")
+  const { measure, routeLines, CARD_H, ROW } = await vite.ssrLoadModule("/src/features/links/linkLayout.ts")
   const found = new Map()
   const fail = (rule, where) => {
     const list = found.get(rule) ?? []

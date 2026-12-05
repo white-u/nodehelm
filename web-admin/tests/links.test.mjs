@@ -5,9 +5,12 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { createServer } from "vite"
 
-const adminCanvas = new URL("../src/features/links/LinkCanvas.tsx", import.meta.url)
-const themeCanvas = new URL("../../web-theme/src/components/LinkCanvas.tsx", import.meta.url)
-assert.equal(await readFile(adminCanvas, "utf8"), await readFile(themeCanvas, "utf8"))
+// The panel and the default theme draw links from the same two files.
+for (const file of ["LinkCanvas.tsx", "linkLayout.ts"]) {
+  const admin = new URL(`../src/features/links/${file}`, import.meta.url)
+  const theme = new URL(`../../web-theme/src/components/${file}`, import.meta.url)
+  assert.equal(await readFile(admin, "utf8"), await readFile(theme, "utf8"), file)
+}
 
 const vite = await createServer({
   root: fileURLToPath(new URL("..", import.meta.url)),
@@ -17,8 +20,9 @@ const vite = await createServer({
 })
 
 try {
-  const { autoPositions, awaitingMeasurer, bundleOf, bundles, drawnNodes, Canvas, CARD_H, CARD_W, cellAt, chains, COL, gridCells, PAD, ROW, handshake, latencyText, Stats, through, totalOf, usesAlternateMeasurer, validTcpPort } =
-    await vite.ssrLoadModule("/src/features/links/LinkCanvas.tsx")
+  const { autoPositions, awaitingMeasurer, bundleOf, bundles, drawnNodes, CARD_H, CARD_W, cellAt, chains, COL, gridCells, PAD, ROW, handshake, latencyText, through, totalOf, usesAlternateMeasurer, validTcpPort } =
+    await vite.ssrLoadModule("/src/features/links/linkLayout.ts")
+  const { Canvas, Stats } = await vite.ssrLoadModule("/src/features/links/LinkCanvas.tsx")
   for (const port of [1, 443, 65535]) assert.equal(validTcpPort(port), true)
   for (const port of [0, -1, 65536, 22.5, NaN, Infinity]) assert.equal(validTcpPort(port), false)
   const unsampled = { probe: 1, state: "unknown", last: null }

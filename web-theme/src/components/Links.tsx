@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Globe, X } from "lucide-react"
 
+import { Canvas, Stats, TONE } from "@/components/LinkCanvas"
 import {
-  bundleOf, Canvas, chains, drawnNodes, edgeNotices, handshake, latencyText, measurementName, MODULES, region,
-  Stats, TONE, usesAlternateMeasurer, type LinkEdge, type LinkNode, type MeasuringNode,
-} from "@/components/LinkCanvas"
+  bundleOf, chains, drawnNodes, edgeNotices, handshake, latencyText, measurementName, MODULES, region,
+  usesAlternateMeasurer, type LinkEdge, type LinkNode, type MeasuringNode,
+} from "@/components/linkLayout"
 import { FLAGS } from "@/components/NodeCard"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
