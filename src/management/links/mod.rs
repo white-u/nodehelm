@@ -45,7 +45,7 @@ pub use watch::{record, tasks_for, tick, Watch};
 use watch::{status, sync, Series};
 
 /// Seconds between two handshakes of one hop.
-const INTERVAL: i64 = 30;
+const INTERVAL: i64 = 20;
 /// How long samples are kept: the baseline's span.
 const KEEP: i64 = latency::BASELINE_SPAN;
 /// The window a hop's current state and its alerts are judged on.

@@ -602,9 +602,11 @@ fn the_current_probe_window_counts_five_minutes_and_requires_recent_samples() {
         &[(-probe, 610, -1), (-probe, 611, -1), (-probe, 899, 42), (-probe, 910, 23), (-probe, 1060, -1)],
     )
     .unwrap();
-    let live = status(&app.db, probe, Some(10), 1000).unwrap();
+    // The newest sample, at 910, is just recent enough: one filing batch and one round late.
+    let now = 910 + FILING_LAG + INTERVAL;
+    let live = status(&app.db, probe, Some(10), now).unwrap();
     assert_eq!((live.state, live.last, live.latency, live.loss), ("ok", Some(23), Some(42), Some(33)));
-    assert_eq!(status(&app.db, probe, None, 1001).unwrap().state, "unknown");
+    assert_eq!(status(&app.db, probe, None, now + 1).unwrap().state, "unknown");
 }
 
 #[test]
@@ -616,7 +618,8 @@ fn a_delegated_alert_names_its_measurement_source_and_does_not_set_live_latency(
     let online = HashSet::from([measurer]);
     let now = chrono::Utc::now().timestamp();
     let generation = app.db.restore_generation();
-    let lost: Vec<_> = (0..9).map(|i| (-probe, now - i * INTERVAL, -1)).collect();
+    // A full window of handshakes, all lost.
+    let lost: Vec<_> = (0..WINDOW / INTERVAL).map(|i| (-probe, now - i * INTERVAL, -1)).collect();
     record(&app.db, measurer, generation, &lost).unwrap();
     let notes = tick(&app, &online, true, now).unwrap();
     assert_eq!(notes.len(), 1);
@@ -630,7 +633,9 @@ fn a_delegated_alert_names_its_measurement_source_and_does_not_set_live_latency(
     let live = status(&app.db, probe, None, last).unwrap();
     assert_eq!((live.state, live.latency, live.loss), ("ok", Some(12), Some(0)));
 
-    let enough: Vec<_> = (1..=7).map(|i| (-probe, last + i * INTERVAL, 12)).collect();
+    // Recovery waits for three quarters of its longer window, counted with the nine above.
+    let needed = (latency::RECOVERY_WINDOW.max(WINDOW) / INTERVAL) * 3 / 4;
+    let enough: Vec<_> = (1..=needed - 9).map(|i| (-probe, last + i * INTERVAL, 12)).collect();
     record(&app.db, measurer, generation, &enough).unwrap();
     let notes = tick(&app, &online, true, enough.last().unwrap().1).unwrap();
     assert_eq!(notes.len(), 1);
