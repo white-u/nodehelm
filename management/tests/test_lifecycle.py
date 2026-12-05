@@ -344,6 +344,24 @@ class HubPurgeTests(unittest.TestCase):
             self.assertEqual(other.read_text(), 'mine')
             self.assertFalse((hub.database.parent / 'themes').exists())
 
+    def test_tools_go_with_their_bytecode_cache_but_not_foreign_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            hub = object.__new__(hub_lifecycle.Hub)
+            hub.binary = root / 'monitor-hub'
+            cache = root / 'tools' / '__pycache__'
+            cache.mkdir(parents=True)
+            (cache / 'hub_health.cpython-313.pyc').write_bytes(b'x')
+            with patch.object(hub_lifecycle, 'COMMAND_LINK', root / 'nodehelm-hub'):
+                hub.remove_local_command()
+                self.assertFalse((root / 'tools').exists())
+                cache.mkdir(parents=True)
+                (cache / 'hub_health.cpython-313.pyc').write_bytes(b'x')
+                (cache / 'other.cpython-313.pyc').write_bytes(b'mine')
+                with contextlib.redirect_stdout(io.StringIO()):
+                    hub.remove_local_command()
+            self.assertEqual(sorted(path.name for path in cache.iterdir()), ['other.cpython-313.pyc'])
+
 
 class HubLifecycleTests(unittest.TestCase):
     def setUp(self):

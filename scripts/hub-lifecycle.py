@@ -524,6 +524,13 @@ class Hub:
             for name in ('hub-lifecycle.py', 'hub_health.py'):
                 remove(tools / name)
                 remove(tools / (name + '.new'))
+            # Any run without -B caches the imported helper; only that cache is ours.
+            cache = tools / '__pycache__'
+            if cache.is_dir() and not cache.is_symlink():
+                for path in cache.glob('hub_health.*.pyc'):
+                    remove(path)
+                if not any(cache.iterdir()):
+                    cache.rmdir()
             if any(tools.iterdir()):
                 print(f'已保留非本项目文件：{tools}')
             else:
