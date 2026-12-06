@@ -118,15 +118,15 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
         })
       }}>
         {draftStale && !pending && <div role="alert" className="space-y-2 text-sm"><p>服务器配置已更新，当前草稿已保留。请先重新载入最新配置，再修改并保存。</p><Button type="button" variant="outline" disabled={formBusy || refreshing || !view || !writable} onClick={() => { void reloadDraft() }}>重新载入最新配置</Button></div>}
-        <fieldset disabled={formBusy} className="grid gap-3 sm:grid-cols-2">
-          <legend className="mb-2 text-xs font-medium text-muted-foreground">基础</legend>
-          <label>业务端口<select aria-label="业务端口" className="block w-full rounded border bg-background p-2" disabled={editing} value={form.port} onChange={e => setForm({ ...form, port: Number(e.target.value) })}>
+        <fieldset disabled={formBusy} className="grid gap-3.5 rounded-xl bg-muted/35 p-3.5 sm:grid-cols-2">
+          <legend className="mb-1 text-xs font-semibold text-muted-foreground">基础</legend>
+          <label className="block space-y-1.5 text-sm font-medium">业务端口<select aria-label="业务端口" className="block h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm font-normal shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30" disabled={editing} value={form.port} onChange={e => setForm({ ...form, port: Number(e.target.value) })}>
             {editing ? <option value={form.port}>{form.port}</option> : <>
               {portUnavailable && <option value={form.port} disabled>{form.port} · 暂不可用</option>}
               {candidates.map(candidate => <option key={candidate.port} value={candidate.port}>{candidate.port} · {candidate.name}</option>)}
             </>}
           </select></label>
-          <label>名称／备注<Input required maxLength={48} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></label>
+          <label className="block space-y-1.5 text-sm font-medium">名称／备注<Input required maxLength={48} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></label>
         </fieldset>
         <PmFields form={form} setForm={setForm} busy={formBusy} alerts={alerts} />
         <div className="flex flex-wrap justify-end gap-2">
@@ -145,7 +145,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
       {view?.blocked && <p className="text-sm text-destructive">流量统计状态需要在 VPS 核实。规则表确认已缺失时，可由 root 执行 python3 /opt/node-manager/pm.py repair --confirm-checkpoint-loss，从最近的持久检查点重建。</p>}
       {!view ? <p>此管理组件尚未上报受管流量统计。绑定并升级组件后可配置。</p> :
         !view.installed ? <p className="text-sm text-muted-foreground">请先启用流量统计。</p> : <>
-          <div className="flex flex-wrap items-center justify-between gap-3"><span className="text-xs text-muted-foreground">端口规则 · {rules?.length ?? 0}</span><Button className="min-h-11" disabled={!writable || formBusy || !candidates.length} aria-expanded={!!form && !editing} onClick={event => { void edit(undefined, event.currentTarget) }}><Plus aria-hidden="true" />新增流量统计规则</Button></div>
+          <div className="flex flex-wrap items-center justify-between gap-3"><span className="text-xs font-medium text-muted-foreground">端口规则 · <span className="tnum">{rules?.length ?? 0}</span></span><Button className="min-h-11 shadow-xs" disabled={!writable || formBusy || !candidates.length} aria-expanded={!!form && !editing} onClick={event => { void edit(undefined, event.currentTarget) }}><Plus aria-hidden="true" />新增流量统计规则</Button></div>
           {form && (!editing || !rules?.some(rule => rule.port === form.port)) && editor}
           {!candidates.length && <p className="text-sm text-muted-foreground">{eligible.length ? "所有可用端口均已添加流量统计规则。" : "暂无可用业务端口。请先启动监听 1024–65535 的 Snell、singbox 或 realm 转发实例。"}</p>}
           {rules?.map(rule => {
@@ -154,11 +154,11 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
             const used = usage ? (rule.quota_mode === "out_only" ? usage.tx : usage.rx + usage.tx) : 0
             const percent = rule.quota_gb ? used / (rule.quota_gb * 1073741824) * 100 : 0
             const alert = live ? usage?.alert ?? "normal" : undefined
-            const tone = alert === "quota_warning" ? "bg-amber-500/10 text-amber-700 dark:text-amber-400" : alert === "quota_reached" || alert === "expired" ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground"
+            const tone = alert === "quota_warning" ? "bg-amber-500/12 text-amber-700 dark:text-amber-300" : alert === "quota_reached" || alert === "expired" ? "bg-destructive/12 text-destructive" : alert === "normal" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-muted text-muted-foreground"
             const label = alert === undefined ? "待确认" : pmAlerts[alert] ?? alert
-            return <div key={rule.port} ref={rule.port === opening?.port ? openedRule : undefined} data-testid={`pm-rule-${rule.port}`} className="min-w-0 space-y-4 rounded-lg border bg-background p-4 text-sm">
+            return <div key={rule.port} ref={rule.port === opening?.port ? openedRule : undefined} data-testid={`pm-rule-${rule.port}`} className="min-w-0 space-y-4 rounded-xl border border-border/80 bg-card p-4 text-sm shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1"><strong className="break-all font-medium">{rule.name}</strong>{rule.name !== String(rule.port) && <span className="text-xs text-muted-foreground">端口 {rule.port}</span>}{usage && <span className={`rounded px-2 py-1 text-xs ${tone}`}>{label}</span>}</div>
+                <div className="flex min-w-0 flex-wrap items-center gap-2"><strong className="break-all font-semibold">{rule.name}</strong>{rule.name !== String(rule.port) && <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-mono tnum text-muted-foreground">端口 {rule.port}</span>}{usage && <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${tone}`}>{label}</span>}</div>
                 <div className="flex flex-wrap gap-2">
                   <Button variant="outline" disabled={!writable || formBusy} aria-expanded={editing && form?.port === rule.port} onClick={event => { void edit(rule, event.currentTarget) }}>{editing && form?.port === rule.port ? "收起编辑" : "编辑"}</Button>
                   <Button variant="outline" disabled={!writable} onClick={() => run(async () => {
@@ -173,20 +173,20 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
               {usage ? <>
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <p className="tabular-nums"><span className="text-muted-foreground">已用 </span><strong className="font-medium">{gib(used)}</strong><span className="text-muted-foreground">{rule.quota_gb ? ` / ${rule.quota_gb} GiB` : " GiB"}</span></p>
-                    <span className="text-xs text-muted-foreground">{rule.quota_gb ? `${rule.quota_mode === "out_only" ? "仅出站" : "双向"} · ${percent.toFixed(1)}%` : "无限额"}</span>
+                    <p className="tabular-nums"><span className="text-muted-foreground">已用 </span><strong className="text-base font-semibold">{gib(used)}</strong><span className="text-muted-foreground">{rule.quota_gb ? ` / ${rule.quota_gb} GiB` : " GiB"}</span></p>
+                    <span className="rounded-full bg-muted/70 px-2.5 py-0.5 text-xs tnum text-muted-foreground">{rule.quota_gb ? `${rule.quota_mode === "out_only" ? "仅出站" : "双向"} · ${percent.toFixed(1)}%` : "无限额"}</span>
                   </div>
-                  {rule.quota_gb > 0 && <div role="progressbar" aria-label={`${rule.name}配额用量`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, percent)} aria-valuetext={`已用 ${gib(used)} / ${rule.quota_gb} GiB`} className="h-1.5 overflow-hidden rounded-full bg-muted"><div className={`h-full ${alert === "quota_reached" || alert === "expired" ? "bg-destructive" : alert === "quota_warning" ? "bg-amber-500" : "bg-primary"}`} style={{ width: `${Math.min(100, percent)}%` }} /></div>}
+                  {rule.quota_gb > 0 && <div role="progressbar" aria-label={`${rule.name}配额用量`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, percent)} aria-valuetext={`已用 ${gib(used)} / ${rule.quota_gb} GiB`} className="h-2.5 overflow-hidden rounded-full bg-muted"><div className={`h-full rounded-full transition-all ${alert === "quota_reached" || alert === "expired" ? "bg-destructive" : alert === "quota_warning" ? "bg-amber-500" : "bg-primary"}`} style={{ width: `${Math.min(100, percent)}%` }} /></div>}
                 </div>
-                <div className="flex flex-wrap items-start gap-x-6 gap-y-2 text-xs">
-                  <p className="tabular-nums"><span className="text-muted-foreground">入站 </span>{gib(usage.rx)} GiB</p>
-                  <p className="tabular-nums"><span className="text-muted-foreground">出站 </span>{gib(usage.tx)} GiB</p>
+                <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                  <p className="inline-flex items-center gap-1.5 rounded-lg bg-muted/55 px-2.5 py-1 tabular-nums"><span aria-hidden="true" className="size-2 rounded-full bg-blue-300 dark:bg-blue-400/70" /><span className="text-muted-foreground">入站 </span><span className="font-medium text-foreground">{gib(usage.rx)} GiB</span></p>
+                  <p className="inline-flex items-center gap-1.5 rounded-lg bg-muted/55 px-2.5 py-1 tabular-nums"><span aria-hidden="true" className="size-2 rounded-full bg-blue-600 dark:bg-blue-400" /><span className="text-muted-foreground">出站 </span><span className="font-medium text-foreground">{gib(usage.tx)} GiB</span></p>
                   <OnlineIps usage={usage} live={live} />
                 </div>
               </> : <p className="text-muted-foreground">用量未知，请核实 VPS 上的流量统计服务。</p>}
               <div className="flex flex-wrap items-start gap-x-6 gap-y-2 text-xs">
-                <button type="button" aria-expanded={!!ruleDetails[rule.port]} aria-controls={`pm-rule-details-${rule.port}`} className="cursor-pointer text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring" onClick={() => setRuleDetails(open => ({ ...open, [rule.port]: !open[rule.port] }))}><span aria-hidden="true">{ruleDetails[rule.port] ? "▾" : "▸"}</span> 规则详情</button>
-                  <dl id={`pm-rule-details-${rule.port}`} hidden={!ruleDetails[rule.port]} className="order-1 mt-1 grid basis-full grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
+                <button type="button" aria-expanded={!!ruleDetails[rule.port]} aria-controls={`pm-rule-details-${rule.port}`} className="cursor-pointer rounded-md bg-muted/50 px-2.5 py-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring" onClick={() => setRuleDetails(open => ({ ...open, [rule.port]: !open[rule.port] }))}><span aria-hidden="true">{ruleDetails[rule.port] ? "▾" : "▸"}</span> 规则详情</button>
+                  <dl id={`pm-rule-details-${rule.port}`} hidden={!ruleDetails[rule.port]} className="order-1 mt-1 grid basis-full grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-xl bg-muted/40 p-3.5">
                     <dt className="text-muted-foreground">配额</dt><dd>{rule.quota_gb ? `${rule.quota_gb} GiB · ${rule.quota_mode === "out_only" ? "单向-仅出站" : "双向"}` : "无限额"}</dd>
                     <dt className="text-muted-foreground">自动重置</dt><dd>{rule.reset_day ? `每月 ${rule.reset_day} 日` : "未设置"}</dd>
                     {rule.expiry_date && <><dt className="text-muted-foreground">到期日期</dt><dd>{rule.expiry_date}</dd></>}
@@ -209,29 +209,29 @@ export function PmFields({ form, setForm, busy, alerts = true }: { form: PmDraft
   // Only the first value opens it: clearing the warning count to retype it must not fold the group.
   const [ipOpen, setIpOpen] = useState(form.max_ips > 0)
   return <>
-    <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
-      <legend className="mb-2 text-xs font-medium text-muted-foreground">配额与周期</legend>
-      <label>配额（GiB，0 关闭）<Input className="block sm:max-w-48" type="number" required min={0} max={8589934591} value={form.quota_gb} onChange={e => setForm({ ...form, quota_gb: Number(e.target.value) })} /></label>
-      <label>计费方向<select aria-label="计费方向" className="block h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm dark:bg-input/30" value={form.quota_mode} onChange={e => setForm({ ...form, quota_mode: e.target.value as PmPolicy["quota_mode"] })}><option value="in_out">双向</option><option value="out_only">单向-仅出站</option></select></label>
-      <label>每月重置日（0 关闭）<Input className="block sm:max-w-48" type="number" required min={0} max={31} value={form.reset_day} onChange={e => setForm({ ...form, reset_day: Number(e.target.value) })} /></label>
-      <label>到期日期（可选）<Input type="date" value={form.expiry_date} onChange={e => setForm({ ...form, expiry_date: e.target.value })} /></label>
-      <label>出站超速丢包（Mbps，0 关闭）<Input className="block sm:max-w-48" type="number" required min={0} max={10000} value={form.egress_mbps} onChange={e => setForm({ ...form, egress_mbps: Number(e.target.value) })} /></label>
+    <fieldset disabled={busy} className="grid gap-3.5 rounded-xl bg-muted/35 p-3.5 sm:grid-cols-2">
+      <legend className="mb-1 text-xs font-semibold text-muted-foreground">配额与周期</legend>
+      <label className="block space-y-1.5 text-sm font-medium">配额（GiB，0 关闭）<Input className="block tnum sm:max-w-48" type="number" required min={0} max={8589934591} value={form.quota_gb} onChange={e => setForm({ ...form, quota_gb: Number(e.target.value) })} /></label>
+      <label className="block space-y-1.5 text-sm font-medium">计费方向<select aria-label="计费方向" className="block h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 py-1 text-base font-normal shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm dark:bg-input/30" value={form.quota_mode} onChange={e => setForm({ ...form, quota_mode: e.target.value as PmPolicy["quota_mode"] })}><option value="in_out">双向</option><option value="out_only">单向-仅出站</option></select></label>
+      <label className="block space-y-1.5 text-sm font-medium">每月重置日（0 关闭）<Input className="block tnum sm:max-w-48" type="number" required min={0} max={31} value={form.reset_day} onChange={e => setForm({ ...form, reset_day: Number(e.target.value) })} /></label>
+      <label className="block space-y-1.5 text-sm font-medium">到期日期（可选）<Input type="date" value={form.expiry_date} onChange={e => setForm({ ...form, expiry_date: e.target.value })} /></label>
+      <label className="block space-y-1.5 text-sm font-medium">出站超速丢包（Mbps，0 关闭）<Input className="block tnum sm:max-w-48" type="number" required min={0} max={10000} value={form.egress_mbps} onChange={e => setForm({ ...form, egress_mbps: Number(e.target.value) })} /></label>
       <p className="text-xs text-muted-foreground sm:col-span-2">重置按 UTC，每月不足指定日时取月末。到期日 UTC 结束后开始阻断。定时任务约每分钟保存用量，异常重启可能丢失最近一次保存后的用量。</p>
     </fieldset>
-    <details className="text-sm" open={ipOpen} onToggle={e => setIpOpen(e.currentTarget.open)}>
-      <summary className="cursor-pointer text-xs font-medium text-muted-foreground">IP 告警与阻断</summary>
-      <fieldset disabled={busy} className="mt-3 grid gap-3 sm:grid-cols-2">
-        <label>告警：在线 IP 超过（0 关闭）<Input className="block sm:max-w-48" aria-label="告警：在线 IP 超过（0 关闭）" type="number" required min={0} max={ipThresholdMax} value={form.max_ips} onChange={e => setForm(pmWarnChange(form, Number(e.target.value)))} /></label>
-        <label>报警：在线 IP 超过<Input className="block sm:max-w-48" aria-label="报警：在线 IP 超过" type="number" required min={Math.max(1, form.max_ips)} max={ipThresholdMax} disabled={!form.max_ips} value={form.alarm_ips} onChange={e => setForm(pmAlarmChange(form, Number(e.target.value)))} /></label>
-        <label>重复提醒间隔（分钟）<Input className="block sm:max-w-48" type="number" required min={1} max={525600} disabled={!form.max_ips} value={form.cooldown_min} onChange={e => setForm({ ...form, cooldown_min: Number(e.target.value) })} /></label>
+    <details className="rounded-xl bg-muted/35 p-3.5 text-sm" open={ipOpen} onToggle={e => setIpOpen(e.currentTarget.open)}>
+      <summary className="cursor-pointer text-xs font-semibold text-muted-foreground hover:text-foreground">IP 告警与阻断</summary>
+      <fieldset disabled={busy} className="mt-3 grid gap-3.5 sm:grid-cols-2">
+        <label className="block space-y-1.5 text-sm font-medium">告警：在线 IP 超过（0 关闭）<Input className="block tnum sm:max-w-48" aria-label="告警：在线 IP 超过（0 关闭）" type="number" required min={0} max={ipThresholdMax} value={form.max_ips} onChange={e => setForm(pmWarnChange(form, Number(e.target.value)))} /></label>
+        <label className="block space-y-1.5 text-sm font-medium">报警：在线 IP 超过<Input className="block tnum sm:max-w-48" aria-label="报警：在线 IP 超过" type="number" required min={Math.max(1, form.max_ips)} max={ipThresholdMax} disabled={!form.max_ips} value={form.alarm_ips} onChange={e => setForm(pmAlarmChange(form, Number(e.target.value)))} /></label>
+        <label className="block space-y-1.5 text-sm font-medium">重复提醒间隔（分钟）<Input className="block tnum sm:max-w-48" type="number" required min={1} max={525600} disabled={!form.max_ips} value={form.cooldown_min} onChange={e => setForm({ ...form, cooldown_min: Number(e.target.value) })} /></label>
         <p className="text-xs text-muted-foreground sm:col-span-2">告警和报警只发送提醒，不影响连接；报警是更高一级。</p>
-        <div className="grid gap-2 rounded-md border p-3 sm:col-span-2">
-          <label className="flex items-center gap-2"><input type="checkbox" className="size-4" disabled={!form.max_ips} checked={form.max_ips > 0 && form.block} onChange={e => setForm({ ...form, block: e.target.checked })} />超过阈值时阻断新增 IP</label>
+        <div className="grid gap-2 rounded-xl border border-border/70 bg-card p-3.5 sm:col-span-2">
+          <label className="flex items-center gap-2 font-medium"><input type="checkbox" className="size-4 accent-primary" disabled={!form.max_ips} checked={form.max_ips > 0 && form.block} onChange={e => setForm({ ...form, block: e.target.checked })} />超过阈值时阻断新增 IP</label>
           <p className="text-xs text-muted-foreground">{form.max_ips > 0 ? "开启后保留最早在线的 IP，超出的新增 IP 30 分钟内无法连接此端口（TCP 和 UDP），到期自动解除。" : "请先设置告警阈值。"}</p>
-          {form.max_ips > 0 && form.block && <label>阻断：在线 IP 超过<Input className="block sm:max-w-48" aria-label="阻断：在线 IP 超过" type="number" required min={form.alarm_ips + 1} max={ipThresholdMax} value={form.block_ips} onChange={e => setForm({ ...form, block_ips: Number(e.target.value) })} /></label>}
+          {form.max_ips > 0 && form.block && <label className="block space-y-1.5 text-sm font-medium">阻断：在线 IP 超过<Input className="block tnum sm:max-w-48" aria-label="阻断：在线 IP 超过" type="number" required min={form.alarm_ips + 1} max={ipThresholdMax} value={form.block_ips} onChange={e => setForm({ ...form, block_ips: Number(e.target.value) })} /></label>}
         </div>
         {form.max_ips > 0 && <p className="text-xs text-muted-foreground sm:col-span-2">{ipThresholds(form)}</p>}
-        <label className="sm:col-span-2">白名单 IP / 网段（可选，最多 32 项）<textarea aria-label="白名单 IP / 网段（可选，最多 32 项）" className="block min-h-20 w-full rounded border bg-background p-2" disabled={!form.max_ips} placeholder="例如：203.0.113.7、203.0.113.0/24、2001:db8::/64；每行或逗号分隔" value={form.whitelist} onChange={e => setForm({ ...form, whitelist: e.target.value })} /></label>
+        <label className="block space-y-1.5 text-sm font-medium sm:col-span-2">白名单 IP / 网段（可选，最多 32 项）<textarea aria-label="白名单 IP / 网段（可选，最多 32 项）" className="block min-h-20 w-full rounded-md border border-input bg-background p-2.5 font-mono text-sm font-normal shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30" disabled={!form.max_ips} placeholder="例如：203.0.113.7、203.0.113.0/24、2001:db8::/64；每行或逗号分隔" value={form.whitelist} onChange={e => setForm({ ...form, whitelist: e.target.value })} /></label>
       </fieldset>
       <p className="mt-2 text-xs text-muted-foreground">白名单内的 IP 和网段不计数、不阻断。</p>
       <details className="mt-2 text-xs text-muted-foreground"><summary className="cursor-pointer">统计与阻断说明</summary><p className="mt-2">每分钟检查，IP 连续两次在线才计数，所以新增 IP 被阻断前可能有 1–2 分钟可用；扫描和 Reality 验证失败不计入。超过阈值后按重复提醒间隔推送。修改白名单、告警或阻断阈值后，下一分钟重新判断；节点重启后阻断清空。</p></details>
@@ -288,8 +288,8 @@ function PortTraffic({ node, port, refreshes }: { node: number; port: number; re
   const items = chosen ? pmTrafficBars(hours ?? [], now, chosen.key) : days
   // A toggle in the card's detail row, and its panel below the row (order-1) at full width.
   return <>
-    <button type="button" aria-expanded={open} aria-controls={`pm-traffic-${port}`} className="cursor-pointer text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring" onClick={() => { setOpen(!open); if (!open && hours === null) void load() }}><span aria-hidden="true">{open ? "▾" : "▸"}</span> 用量详情（近 7 天）</button>
-    <div id={`pm-traffic-${port}`} hidden={!open} className="order-1 mt-1 min-w-0 basis-full space-y-3">
+    <button type="button" aria-expanded={open} aria-controls={`pm-traffic-${port}`} className="cursor-pointer rounded-md bg-muted/50 px-2.5 py-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring" onClick={() => { setOpen(!open); if (!open && hours === null) void load() }}><span aria-hidden="true">{open ? "▾" : "▸"}</span> 用量详情（近 7 天）</button>
+    <div id={`pm-traffic-${port}`} hidden={!open} className="order-1 mt-1 min-w-0 basis-full space-y-3 rounded-xl bg-muted/35 p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3">
           <span>{chosen ? `${chosen.key} · 小时用量` : "近 7 天用量"} <span className="text-muted-foreground">UTC</span></span>
@@ -321,11 +321,11 @@ function TrafficBars({ items, hourly, onSelect }: { items: PmTrafficBar[]; hourl
     <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-2">
       <div aria-hidden="true" className="flex h-40 flex-col justify-between text-right text-[11px] tabular-nums text-muted-foreground"><span>{bytes(top)}</span><span>{bytes(top / 2)}</span><span>0</span></div>
       <div className="min-w-0">
-        <div className="relative h-40 border-b" role="group" aria-label={hourly ? "24 小时入站与出站用量" : "近 7 天入站与出站用量"}>
-          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 border-t" /><div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-1/2 border-t" />
+        <div className="relative h-40 border-b border-border/80" role="group" aria-label={hourly ? "24 小时入站与出站用量" : "近 7 天入站与出站用量"}>
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 border-t border-dashed border-border/60" /><div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed border-border/60" />
           <div className="relative grid h-full gap-px" style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}>
-            {items.map((item, index) => <button key={item.key} type="button" aria-label={`${caption(item)} ${stateLabel(item)}${item.partial ? "（时段未完整覆盖）" : ""}`} aria-pressed={index === selected} className={`relative flex h-full min-w-0 items-end justify-center gap-px px-px outline-offset-2 hover:bg-muted focus-visible:bg-muted ${index === selected ? "bg-muted/60" : ""}`} onMouseEnter={() => setSelected(index)} onFocus={() => setSelected(index)} onClick={() => { setSelected(index); onSelect?.(item.key) }}>
-              {item.state === "recorded" ? <><span aria-hidden="true" className="w-2/5 rounded-t-sm bg-blue-300 dark:bg-blue-400/60" style={{ height: `${item.rx / top * 100}%`, minHeight: item.rx ? 2 : 0 }} /><span aria-hidden="true" className="w-2/5 rounded-t-sm bg-blue-600 dark:bg-blue-400" style={{ height: `${item.tx / top * 100}%`, minHeight: item.tx ? 2 : 0 }} /></> : <span aria-hidden="true" className={`mb-1 size-1 rounded-full ${item.state === "missing" ? "bg-muted-foreground/60" : "border border-muted-foreground/50"}`} />}
+            {items.map((item, index) => <button key={item.key} type="button" aria-label={`${caption(item)} ${stateLabel(item)}${item.partial ? "（时段未完整覆盖）" : ""}`} aria-pressed={index === selected} className={`relative flex h-full min-w-0 items-end justify-center gap-px px-px outline-offset-2 transition-colors hover:bg-muted focus-visible:bg-muted ${index === selected ? "bg-muted/70" : ""}`} onMouseEnter={() => setSelected(index)} onFocus={() => setSelected(index)} onClick={() => { setSelected(index); onSelect?.(item.key) }}>
+              {item.state === "recorded" ? <><span aria-hidden="true" className="w-2/5 rounded-t bg-blue-300 dark:bg-blue-400/60" style={{ height: `${item.rx / top * 100}%`, minHeight: item.rx ? 2 : 0 }} /><span aria-hidden="true" className="w-2/5 rounded-t bg-blue-600 dark:bg-blue-400" style={{ height: `${item.tx / top * 100}%`, minHeight: item.tx ? 2 : 0 }} /></> : <span aria-hidden="true" className={`mb-1 size-1 rounded-full ${item.state === "missing" ? "bg-muted-foreground/60" : "border border-muted-foreground/50"}`} />}
             </button>)}
           </div>
         </div>
@@ -333,8 +333,8 @@ function TrafficBars({ items, hourly, onSelect }: { items: PmTrafficBar[]; hourl
       </div>
     </div>
     <div className="pt-3">
-      {hourly && <label className="mb-2 flex items-center gap-2 text-muted-foreground">小时<select className="h-9 rounded-md border bg-background px-2 text-sm text-foreground" aria-label="查看小时用量" value={selected} onChange={event => setSelected(Number(event.target.value))}>{items.map((item, index) => <option key={item.key} value={index}>{caption(item)}</option>)}</select></label>}
-      <p aria-live="polite" className="rounded-md bg-muted/50 p-3 tabular-nums">{caption(current)} · {stateLabel(current)}{current.partial && current.state !== "future" ? " · 时段未完整覆盖" : ""}</p>
+      {hourly && <label className="mb-2 flex items-center gap-2 text-muted-foreground">小时<select className="h-9 rounded-md border border-input bg-card px-2.5 text-sm text-foreground shadow-xs" aria-label="查看小时用量" value={selected} onChange={event => setSelected(Number(event.target.value))}>{items.map((item, index) => <option key={item.key} value={index}>{caption(item)}</option>)}</select></label>}
+      <p aria-live="polite" className="rounded-lg border border-border/60 bg-card p-3 tabular-nums">{caption(current)} · {stateLabel(current)}{current.partial && current.state !== "future" ? " · 时段未完整覆盖" : ""}</p>
     </div>
   </div>
 }

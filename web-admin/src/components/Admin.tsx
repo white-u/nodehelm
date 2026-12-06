@@ -52,7 +52,7 @@ export function Admin({
     && (behind(versions.hub, versions.hub_latest) || outdatedAgents(nodes, versions.agent_latest).length > 0)
   return (
     <div className="flex flex-col gap-6 md:flex-row">
-      <nav className="flex gap-1 overflow-x-auto md:w-44 md:shrink-0 md:flex-col md:overflow-visible">
+      <nav className="flex gap-1 overflow-x-auto pb-1 md:w-44 md:shrink-0 md:flex-col md:overflow-visible md:pb-0">
         {ADMIN_SECTIONS.map(({ path: to, label, icon: Icon }) => {
           const active = path === to
           return (
@@ -60,14 +60,14 @@ export function Admin({
               key={to}
               onClick={() => go(to)}
               aria-current={active ? "page" : undefined}
-              className={`flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
-                active ? "bg-secondary font-medium" : "text-muted-foreground hover:bg-muted"
+              className={`flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-all ${
+                active ? "bg-primary/10 font-medium text-primary shadow-xs ring-1 ring-primary/20" : "text-muted-foreground hover:bg-card hover:text-foreground"
               }`}
             >
               <Icon className="size-4" />
               {label}
               {to === "/admin/update" && updates && (
-                <span className="ml-1 size-1.5 shrink-0 rounded-full bg-foreground md:ml-auto" title="有新版本" />
+                <span className="ml-1 size-1.5 shrink-0 rounded-full bg-primary md:ml-auto" title="有新版本" />
               )}
             </button>
           )

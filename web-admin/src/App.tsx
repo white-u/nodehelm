@@ -239,14 +239,14 @@ export default function App() {
     // shortened; these open after 300 ms.
     <TooltipProvider delayDuration={300}>
       <div className="min-h-svh">
-        <header className="sticky top-0 z-10 border-b bg-background/80 backdrop-blur">
-          <div className={`mx-auto flex ${width} items-center gap-3 px-4 py-3`}>
+        <header className="sticky top-0 z-10 border-b border-border/70 bg-card/85 shadow-[0_1px_2px_rgba(0,0,0,0.03)] backdrop-blur-md">
+          <div className={`mx-auto flex ${width} items-center gap-2.5 px-4 py-3`}>
             {/* The site name is the way back to the status page, as in the
                 theme's own header. */}
-            <a href="/" onClick={openStatus} className="font-semibold transition-opacity hover:opacity-70">
+            <a href="/" onClick={openStatus} className="font-semibold tracking-tight transition-opacity hover:opacity-75">
               {me.site_name || "Monitor"}
             </a>
-            <span className="text-xs text-muted-foreground">后台</span>
+            <span className="rounded-md bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">后台</span>
             <div className="flex-1" />
             {/* The status page is a separate app, so this is a navigation. */}
             <Button variant="ghost" size="sm" asChild>
