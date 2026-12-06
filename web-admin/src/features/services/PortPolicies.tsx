@@ -3,8 +3,7 @@ import { bytes } from "@/lib/format"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Pencil, Plus, RotateCcw, Trash2 } from "lucide-react"
-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { HiddenForm, useServiceConfirmation } from "./ServiceInteractions"
+import { InlinePanel, useServiceConfirmation } from "./ServiceInteractions"
 import { type ApplyIntent, type PmDraft, type PmPolicy, type PmUsage, type RootSnapshot, type Snapshot, type Status, pmAlerts, pmTrafficBars, type PmTrafficHour, type PmTrafficBar, gib, pmDraft, newPmDraft, pmPayload, pmSummary, pmAlarmChange, pmWarnChange, ipThresholdMax, ipThresholds, readManagement } from "./model"
 
 export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, uncertain, retrying, live, writable, busy, feedback, refreshing, onDirtyChange, run, submit, opening, alerts = true }: {
@@ -52,8 +51,6 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
     return () => cancelAnimationFrame(frame)
   }, [])
   const [form, setForm] = useState<PmDraft | null>(start.form)
-  // A closed drawer keeps its draft and any request the node is still running.
-  const [formHidden, setFormHidden] = useState(false)
   const [revision, setRevision] = useState(start.form ? view?.revision ?? "" : "")
   const [editing, setEditing] = useState(start.editing)
   const [initialForm, setInitialForm] = useState(start.form && !opening?.draft ? JSON.stringify(start.form) : "")
@@ -89,27 +86,16 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
     if (!next) return
     setEditing(!!item)
     setRevision(view?.revision ?? "")
-    setInitialForm(JSON.stringify(next)); setForm(next); setDraftNotice(""); setFormHidden(false)
+    setInitialForm(JSON.stringify(next)); setForm(next); setDraftNotice("")
   }
 
   async function edit(item?: PmPolicy, trigger?: HTMLElement) {
-    const same = form && editing === !!item && (!item || form.port === item.port)
-    if (same && formHidden) { formTrigger.current = trigger ?? null; setFormHidden(false); return }
     if (formBusy) return
-    if (same) { await closeForm(); return }
+    if (form && editing === !!item && (!item || form.port === item.port)) { await closeForm(); return }
     if (await discard(dirty)) { formTrigger.current = trigger ?? null; loadDraft(item) }
   }
   function restoreFocus() { if (formTrigger.current?.isConnected) formTrigger.current.focus({ preventScroll: true }) }
-  // Closing the drawer keeps an unsaved or submitted draft; only 取消 discards it.
-  function hideForm() {
-    if (formBusy || dirty) setFormHidden(true)
-    else setForm(null)
-    requestAnimationFrame(restoreFocus)
-  }
-  async function closeForm() {
-    if (formBusy) { hideForm(); return }
-    if (await discard(dirty)) { setForm(null); requestAnimationFrame(restoreFocus) }
-  }
+  async function closeForm() { if (!formBusy && await discard(dirty)) { setForm(null); requestAnimationFrame(restoreFocus) } }
   async function reloadDraft() {
     if (formBusy || !view || !form || !await confirm("重新载入最新配置将替换当前草稿，是否继续？", { label: "重新载入" })) return
     const latest = editing ? rules?.find(item => item.port === form.port) : undefined
@@ -118,61 +104,47 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
     else loadDraft(latest)
   }
 
-  const editor = (
-    <Sheet open={form !== null && !formHidden} onOpenChange={nextOpen => { if (!nextOpen) hideForm() }}>
-      <SheetContent data-testid="pm-policy-editor">
-        <SheetHeader>
-          <SheetTitle>{form ? (editing ? `编辑 · ${rules?.find(rule => rule.port === form.port)?.name ?? form.port}` : "新增流量统计规则") : ""}</SheetTitle>
-          <SheetDescription>节点：{node}</SheetDescription>
-        </SheetHeader>
-        {form && (
-          <>
-            <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-              {feedback}
-              <form id="pm-policy-form" className="space-y-4" onSubmit={e => {
-                e.preventDefault()
-                if (!writable || formBusy || portUnavailable) return
-                void run(async () => {
-                  if (draftStale) throw new Error("配置已更新，请先重新载入最新配置。")
-                  const payload = pmPayload(form)
-                  if (!await confirm(`在 ${node} 应用端口 ${form.port} 的流量统计规则（${pmSummary(payload)}）？`, { label: "应用规则" })) return
-                  await submit("apply", payload, revision, editing ? "update" : "create", (id, uncertain) => setPending({ id, uncertain }))
-                })
-              }}>
-                {draftStale && !pending && <div role="alert" className="space-y-2 rounded-xl border border-destructive/30 bg-destructive/8 p-3 text-sm"><p>服务器配置已更新，当前草稿已保留。请先重新载入最新配置，再修改并保存。</p><Button type="button" variant="outline" disabled={formBusy || refreshing || !view || !writable} onClick={() => { void reloadDraft() }}>重新载入最新配置</Button></div>}
-                {/* A floated legend is laid out as a grid row inside the shaded box, not across its top edge. */}
-                <fieldset disabled={formBusy} className="grid gap-3.5 rounded-xl bg-muted/35 p-3.5 sm:grid-cols-2">
-                  <legend className="float-left -mb-1 text-xs font-semibold text-muted-foreground sm:col-span-2">基础</legend>
-                  <label className="grid gap-1.5 text-sm font-medium">业务端口<select aria-label="业务端口" className="block h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm font-normal shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30" disabled={editing} value={form.port} onChange={e => setForm({ ...form, port: Number(e.target.value) })}>
-                    {editing ? <option value={form.port}>{form.port}</option> : <>
-                      {portUnavailable && <option value={form.port} disabled>{form.port} · 暂不可用</option>}
-                      {candidates.map(candidate => <option key={candidate.port} value={candidate.port}>{candidate.port} · {candidate.name}</option>)}
-                    </>}
-                  </select></label>
-                  <label className="grid gap-1.5 text-sm font-medium">名称／备注<Input required maxLength={48} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></label>
-                </fieldset>
-                <PmFields form={form} setForm={setForm} busy={formBusy} alerts={alerts} />
-              </form>
-            </div>
-            <SheetFooter>
-              <Button type="button" variant="outline" onClick={() => { void closeForm() }}>{formBusy ? "收起" : "取消"}</Button>
-              <Button type="submit" form="pm-policy-form" disabled={!writable || formBusy || draftStale || portUnavailable}>保存并应用</Button>
-            </SheetFooter>
-          </>
-        )}
-      </SheetContent>
-    </Sheet>
-  )
+  // Placed as in the other modules: a new rule under its button, an edited one in its own card.
+  const editor = form && <InlinePanel title={editing ? `编辑 · ${rules?.find(rule => rule.port === form.port)?.name ?? form.port}` : "新增流量统计规则"} testId="pm-policy-editor" busy={formBusy} closable={false} embedded={editing} onClose={() => { void closeForm() }}>
+      <form className="space-y-4" onSubmit={e => {
+        e.preventDefault()
+        if (!writable || formBusy || portUnavailable) return
+        void run(async () => {
+          if (draftStale) throw new Error("配置已更新，请先重新载入最新配置。")
+          const payload = pmPayload(form)
+          if (!await confirm(`在 ${node} 应用端口 ${form.port} 的流量统计规则（${pmSummary(payload)}）？`, { label: "应用规则" })) return
+          await submit("apply", payload, revision, editing ? "update" : "create", (id, uncertain) => setPending({ id, uncertain }))
+        })
+      }}>
+        {draftStale && !pending && <div role="alert" className="space-y-2 rounded-xl border border-destructive/30 bg-destructive/8 p-3 text-sm"><p>服务器配置已更新，当前草稿已保留。请先重新载入最新配置，再修改并保存。</p><Button type="button" variant="outline" disabled={formBusy || refreshing || !view || !writable} onClick={() => { void reloadDraft() }}>重新载入最新配置</Button></div>}
+        {/* A floated legend is laid out as a grid row inside the shaded box, not across its top edge. */}
+        <fieldset disabled={formBusy} className="grid gap-3.5 rounded-xl bg-muted/35 p-3.5 sm:grid-cols-2">
+          <legend className="float-left -mb-1 text-xs font-semibold text-muted-foreground sm:col-span-2">基础</legend>
+          <label className="grid gap-1.5 text-sm font-medium">业务端口<select aria-label="业务端口" className="block h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm font-normal shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30" disabled={editing} value={form.port} onChange={e => setForm({ ...form, port: Number(e.target.value) })}>
+            {editing ? <option value={form.port}>{form.port}</option> : <>
+              {portUnavailable && <option value={form.port} disabled>{form.port} · 暂不可用</option>}
+              {candidates.map(candidate => <option key={candidate.port} value={candidate.port}>{candidate.port} · {candidate.name}</option>)}
+            </>}
+          </select></label>
+          <label className="grid gap-1.5 text-sm font-medium">名称／备注<Input required maxLength={48} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></label>
+        </fieldset>
+        <PmFields form={form} setForm={setForm} busy={formBusy} alerts={alerts} />
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="outline" className="min-h-11" disabled={formBusy} onClick={() => { void closeForm() }}>取消</Button>
+          <Button type="submit" className="min-h-11" disabled={!writable || formBusy || draftStale || portUnavailable}>保存并应用</Button>
+        </div>
+      </form>
+    </InlinePanel>
 
   return <div className="space-y-4">
-    {(!form || formHidden) && feedback}
-    {form && formHidden && <HiddenForm title={editing ? `编辑 ${rules?.find(rule => rule.port === form.port)?.name ?? form.port}` : "新增流量统计规则"} waiting={formBusy} onOpen={() => setFormHidden(false)} />}
+    {feedback}
     {draftNotice && <p role="status" className="text-sm">{draftNotice}</p>}
     <div className="space-y-3">
       {view?.blocked && <p className="text-sm text-destructive">流量统计状态需要在 VPS 核实。规则表确认已缺失时，可由 root 执行 python3 /opt/node-manager/pm.py repair --confirm-checkpoint-loss，从最近的持久检查点重建。</p>}
       {!view ? <p>此管理组件尚未上报受管流量统计。绑定并升级组件后可配置。</p> :
         !view.installed ? <p className="text-sm text-muted-foreground">请先启用流量统计。</p> : <>
           <div className="flex flex-wrap items-center justify-between gap-3"><span className="text-xs font-medium text-muted-foreground">端口规则 · <span className="tnum">{rules?.length ?? 0}</span></span><Button className="min-h-10 shadow-xs" disabled={!writable || formBusy || !candidates.length} aria-expanded={!!form && !editing} onClick={event => { void edit(undefined, event.currentTarget) }}><Plus aria-hidden="true" />新增流量统计规则</Button></div>
+          {form && (!editing || !rules?.some(rule => rule.port === form.port)) && editor}
           {!candidates.length && <p className="text-sm text-muted-foreground">{eligible.length ? "所有可用端口均已添加流量统计规则。" : "暂无可用业务端口。请先启动监听 1024–65535 的 Snell、singbox 或 realm 转发实例。"}</p>}
           {rules?.map(rule => {
             const usage = view.usage?.[String(rule.port)]
@@ -185,7 +157,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2"><strong className="break-all font-semibold">{rule.name}</strong>{rule.name !== String(rule.port) && <span className="rounded-md bg-muted px-2 py-0.5 font-mono text-xs tnum text-muted-foreground">端口 {rule.port}</span>}{usage && <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${tone}`}>{label}</span>}</div>
                 <div className="flex flex-wrap gap-1.5">
-                  <Button variant="outline" size="sm" disabled={!writable || formBusy} aria-expanded={editing && form?.port === rule.port} onClick={event => { void edit(rule, event.currentTarget) }}><Pencil className="size-3.5" />编辑</Button>
+                  <Button variant="outline" size="sm" disabled={!writable || formBusy} aria-expanded={editing && form?.port === rule.port} onClick={event => { void edit(rule, event.currentTarget) }}><Pencil className="size-3.5" />{editing && form?.port === rule.port ? "收起编辑" : "编辑"}</Button>
                   <Button variant="outline" size="sm" disabled={!writable} onClick={() => run(async () => {
                     if (await confirm(`重置 ${node} 上端口 ${rule.port} 的入站和出站用量？重置后按当前规则重新累计。`, { destructive: true, label: "确认重置用量" })) await submit("reset", { port: rule.port })
                   })}><RotateCcw className="size-3.5" />重置用量</Button>
@@ -194,6 +166,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
                   })}><Trash2 className="size-3.5" />删除</Button>
                 </div>
               </div>
+              {editing && form?.port === rule.port && editor}
               {usage ? <>
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -230,7 +203,6 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
           })}
         </>}
     </div>
-    {editor}
     {confirmation}
   </div>
 }

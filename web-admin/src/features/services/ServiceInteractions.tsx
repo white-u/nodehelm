@@ -31,14 +31,6 @@ export function InlinePanel({ title, description, children, footer, onClose, bus
   </section>
 }
 
-/** A drawer closed while its draft is kept or its request is still running on the node. */
-export function HiddenForm({ title, waiting, onOpen }: { title: string; waiting: boolean; onOpen: () => void }) {
-  return <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-card px-3.5 py-2.5 text-sm shadow-xs" data-testid="hidden-form">
-    <span>{title} · {waiting ? "已提交，等待节点结果" : "草稿已保留"}</span>
-    <Button type="button" variant="outline" size="sm" onClick={onOpen}>{waiting ? "查看表单" : "继续编辑"}</Button>
-  </div>
-}
-
 type Confirmation = { message: string; destructive?: boolean; expectedName?: string; label?: string; placement?: string }
 
 export function useServiceConfirmation() {

@@ -86,17 +86,11 @@ try {
   await context.grantPermissions(['clipboard-read','clipboard-write'])
   let reads=0
   page.on('request',request=>{if(request.method()==='GET'&&/^\/api\/management(?:\/\d+)?$/.test(new URL(request.url()).pathname))reads++})
-  // A drawer covers the page: close it (its draft is kept), refresh, then reopen what is still kept.
   async function refresh(){
-    const drawer=await page.locator('[data-slot=sheet-content]').count()
-    if(drawer){await page.keyboard.press('Escape');await page.locator('[data-slot=sheet-content]').waitFor({state:'detached'})}
     // A read the test aborts ends in requestfailed rather than a response.
     const nodeRead=request=>request.method()==='GET'&&/\/api\/management\/\d+$/.test(new URL(request.url()).pathname)
     const read=Promise.race([page.waitForEvent('requestfinished',nodeRead),page.waitForEvent('requestfailed',nodeRead)])
     await page.getByRole('button',{name:'刷新此节点',exact:true}).click();await read
-    // Let a confirmed result close the kept draft before deciding to reopen it.
-    await page.waitForTimeout(300)
-    if(drawer&&await page.getByTestId('hidden-form').count())await page.getByTestId('hidden-form').getByRole('button').click()
   }
   async function select(module,node=id){
     // Only a module that is not selected yet is clicked.
@@ -185,8 +179,7 @@ try {
   await page.getByText('请求结果未确认。',{exact:true}).waitFor()
   assert(await editor.getByRole('button',{name:'保存并应用',exact:true}).isDisabled())
   await page.unroute(operationRoute)
-  // Closing the drawer keeps the draft; leaving the module asks to discard it.
-  await page.keyboard.press('Escape');await editor.waitFor({state:'detached'})
+  // Leaving the module asks to discard the draft.
   await page.getByTestId(`node-module-${id}-sb`).click();await accept('放弃修改');await select('sb')
   await instances.getByRole('button',{name:'新增实例',exact:true}).waitFor()
   assert(await instances.getByRole('button',{name:'新增实例',exact:true}).isDisabled(),'uncertain request locks all modules on its node')
@@ -206,33 +199,32 @@ try {
   await page.getByText('请求结果未确认。',{exact:true}).waitFor()
   await page.unroute(operationRoute)
   snapshot.revision='f'.repeat(64);await poll()
-  await page.keyboard.press('Escape');await editor.waitFor({state:'detached'})
   await page.getByRole('button',{name:'按原请求重试',exact:true}).click()
   await instances.getByText(/本次重试被拒绝，未查到原请求/).waitFor()
   await page.getByText('请求结果未确认。',{exact:true}).waitFor({state:'detached'})
-  await page.getByTestId('hidden-form').getByRole('button',{name:'继续编辑',exact:true}).click()
   assert.equal(await editor.getByLabel('名称（可选）',{exact:true}).inputValue(),'Rejected retry draft')
   await editor.getByRole('button',{name:'取消',exact:true}).click();await accept('放弃修改')
   assert(await add.isEnabled(),'rejected retry plus a successful lookup must not permanently lock the node')
   assert.equal(await instances.getByText(/操作已提交/).count(),0,'a rejected retry without a stored task must not be described as submitted')
   await first.getByRole('button',{name:'编辑',exact:true}).click();assert.equal(await editor.getByLabel('监听端口',{exact:true}).inputValue(),'12345')
-  // An untouched draft closes outright.
-  await page.keyboard.press('Escape');await editor.waitFor({state:'detached'});assert.equal(await page.getByTestId('hidden-form').count(),0)
+  // An untouched draft gives way to another row's without asking.
   await secondSnell.getByRole('button',{name:'编辑',exact:true}).click();assert.equal(await editor.getByLabel('名称（可选）',{exact:true}).inputValue(),'Other Snell')
-  await page.keyboard.press('Escape');await editor.waitFor({state:'detached'})
+  assert.equal(await first.getByTestId('service-instance-editor').count(),0)
+  await secondSnell.getByRole('button',{name:'收起编辑',exact:true}).click();await editor.waitFor({state:'detached'})
   await first.getByRole('button',{name:'详情',exact:true}).click()
   const configuration=page.getByTestId('client-configuration')
   await configuration.waitFor();assert.equal(await configuration.getByRole('button').count(),1);assert.equal(await configuration.locator('p,h3').count(),0);await configuration.getByText('客户端配置 / 分享链接',{exact:true}).waitFor()
   assert.match(await configuration.getByLabel('客户端配置内容').textContent(),/203\.0\.113\.42/)
   assert.equal((await configuration.textContent()).includes('other-snell.example.com'),false)
   await configuration.getByRole('button',{name:'复制',exact:true}).click();await configuration.getByRole('button',{name:'已复制',exact:true}).waitFor()
-  await page.keyboard.press('Escape');await configuration.waitFor({state:'detached'})
+  assert.equal(await first.getByTestId('client-configuration').count(),1,'the configuration opens under its own row')
+  await first.getByRole('button',{name:'收起详情',exact:true}).click();await configuration.waitFor({state:'detached'})
 
   let releaseExport,exportStarted
   const exportGate=new Promise(resolve=>releaseExport=resolve),started=new Promise(resolve=>exportStarted=resolve)
   const exportRoute=`**/api/management/${id}/export?*`
   await page.route(exportRoute,async route=>{const response=await route.fetch();exportStarted();await exportGate;await route.fulfill({response})})
-  await first.getByRole('button',{name:'详情',exact:true}).click();await started;await page.keyboard.press('Escape');await select('sb');releaseExport();await page.unroute(exportRoute,{behavior:'wait'})
+  await first.getByRole('button',{name:'详情',exact:true}).click();await started;await select('sb');releaseExport();await page.unroute(exportRoute,{behavior:'wait'})
   assert.equal(await page.getByTestId('client-configuration').count(),0,'late export leaked across modules')
   await instances.getByRole('button',{name:'新增实例',exact:true}).click()
   await editor.getByLabel('监听端口',{exact:true}).fill('34567');await editor.getByLabel('SNI 地址',{exact:true}).fill('www.microsoft.com')
@@ -243,7 +235,7 @@ try {
   await realityRow.getByText('运行中',{exact:true}).waitFor();assert.equal(await realityRow.getByText('www.microsoft.com',{exact:true}).count(),0)
   await realityRow.getByRole('button',{name:'详情',exact:true}).click();assert.match(await configuration.getByLabel('客户端配置内容').textContent(),/^vless:\/\//)
   assert(!(await configuration.getByLabel('客户端配置内容').textContent()).includes(reality.private_key))
-  await page.keyboard.press('Escape');await configuration.waitFor({state:'detached'})
+  await realityRow.getByRole('button',{name:'收起详情',exact:true}).click();await configuration.waitFor({state:'detached'})
   await instances.getByRole('button',{name:'新增实例',exact:true}).click()
   await editor.getByLabel('协议',{exact:true}).selectOption('ss2022');assert.equal(await editor.getByLabel('SNI 地址',{exact:true}).count(),0)
   await editor.getByLabel('监听端口',{exact:true}).fill('34568')
@@ -256,11 +248,11 @@ try {
   // Named by its port; the port badge shows the NAT mapping.
   await ssRow.getByText('34568',{exact:true}).waitFor();await ssRow.getByText('公网 44568 → 34568',{exact:true}).waitFor()
   await realityRow.getByRole('button',{name:'编辑',exact:true}).click();assert.equal(await editor.getByLabel('SNI 地址',{exact:true}).inputValue(),'www.microsoft.com')
-  await page.keyboard.press('Escape');await editor.waitFor({state:'detached'})
+  await realityRow.getByRole('button',{name:'收起编辑',exact:true}).click();await editor.waitFor({state:'detached'})
   await ssRow.getByRole('button',{name:'编辑',exact:true}).click();assert.equal(await editor.getByLabel('SNI 地址',{exact:true}).count(),0)
-  await page.keyboard.press('Escape');await editor.waitFor({state:'detached'});await ssRow.getByRole('button',{name:'详情',exact:true}).click()
+  await ssRow.getByRole('button',{name:'收起编辑',exact:true}).click();await editor.waitFor({state:'detached'});await ssRow.getByRole('button',{name:'详情',exact:true}).click()
   assert.match(await configuration.getByLabel('客户端配置内容').textContent(),/^ss:\/\/2022-blake3-aes-128-gcm:/)
-  await page.keyboard.press('Escape');await configuration.waitFor({state:'detached'})
+  await ssRow.getByRole('button',{name:'收起详情',exact:true}).click();await configuration.waitFor({state:'detached'})
 
   await select('fw');await instances.getByRole('button',{name:'新增转发规则',exact:true}).click()
   await editor.getByLabel('监听端口',{exact:true}).fill('23456')
@@ -316,7 +308,7 @@ try {
   assert.deepEqual(task.request.payload.ip_limit,{max_ips:2,alarm_ips:7,cooldown_min:30,whitelist:['203.0.113.9','2001:db8::9']})
   snapshot.modules.pm.resources=[task.request.payload];snapshot.modules.pm.revision='d'.repeat(64)
   snapshot.modules.pm.usage={'23456':{rx:0,tx:0,sampled_at:Math.floor(Date.now()/1000),period_start:'',alert:'normal',ip_count:4,ip_level:1,ip_alert:1,ip_list:['198.51.100.1','198.51.100.2','198.51.100.3','198.51.100.4']}}
-  await finish(task);await instances.getByText(/>2 告警 · >7 报警/).waitFor()
+  await finish(task);await pmEditor.waitFor({state:'detached'});await instances.getByText(/>2 告警 · >7 报警/).waitFor()
   const online=instances.locator('details').filter({hasText:'TCP 在线 IP 4 个 · 告警'})
   assert.match(await online.getAttribute('class'),/text-amber/)
   await online.locator('summary').click();await online.getByText('198.51.100.1、198.51.100.2、198.51.100.3、198.51.100.4',{exact:true}).waitFor()
@@ -353,8 +345,6 @@ try {
   await editor.getByLabel('白名单 IP / 网段（可选，最多 32 项）',{exact:true}).fill('203.0.113.0/24')
   await editor.getByRole('button',{name:'保存并应用',exact:true}).click();assert.match(await decision().textContent(),/实例运行后应用流量统计规则（配额 100 GiB／IP >3 告警 · >5 报警 · >6 阻断新增 IP）/)
   let response=posted();await accept();await response;task=(await poll()).task
-  // Closed while the node works, the drawer leaves the page locked with its progress.
-  await page.keyboard.press('Escape');await editor.waitFor({state:'detached'});await page.getByTestId('hidden-form').filter({hasText:'已提交，等待节点结果'}).waitFor()
   assert.equal(task.request.module,undefined);assert.equal(task.request.payload.port,40001);assert.equal(task.request.then,undefined,'the node never sees the follow-up')
   await progress.filter({hasText:'1/2 创建实例'}).waitFor();assert(await add.isDisabled(),'writes stay locked between the two steps')
   await refresh();await page.getByText('配置已刷新',{exact:true}).waitFor();assert(await progress.filter({hasText:'1/2 创建实例'}).isVisible(),'a refresh keeps a running step')
@@ -419,13 +409,11 @@ try {
   await filterButton('已接入').click();await page.getByTestId(`node-card-${third.id}`).waitFor({state:'detached'})
   // A list that leaves the selected node out moves to that list, asking first about a kept draft; 全部 keeps it.
   await select('snell');await filterButton('全部').click();await instances.waitFor();await add.click();await editor.getByLabel('名称（可选）',{exact:true}).fill('筛选草稿')
-  await page.keyboard.press('Escape');await editor.waitFor({state:'detached'})
   await filterButton('未接入').click();await accept('取消操作');assert.equal(await filterButton('全部').getAttribute('aria-pressed'),'true')
-  await page.getByTestId('hidden-form').getByRole('button',{name:'继续编辑',exact:true}).click()
-  assert.equal(await editor.getByLabel('名称（可选）',{exact:true}).inputValue(),'筛选草稿');await page.keyboard.press('Escape');await editor.waitFor({state:'detached'})
+  assert.equal(await editor.getByLabel('名称（可选）',{exact:true}).inputValue(),'筛选草稿')
   await filterButton('未接入').click();await accept();await page.getByTestId(`node-card-${id}`).waitFor({state:'detached'});await page.getByTestId(`node-card-${third.id}`).waitFor()
   assert(!await instances.isVisible(),'an unbound node has no module workspace');await filterButton('已接入').click();await page.getByTestId(`node-card-${id}`).waitFor()
-  await instances.waitFor();assert.equal(await page.getByTestId('hidden-form').count(),0,'the discarded draft does not return')
+  await instances.waitFor();assert.equal(await editor.count(),0,'the discarded draft does not return')
   await page.getByTestId(`node-manage-${id}`).click();await nodePanel.waitFor();await filterButton('未接入').click();await nodePanel.waitFor({state:'detached'});await filterButton('已接入').click()
   await select('snell');await instances.getByTestId('instance-12345').waitFor()
   await page.getByTestId(`node-card-${second.id}`).click();await page.getByTestId(`node-manage-${second.id}`).click()
@@ -440,15 +428,13 @@ try {
   await page.waitForURL('**/admin/nodes')
   await page.getByRole('navigation').getByRole('button',{name:'服务管理',exact:true}).click()
   await select('snell');await add.click();await editor.getByLabel('名称（可选）',{exact:true}).fill('导航草稿')
-  // Leaving asks about a draft kept behind a closed drawer.
-  await page.keyboard.press('Escape');await editor.waitFor({state:'detached'})
   await page.getByRole('navigation').getByRole('button',{name:'通知',exact:true}).click()
   await accept('取消操作');assert(page.url().endsWith('/admin/manage'))
-  await page.getByTestId('hidden-form').filter({hasText:'草稿已保留'}).waitFor()
+  assert.equal(await editor.getByLabel('名称（可选）',{exact:true}).inputValue(),'导航草稿')
   await page.getByRole('navigation').getByRole('button',{name:'通知',exact:true}).click();await decision().waitFor()
   await page.evaluate(()=>history.back());await page.waitForURL('**/admin/manage')
   await accept('取消操作');assert(page.url().endsWith('/admin/manage'))
-  await page.getByTestId('hidden-form').filter({hasText:'草稿已保留'}).waitFor()
+  assert.equal(await editor.getByLabel('名称（可选）',{exact:true}).inputValue(),'导航草稿')
   await page.evaluate(()=>history.back());await decision().waitFor();await accept('放弃修改')
   await page.waitForURL('**/admin/nodes')
   await page.evaluate(()=>history.forward());await page.waitForURL('**/admin/manage')
@@ -459,14 +445,13 @@ try {
   await reloadDialog
   expectedBeforeUnload=false
   assert.equal(unloadPrompts,1);assert.equal(await editor.getByLabel('名称（可选）',{exact:true}).inputValue(),'刷新草稿')
-  await page.keyboard.press('Escape');await editor.waitFor({state:'detached'})
   let logoutPosts=0
   const countLogout=request=>{if(request.url().endsWith('/auth/logout'))logoutPosts++}
   page.on('request',countLogout)
   await page.getByTitle('退出登录',{exact:true}).click();await accept('取消操作');assert.equal(logoutPosts,0)
   page.off('request',countLogout)
   await page.getByRole('link',{name:'状态面板',exact:true}).click();await accept('取消操作')
-  await page.getByTestId('hidden-form').filter({hasText:'草稿已保留'}).waitFor()
+  assert.equal(await editor.getByLabel('名称（可选）',{exact:true}).inputValue(),'刷新草稿')
   await page.getByRole('navigation').getByRole('button',{name:'通知',exact:true}).click();await accept('放弃修改');await page.waitForURL('**/admin/notify')
   await page.evaluate(()=>history.back());await page.waitForURL('**/admin/manage');await select('snell')
   await page.setViewportSize({width:375,height:812});await fits()
@@ -476,7 +461,7 @@ try {
   await fits();await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));await page.screenshot({path:'/tmp/node-manager-service-overview-mobile-dark.png',fullPage:true})
   await page.waitForTimeout(300);const idleReads=reads;await page.waitForTimeout(6200);assert.equal(reads,idleReads)
   assert.equal(await page.getByRole('dialog').count(),0);assert.deepEqual(errors,[]);assert.deepEqual(downloads,[])
-  console.log('PASS service browser: drawer forms, kept drafts and modal confirmations; instance with PM and PM-first deletion; optional names; compact SB rows and share links; instance detail drawer with copy; stale draft guards; independent node management; protocol tasks; core controls above instances; mobile layouts and idle reads')
+  console.log('PASS service browser: inline forms, kept drafts and modal confirmations; instance with PM and PM-first deletion; optional names; compact SB rows and share links; inline instance detail with copy; stale draft guards; independent node management; protocol tasks; core controls above instances; mobile layouts and idle reads')
 } finally {
   if(browser)await browser.close()
   hub.kill('SIGTERM');if(hub.exitCode===null)await new Promise(resolve=>hub.once('exit',resolve))

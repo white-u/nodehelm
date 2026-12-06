@@ -312,10 +312,6 @@ try {
   await button(detail, '新增实例').click()
   const draft = page.getByTestId('service-instance-editor').getByLabel('名称（可选）')
   await draft.fill('临时草稿')
-  // Closing the drawer keeps the draft on the page.
-  await page.keyboard.press('Escape')
-  const kept = page.getByTestId('hidden-form').filter({ hasText: '草稿已保留' })
-  await kept.waitFor()
   await button(detail, '模块维护').click()
   const moduleLifecycle = nodePath(fresh.id) + '/lifecycle'
   const moduleRoute = '**' + moduleLifecycle
@@ -328,7 +324,7 @@ try {
   await confirm('放弃修改')
   await confirm('确认卸载')
   await retry.waitFor()
-  await kept.waitFor()
+  assert.equal(await draft.inputValue(), '临时草稿')
   assert.equal((await api(nodePath(fresh.id))).lifecycle, null)
   assert.equal(moduleBody.scope, 'snell')
   await page.unroute(moduleRoute)
@@ -337,7 +333,7 @@ try {
   const moduleResponse = await moduleAccepted
   assert(moduleResponse.ok())
   assert.deepEqual(moduleResponse.request().postDataJSON(), moduleBody)
-  await kept.waitFor({ state: 'detached' })
+  await draft.waitFor({ state: 'detached' })
 
   await (await tab(managed.id, `node-manage-${managed.id}`)).click()
   const lifecycle = nodePath(managed.id) + '/lifecycle'

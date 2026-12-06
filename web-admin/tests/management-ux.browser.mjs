@@ -56,17 +56,10 @@ try {
   const enrollment = page.getByTestId('node-management-panel')
   const button = (scope, name) => scope.getByRole('button', { name, exact: true })
   const confirm = label => button(page.getByTestId('service-confirmation'), label).click()
-  // An open drawer covers the page; the page then rereads a pending node by itself.
-  // A drawer covers the page: close it (its draft is kept), refresh, then reopen what is still kept.
   const refresh = async () => {
-    const drawer = await page.locator('[data-slot=sheet-content]').count()
-    if (drawer) { await page.keyboard.press('Escape'); await page.locator('[data-slot=sheet-content]').waitFor({ state: 'detached' }) }
     const read = page.waitForResponse(response => response.request().method() === 'GET' && /\/api\/management\/\d+$/.test(new URL(response.url()).pathname))
     await button(page, '刷新此节点').click()
     await read
-    // Let a confirmed result close the kept draft before deciding to reopen it.
-    await page.waitForTimeout(300)
-    if (drawer && await page.getByTestId('hidden-form').count()) await page.getByTestId('hidden-form').getByRole('button').click()
   }
   const select = module => page.getByTestId(`node-module-${id}-${module}`).click()
   const detail = page.getByTestId('node-detail')
@@ -190,17 +183,10 @@ try {
   assert.equal(await host.inputValue(), 'client.example.com')
   await button(instance, '采用当前节点地址').click()
   assert.equal(await host.inputValue(), '203.0.113.42')
-  // Closing the drawer keeps the draft; the applied configuration opens in its own drawer.
-  await page.keyboard.press('Escape')
-  await instance.waitFor({ state: 'detached' })
-  await page.getByTestId('hidden-form').filter({ hasText: '草稿已保留' }).waitFor()
-  assert.equal(await page.getByTestId('service-confirmation').count(), 0)
+  // The applied configuration opens under the row beside the draft, which stays as it is.
   await button(first, '详情').click()
-  const config = page.getByLabel('客户端配置内容')
+  const config = first.getByLabel('客户端配置内容')
   assert.match(await config.textContent(), /client\.example\.com/)
-  await page.keyboard.press('Escape')
-  await config.waitFor({ state: 'detached' })
-  await button(first, '编辑').click()
   assert.equal(await name.inputValue(), '尚未应用的名称')
   assert.equal(await host.inputValue(), '203.0.113.42')
   submitted = await submit(save(instance), '确认应用')
@@ -213,7 +199,7 @@ try {
   await instance.waitFor({ state: 'detached' })
   await button(first, '详情').click()
   assert.match(await config.textContent(), /203\.0\.113\.42/)
-  await page.keyboard.press('Escape')
+  await button(first, '收起详情').click()
   await config.waitFor({ state: 'detached' })
 
   // Loss of runtime eligibility does not choose another port on the user's behalf.

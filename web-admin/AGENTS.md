@@ -14,9 +14,9 @@
 | 延迟探测 | [monitoring/Ping.tsx](src/features/monitoring/Ping.tsx)：探测列表、表单、节点关联与视图切换 |
 | 链路 | [links/Links.tsx](src/features/links/Links.tsx)：页面、编辑工具栏、「自动排列」、布局草稿与最新版本的冲突合并、保存；[LinkPanels.tsx](src/features/links/LinkPanels.tsx)：布局草稿类型与侧边面板（从空拓扑或拖拽进入连线表单，选择两端、外部目标、测量节点和实际可访问的目标 TCP 端口；节点与外部节点、「链路起点」勾选、起点连线与测量节点（代测）表单、「已忽略」连线的恢复面板）；[linkLayout.ts](src/features/links/linkLayout.ts)：`/api/links` 类型、连线文字与状态、线路推导与同端点合并、网格排列与吸附、按宽度收窄、正交连线、互不遮挡的标签位置（不含 React，由 `link-layout.test.mjs` 批量校验）；[LinkCanvas.tsx](src/features/links/LinkCanvas.tsx)：拓扑画布渲染（居中缩放、交叉跨越弧、起点分色与流光、异常段高亮、悬停预览、全屏）、图例、统计与链路起点卡片。`linkLayout.ts` 与 `LinkCanvas.tsx` 和默认主题的同名文件保持一致 |
 | 服务总览 | [services/Management.tsx](src/features/services/Management.tsx)：左侧节点列表、右侧工作区与模块标签、接入筛选、状态读取、选择和结果确认调度 |
-| 服务配置与维护 | [services/ServiceDetail.tsx](src/features/services/ServiceDetail.tsx)：模块配置、Snell／singbox／realm 转发抽屉表单、实例详情抽屉中的配置文本、独立节点管理（生成一行接入命令）及顶部核心维护和操作记录 |
-| 服务页交互 | [services/ServiceInteractions.tsx](src/features/services/ServiceInteractions.tsx)：页内面板、收起抽屉后的草稿提示行、模态操作确认、放弃草稿和节点名称确认 |
-| 端口流量统计与管理模型 | [services/PortPolicies.tsx](src/features/services/PortPolicies.tsx)：端口策略、配额进度与近 7 天用量图，新增和编辑在右侧抽屉中（与其他模块一致）；[model.ts](src/features/services/model.ts)：类型、固定文案和数据辅助 |
+| 服务配置与维护 | [services/ServiceDetail.tsx](src/features/services/ServiceDetail.tsx)：模块配置、Snell／singbox／realm 转发页内表单、实例行下展开的详情与配置文本、独立节点管理（生成一行接入命令）及顶部核心维护和操作记录 |
+| 服务页交互 | [services/ServiceInteractions.tsx](src/features/services/ServiceInteractions.tsx)：页内面板与行内表单、模态操作确认、放弃草稿和节点名称确认 |
+| 端口流量统计与管理模型 | [services/PortPolicies.tsx](src/features/services/PortPolicies.tsx)：端口策略、配额进度与近 7 天用量图，新增在列表上方展开、编辑在规则卡片内展开（与其他模块一致）；[model.ts](src/features/services/model.ts)：类型、固定文案和数据辅助 |
 | 常规设置 | [settings/GeneralSettings.tsx](src/features/settings/GeneralSettings.tsx)：站点设置、图标及共享设置状态逻辑 |
 | 通知与主题 | [settings/Notifications.tsx](src/features/settings/Notifications.tsx)：通知配置、离线与延迟通知的节点选择；[Themes.tsx](src/features/settings/Themes.tsx)：主题安装、选择和配置 |
 | 系统维护 | [settings/Maintenance.tsx](src/features/settings/Maintenance.tsx)：会话、安全、数据库及版本更新页面 |
@@ -31,7 +31,7 @@
 | [index.html](index.html)、[src/main.tsx](src/main.tsx) | HTML 入口与 React 挂载 |
 | [src/App.tsx](src/App.tsx)、[src/components/Admin.tsx](src/components/Admin.tsx) | 身份、主题、路径切换及后台导航组合 |
 | [src/components/TrafficHistory.tsx](src/components/TrafficHistory.tsx) | 分时流量历史展示 |
-| [src/components/ui/](src/components/ui/) | Button、Dialog、Sheet（右侧抽屉）、Input 等基础组件 |
+| [src/components/ui/](src/components/ui/) | Button、Dialog、Input 等基础组件 |
 | [src/lib/api.ts](src/lib/api.ts) | API、数据类型、监控帧订阅及安装辅助逻辑 |
 | [src/lib/format.ts](src/lib/format.ts)、[src/lib/utils.ts](src/lib/utils.ts)、[src/index.css](src/index.css) | 格式化、样式辅助及主题样式 |
 | [vite.config.ts](vite.config.ts) | `/admin/` 基路径、`@` 别名与开发代理 |
@@ -55,12 +55,12 @@
 **配置区（`ServiceDetail.tsx`）**
 
 - 不另加外框；标题行显示模块名、核心版本与可升级版本、读取时间、刷新和“模块维护”（展开回退和卸载），位于实例列表上方。未安装时可直接安装。
-- 新增和编辑在右侧抽屉（`components/ui/sheet.tsx`）中完成，编辑时监听端口只读。关闭抽屉（Esc、点击外部或右上角关闭）只收起：有未保存修改或请求仍在节点执行时保留草稿，页面显示一行“草稿已保留／已提交，等待节点结果”提示，可重新打开；只有底部“取消”放弃草稿（执行中显示为“收起”）。保留未保存修改、版本过期和重新载入保护；离开服务页时同样确认保留的草稿，刷新或关闭页面使用浏览器离页提示。
+- 新增在列表上方展开表单，编辑在所在实例行内展开（按钮切换为“收起编辑”），编辑时监听端口只读。表单底部只有“取消”，Esc 同样关闭；有未保存修改时先确认放弃，请求在节点执行期间表单冻结、不能关闭。保留未保存修改、版本过期和重新载入保护；离开服务页时同样确认保留的草稿，刷新或关闭页面使用浏览器离页提示。
 - Snell 只填写可选名称和监听端口；singbox 将协议及 Reality 的 SNI／VLESS TLS 的证书域名放在普通表单中；客户端端口默认跟随监听端口，在“客户端地址与端口”折叠项中修改访问地址和 NAT 映射端口，并显示“访问地址:客户端端口 → 监听端口”。Snell／singbox 名称留空时在提交前使用端口号，保留现有节点协议、已保存的访问地址、模式及密钥保留语义；节点地址变化不会自动覆盖已有实例，用户可明确采用当前节点地址。
 - 实例行展示名称、运行状态和端口（NAT 映射时显示“公网 客户端端口 → 监听端口”）；删除为弱化按钮；数字输入框限宽。
 - realm 转发的目标 TCP 测试在对应规则反馈，历史记录保留监听端口；修改转发目标后不沿用旧目标结果。
-- 实例行的“详情”打开实例详情抽屉，展示端口等摘要，以及 Snell 配置文本或 singbox 的 vless／ss 分享链接和复制按钮。
-- 提交配置后保留并冻结表单，节点确认成功后收起，执行失败时保留输入供修改重试；查看已生效配置不丢弃编辑草稿。抽屉打开时结果显示在抽屉内，收起后显示在页面上；结果只显示一条文字，成功提示数秒后自动消失，失败保留到下一次操作或手动刷新；手动刷新读取成功后清除刷新前已结束的结果和错误文字，并重新读取已展开的用量详情，未确认的操作继续显示；“刷新全部”只清除当前所选节点的已结束结果，其他节点的两步操作结果保留到被查看；操作记录默认折叠。提示与操作记录的颜色由 `model.ts` 的 `serviceFeedbackClass` 统一，先看结果再看动作。
+- 实例行的“详情”在该行下展开（按钮切换为“收起详情”），展示端口等摘要，以及 Snell 配置文本或 singbox 的 vless／ss 分享链接和复制按钮。
+- 提交配置后保留并冻结表单，节点确认成功后收起，执行失败时保留输入供修改重试；查看已生效配置不丢弃编辑草稿。表单打开时结果显示在表单内，否则显示在页面上；结果只显示一条文字，成功提示数秒后自动消失，失败保留到下一次操作或手动刷新；手动刷新读取成功后清除刷新前已结束的结果和错误文字，并重新读取已展开的用量详情，未确认的操作继续显示；“刷新全部”只清除当前所选节点的已结束结果，其他节点的两步操作结果保留到被查看；操作记录默认折叠。提示与操作记录的颜色由 `model.ts` 的 `serviceFeedbackClass` 统一，先看结果再看动作。
 - 服务操作、草稿放弃和名称确认使用模态对话框（`ServiceInteractions.tsx`，测试标识 `service-confirmation`），不使用原生确认框；普通任务与卸载提交响应不确定时按节点保留原请求并核实；继续卸载按尝试次数确认，未确认前锁住原操作入口；“按原请求重试”先查询，再沿用原编号和参数，不自动重提或持久化请求正文。
 
 **节点管理（`ServiceDetail.tsx` 的 `NodeManagement`）**
@@ -73,7 +73,7 @@
 
 - 规则卡片首行为名称、端口、状态和编辑／重置用量／删除，下方始终显示策略摘要；“用量详情”在卡片内整行展开，统计说明收在“统计口径”。
 - 在线且读取成功时显示 TCP 在线 IP（按告警／报警着色）；离线或读取失败沿原位置显示待确认，保留累计用量；IP 告警、报警、阻断阈值可分别填写（告警 ≤ 报警 < 阻断，最大 4095），新规则默认 >3 告警、>5 报警、>6 阻断新增 IP，较低阈值超过较高阈值时自动抬高后者；阻断开关与阈值单独成组，开启后才显示阈值；白名单支持 IP 地址及 CIDR 网段。
-- 表单分“基础／配额与周期／IP 告警与阻断”三组，提醒推送未启用时以琥珀色提示。新增和编辑在右侧抽屉中，关闭与草稿保留规则同配置区，结果显示在抽屉内；零配额显示“无限额”，不表示其他阻断策略关闭。
+- 表单分“基础／配额与周期／IP 告警与阻断”三组，提醒推送未启用时以琥珀色提示。新增在规则列表上方展开、编辑在规则卡片内展开，关闭与草稿规则同配置区，结果显示在面板顶部；零配额显示“无限额”，不表示其他阻断策略关闭。
 - 新增时已选业务端口不可用会保留该选项和草稿，需明确改选可用端口才能保存。
 - “用量详情（近 7 天）”首次展开时读取小时历史，按 UTC 与账期一致，由 `model.ts` 的 `pmTrafficBars` 分组并区分无记录／未来时段。
 
