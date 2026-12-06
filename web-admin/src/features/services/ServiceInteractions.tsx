@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 
 /** A page panel. Forms leave out the "收起" header button, as their own 取消
@@ -73,20 +74,41 @@ function ServiceConfirmation({ message, destructive, expectedName, label = "确�
   const [typed, setTyped] = useState("")
   const cancel = useRef<HTMLButtonElement>(null)
   const id = useId()
-  useLayoutEffect(() => {
-    cancel.current?.focus({ preventScroll: true })
-    cancel.current?.closest("section")?.scrollIntoView({ block: "nearest", behavior: "instant" })
-  }, [])
   useEffect(() => () => {
     // A refreshed list can remove the target row while its decision is open.
     // Defer to distinguish removal from StrictMode's effect replay.
     queueMicrotask(() => { if (!cancel.current?.isConnected) settle(false) })
   }, [settle])
-  return <section role="region" aria-label="操作确认" data-testid="service-confirmation" className={`w-full min-w-0 space-y-3 rounded-xl border p-4 shadow-xs ${destructive ? "border-destructive/30 bg-destructive/8" : "border-primary/25 bg-primary/5"}`} onKeyDown={event => {
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); settle(false) }
-  }}>
-    <p id={id} className="break-words text-sm leading-relaxed">{message}</p>
-    {expectedName !== undefined && <label className="block space-y-2 text-sm"><span>输入节点名称「{expectedName}」确认</span><Input aria-describedby={id} autoComplete="off" value={typed} onChange={event => setTyped(event.target.value)} /></label>}
-    <div className="flex flex-wrap gap-2"><Button ref={cancel} type="button" variant="outline" className="min-h-11" onClick={() => settle(false)}>取消操作</Button><Button type="button" variant={destructive ? "destructive" : "default"} className="min-h-11" disabled={expectedName !== undefined && typed !== expectedName} onClick={() => settle(true)}>{label}</Button></div>
-  </section>
+  return (
+    <Dialog open onOpenChange={open => { if (!open) settle(false) }}>
+      <DialogContent
+        role="region"
+        aria-label="操作确认"
+        data-testid="service-confirmation"
+        showCloseButton={false}
+        onOpenAutoFocus={event => {
+          event.preventDefault()
+          cancel.current?.focus({ preventScroll: true })
+        }}
+        className={`gap-4 rounded-2xl p-5 sm:max-w-md ${destructive ? "border-destructive/30" : ""}`}
+      >
+        <DialogHeader className="text-left">
+          <DialogTitle className="text-base">{destructive ? "确认操作" : "操作确认"}</DialogTitle>
+          <DialogDescription id={id} className="break-words text-sm leading-relaxed text-foreground/90">
+            {message}
+          </DialogDescription>
+        </DialogHeader>
+        {expectedName !== undefined && (
+          <label className="block space-y-2 text-sm">
+            <span>输入节点名称「<strong>{expectedName}</strong>」确认</span>
+            <Input aria-describedby={id} autoComplete="off" value={typed} onChange={event => setTyped(event.target.value)} placeholder={expectedName} />
+          </label>
+        )}
+        <DialogFooter className="flex-row justify-end gap-2">
+          <Button ref={cancel} type="button" variant="outline" className="min-h-10" onClick={() => settle(false)}>取消操作</Button>
+          <Button type="button" variant={destructive ? "destructive" : "default"} className="min-h-10" disabled={expectedName !== undefined && typed !== expectedName} onClick={() => settle(true)}>{label}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
 }

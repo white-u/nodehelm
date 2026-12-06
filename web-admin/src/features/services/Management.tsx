@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { api, ApiError, type Node } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { RefreshCw, Search } from "lucide-react"
+import { ArrowLeft, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, SlidersHorizontal } from "lucide-react"
 import { ManagementDetail, NodeManagement, moduleIcons } from "./ServiceDetail"
 import { useServiceConfirmation } from "./ServiceInteractions"
 import { type ManualRefresh, type UncertainRequest, type FollowUp, type Module, type PmDraft, type Status, type NodeStatus, names, modules, moduleView, lifecycleActive, lifecycleLabels, defaultHost, readManagement, feedbackSeconds, requestObserved } from "./model"
@@ -19,8 +19,10 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
   const node = nodes.some(n => n.id === selectedNode) ? selectedNode : nodes[0]?.id ?? 0
   const [module, setModule] = useState<Module>("snell")
   const [search, setSearch] = useState("")
-  // Whether the selected module's configuration is expanded under its node's row.
-  const [open, setOpen] = useState(false)
+  // Whether the selected module's configuration is shown in the detail workspace.
+  const [open, setOpen] = useState(true)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false)
   // A node row to bring into view once the expanded configuration has rendered.
   const reveal = useRef(0)
   // A node enrolled from 未接入, to bring into view once 已接入 is showing.
@@ -288,15 +290,20 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
     const changing = id !== node || nextModule !== module
     if (changing && !await discard(dirty)) return false
     if (changing) { onDirtyChange(false); setPmOpening(null) }
-    setNode(id); setModule(nextModule); setOpen(true)
-    setManagedNode(0)
+    setNode(id); setModule(nextModule); setOpen(true); setMobileDetailOpen(true)
+    const targetStatus = records[id]?.status
+    if (targetStatus && !targetStatus.bound) {
+      setManagedNode(id)
+    } else {
+      setManagedNode(0)
+    }
     if (scroll) reveal.current = id
     return true
   }
   async function collapse() {
     if (!await discard(dirty)) return false
     onDirtyChange(false); setPmOpening(null)
-    setOpen(false)
+    setMobileDetailOpen(false)
     return true
   }
   // After the commit, so the row is placed after any row above it has collapsed.
@@ -322,15 +329,23 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
   const unbound = nodes.filter(n => records[n.id]?.status && !records[n.id]?.status?.bound).length
   // Nodes not read yet, or unreadable, are listed under 全部 only.
   const matches = (n: Node, value = filter) => value === "all" || (value === "bound") === !!records[n.id]?.status?.bound && !!records[n.id]?.status
-  const shown = nodes.filter(n => (open && n.id === node) || n.id === managedNode || (matches(n) && [n.name, n.group, ...(n.addresses ?? []).map(item => item.address), n.hostname].some(value => value?.toLocaleLowerCase().includes(query))))
+  const shown = nodes.filter(n => matches(n) && ((open && n.id === node) || n.id === managedNode || [n.name, n.group, ...(n.addresses ?? []).map(item => item.address), n.hostname].some(value => value?.toLocaleLowerCase().includes(query))))
   const online = nodes.filter(n => records[n.id]?.status?.online && !records[n.id]?.error).length
   const record = records[node]
   const managementTarget = nodes.find(n => n.id === managedNode)
-  const expanded = managedNode || (open ? node : 0)
-  // Searching keeps an open card in place; choosing a list it isn't in closes it.
+  // Searching keeps an open card in place; choosing a list it isn't in moves selection to that list.
   async function chooseFilter(value: typeof filter) {
     const selectedTarget = nodes.find(n => n.id === node)
-    if (open && selectedTarget && !matches(selectedTarget, value) && !await collapse()) return
+    if (open && selectedTarget && !matches(selectedTarget, value)) {
+      if (!await discard(dirty)) return
+      onDirtyChange(false); setPmOpening(null)
+      const next = nodes.find(n => matches(n, value))
+      if (next) {
+        setNode(next.id)
+        const nextStatus = records[next.id]?.status
+        setManagedNode(nextStatus && !nextStatus.bound ? next.id : 0)
+      }
+    }
     if (managementTarget && !enrolling.current && !matches(managementTarget, value)) setManagedNode(0)
     setFilter(value)
   }
@@ -410,14 +425,19 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
       if (alive.current) setRecords(previous => ({ ...previous, [id]: { ...previous[id], retrying: false } }))
     }
   }
-  const moduleDetail = <div ref={detail} hidden={!!managementTarget || !record?.status?.bound} id="service-detail" tabIndex={-1} aria-label={`${nodes.find(n => n.id === node)?.name ?? "节点"} · ${names[module]}配置`} className="border-t border-border/70 bg-muted/25 p-4 focus:outline-none sm:p-5" data-testid="node-detail" data-node-id={node}>
-      <ManagementDetail key={`${node}/${module}`} node={node} module={module} selectedName={nodes.find(n => n.id === node)?.name ?? ""} record={record} refresh={refreshes[node] ?? noRefresh} defaultAddress={defaultHost(nodes.find(n => n.id === node))} notice={notices[node]} progress={progress[node]?.text} progressStatus={progress[node]?.status} progressAction={progress[node]?.action} alerts={alerts} onSubmitted={(operation, next) => submitted(node, operation, next)} onUncertain={request => rememberUncertain(node, request)} onOpenPm={port => { void openPm(port) }} pmOpening={pmOpening?.node === node && module === "pm" ? pmOpening : undefined} onDirtyChange={onDirtyChange} onNodeManagement={trigger => openNodeManagement(node, trigger)} enabled={enabled} settingsError={settingsError} reload={async (manual = false) => { await Promise.all([refreshSettings(), node ? refreshNode(node, true, manual) : Promise.resolve()]) }} />
+  const activeNodeObj = nodes.find(n => n.id === node)
+  const activeRecord = records[node]
+  const activeStatus = activeRecord?.status
+  const activeWorking = activeStatus?.lifecycle?.scope === "all" && lifecycleActive(activeStatus.lifecycle) ? lifecycleLabels[activeStatus.lifecycle.status] ?? "卸载待确认" : ""
+
+  const moduleDetail = <div ref={detail} hidden={!!managementTarget} id="service-detail" tabIndex={-1} aria-label={`${activeNodeObj?.name ?? "节点"} · ${names[module]}配置`} className="focus:outline-none" data-testid="node-detail" data-node-id={node}>
+      <ManagementDetail key={`${node}/${module}`} node={node} module={module} selectedName={activeNodeObj?.name ?? ""} record={record} refresh={refreshes[node] ?? noRefresh} defaultAddress={defaultHost(activeNodeObj)} notice={notices[node]} progress={progress[node]?.text} progressStatus={progress[node]?.status} progressAction={progress[node]?.action} alerts={alerts} onSubmitted={(operation, next) => submitted(node, operation, next)} onUncertain={request => rememberUncertain(node, request)} onOpenPm={port => { void openPm(port) }} pmOpening={pmOpening?.node === node && module === "pm" ? pmOpening : undefined} onDirtyChange={onDirtyChange} onNodeManagement={trigger => openNodeManagement(node, trigger)} enabled={enabled} settingsError={settingsError} reload={async (manual = false) => { await Promise.all([refreshSettings(), node ? refreshNode(node, true, manual) : Promise.resolve()]) }} />
     </div>
 
-  return <section className="space-y-5">
+  return <section className="space-y-4">
     <div className="flex flex-wrap items-start justify-between gap-4">
-      <div><h1 className="text-xl font-semibold tracking-tight sm:text-2xl">节点服务管理</h1><p className="mt-1.5 text-sm text-muted-foreground">选择节点中的模块，在下方查看和管理配置。</p></div>
-      <Button className="min-h-11" variant="outline" onClick={() => { void refreshSettings(); void refreshAll(true, open ? node : 0) }} disabled={nodes.length > 0 && nodes.every(n => records[n.id]?.loading)}><RefreshCw aria-hidden="true" />刷新全部</Button>
+      <div><h1 className="text-xl font-semibold tracking-tight sm:text-2xl">节点服务管理</h1><p className="mt-1 text-sm text-muted-foreground">选择节点与服务模块，在右侧工作区查看和管理配置。</p></div>
+      <Button className="min-h-10" variant="outline" onClick={() => { void refreshSettings(); void refreshAll(true, open ? node : 0) }} disabled={nodes.length > 0 && nodes.every(n => records[n.id]?.loading)}><RefreshCw aria-hidden="true" />刷新全部</Button>
     </div>
     {enabled === false && <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/8 p-4"><p className="text-sm">服务管理尚未启用，现有监控不受影响。</p><Button variant="outline" disabled={enabling} onClick={async () => {
       if (enablingRequest.current) return
@@ -428,62 +448,176 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
     }}>{enabling ? "正在启用…" : "启用服务管理"}</Button></div>}
     {enabled === false && enableError && <p role="alert" className="text-sm text-destructive">启用失败：{enableError}</p>}
     {!open && !managementTarget && settingsError && <p role="alert" className="text-sm text-destructive">管理设置读取失败：{settingsError}</p>}
-    <div className="space-y-4" data-testid="management-overview">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div><h2 className="text-sm font-semibold">我的节点 <span className="ml-1 tnum text-muted-foreground">{nodes.length}</span></h2><p className="mt-1 text-xs tnum text-muted-foreground">{online} 台上次读取在线</p></div>
-        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <div role="group" aria-label="按接入状态筛选" className="flex h-11 w-full rounded-lg bg-muted/80 p-1 text-sm sm:w-auto">
-            {([["bound", "已接入", bound], ["unbound", "未接入", unbound], ["all", "全部", nodes.length]] as const).map(([value, label, count]) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => { void chooseFilter(value) }} className={`flex-1 whitespace-nowrap rounded-md px-3 transition-all motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-ring ${filter === value ? "bg-card font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}>{label} <span className="tnum text-muted-foreground">{count}</span></button>)}
-          </div>
-          <div className="relative w-full sm:w-64"><Search aria-hidden="true" className="pointer-events-none absolute left-3 top-3.5 size-4 text-muted-foreground" /><Input aria-label="搜索服务器" placeholder="搜索节点、分组或 IP" className="h-11 bg-card pl-9" value={search} onChange={e => setSearch(e.target.value)} /></div>
-        </div>
-      </div>
-      {!nodes.length ? <p className="text-sm text-muted-foreground">请先在节点管理中添加监控节点。</p> : !shown.length ? <p className="text-sm text-muted-foreground">{query ? "没有匹配的服务器。" : !loaded ? "正在读取节点状态…" : filter === "bound" ? "没有已接入的节点。" : "没有未接入的节点。"}</p> : <div className="grid gap-3">
-        {shown.map(n => {
-          const row = records[n.id]
-          const status = row?.status
-          // Only a whole-node uninstall is named here; a module's own work shows on its entry.
-          const working = status?.lifecycle?.scope === "all" && lifecycleActive(status.lifecycle) ? lifecycleLabels[status.lifecycle.status] ?? "卸载待确认" : ""
-          const [dot, tag, tagClass] = row?.error ? ["bg-destructive ring-4 ring-destructive/15", "读取失败", "rounded-full bg-destructive/10 px-2 py-0.5 text-destructive"] : !status ? ["bg-muted-foreground/30", "读取中", "text-muted-foreground"]
-            : !status.bound ? ["bg-amber-500 ring-4 ring-amber-500/15", "未绑定", "rounded-full bg-amber-500/12 px-2 py-0.5 text-amber-700 dark:text-amber-300"] : status.online ? ["bg-emerald-500 ring-4 ring-emerald-500/15", "", ""] : ["bg-muted-foreground/40", "离线", "rounded-full bg-muted px-2 py-0.5 text-muted-foreground"]
-          const heading = <div className="min-w-0 lg:w-52 lg:shrink-0">
-            <div className="flex items-center gap-2.5"><span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dot}`} /><h3 className="min-w-0 break-words font-semibold tracking-tight">{n.name}</h3>{(tag || working) && <span className={`shrink-0 text-xs ${tag ? tagClass : "text-muted-foreground"}`}>{[tag, working].filter(Boolean).join(" · ")}</span>}</div>
-            <p className="mt-0.5 break-all pl-4.5 text-xs tnum text-muted-foreground">{[n.group, n.addresses?.[0]?.address || n.hostname].filter(Boolean).join(" · ") || `节点 #${n.id}`}</p>
-          </div>
-          const entries = status && !status.bound ? <Button variant="outline" aria-expanded={managedNode === n.id} onClick={event => openNodeManagement(n.id, event.currentTarget)}>接入管理</Button> : <div className="grid grid-cols-2 gap-2 xl:grid-cols-4" aria-label={`${n.name}的模块`}>{modules.map(id => {
-              const Icon = moduleIcons[id]
-              const view = moduleView(status, id)
-              const active = status?.operations?.some(o => o.module === id && ["queued", "delivered"].includes(o.status))
-              const removing = lifecycleActive(status?.lifecycle) && (status?.lifecycle?.scope === id || status?.lifecycle?.scope === "all")
-              const state = !status ? "读取中" : !status.bound ? "待绑定" : !view ? "未上报" : view.blocked ? "待核实" : removing ? "卸载待确认" : active ? "执行中" : !view.installed ? "未安装" : `${view.resources.length} 项`
-              const selected = open && node === n.id && module === id
-              return <button key={id} type="button" data-testid={`node-module-${n.id}-${id}`} aria-label={`${n.name} · ${names[id]} · ${state}`} aria-pressed={selected} aria-controls="service-detail" onClick={() => { void (selected ? collapse() : select(n.id, id)) }} className={`flex min-h-11 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-left text-xs transition-all motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:gap-2 sm:px-3 sm:text-sm ${selected ? "bg-primary/10 font-semibold text-primary shadow-xs ring-1 ring-primary/35" : "bg-muted/55 hover:bg-muted/90"}`}>
-                <Icon aria-hidden="true" className={`size-3.5 shrink-0 sm:size-4 ${selected ? "text-primary" : state === "未安装" ? "text-muted-foreground/60" : "text-muted-foreground"}`} />
-                <span className={`min-w-0 flex-1 truncate ${state === "未安装" && !selected ? "text-muted-foreground" : selected ? "text-primary" : "font-medium"}`}>{names[id]}</span>
-                <span className={`shrink-0 text-[11px] tnum sm:text-xs ${selected ? "text-primary/80" : "text-muted-foreground"}`}>{state}</span>
-              </button>
-            })}</div>
-          // The expanded configuration explains these in full, so the card leaves them out then.
-          const warnings = open && node === n.id && !managedNode && status?.bound ? null : <>{row?.error && <p className="text-xs text-destructive">{status ? "显示上次配置；刷新成功后可操作。" : row.error}</p>}{status?.snapshot?.blocked && <p className="text-xs text-destructive">配置待核实，已暂停写入</p>}</>
-          const manage = <Button id={`node-manage-${n.id}`} variant="ghost" className={`ml-auto min-h-11 shrink-0 text-xs ${managedNode === n.id ? "bg-primary/10 font-medium text-primary" : "text-muted-foreground hover:text-foreground"}`} data-testid={`node-manage-${n.id}`} aria-expanded={managedNode === n.id} onClick={event => openNodeManagement(n.id, event.currentTarget)}>节点管理</Button>
-          return <div key={n.id} className={`overflow-hidden rounded-xl border bg-card shadow-xs transition-all motion-reduce:transition-none ${expanded === n.id ? "border-primary/40 ring-2 ring-primary/10 shadow-sm" : "border-border/80 hover:border-foreground/20 hover:shadow-sm"}`}>
-            <article id={`node-row-${n.id}`} data-testid={`node-card-${n.id}`} className="min-w-0 scroll-mt-24 space-y-2 p-3.5 sm:px-4">
-              <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
-                {heading}
-                <div className="min-w-0 flex-1">{entries}</div>
-                {manage}
+
+    {!nodes.length ? <p className="text-sm text-muted-foreground">请先在节点管理中添加监控节点。</p> : (
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start" data-testid="management-overview">
+        {/* Left Master Node List */}
+        {(!sidebarCollapsed || !mobileDetailOpen) && (
+          <aside className={`${mobileDetailOpen ? "hidden lg:block" : "block"} ${sidebarCollapsed ? "lg:hidden" : "w-full lg:w-72 lg:shrink-0"} space-y-2.5`}>
+            <div className="flex items-center justify-between px-0.5 text-xs">
+              <div><span className="font-semibold text-foreground">我的节点</span> <span className="tnum text-muted-foreground">{nodes.length}</span> <span className="text-muted-foreground">· {online} 台在线</span></div>
+              {!mobileDetailOpen && (
+                <button type="button" onClick={() => setSidebarCollapsed(true)} className="hidden items-center gap-1 rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:inline-flex" title="收起节点栏">
+                  <PanelLeftClose className="size-3.5" />收起
+                </button>
+              )}
+            </div>
+
+            <div role="group" aria-label="按接入状态筛选" className="grid grid-cols-3 gap-1 rounded-lg bg-muted/80 p-1 text-xs">
+              {([["bound", "已接入", bound], ["unbound", "未接入", unbound], ["all", "全部", nodes.length]] as const).map(([value, label, count]) => (
+                <button key={value} type="button" aria-pressed={filter === value} onClick={() => { void chooseFilter(value) }} className={`whitespace-nowrap rounded-md px-2 py-1.5 transition-all focus-visible:outline-2 focus-visible:outline-ring ${filter === value ? "bg-card font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}>
+                  {label} <span className="tnum text-muted-foreground">{count}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="relative">
+              <Search aria-hidden="true" className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
+              <Input aria-label="搜索服务器" placeholder="搜索节点、分组或 IP" className="h-9 bg-card pl-9 text-sm" value={search} onChange={e => setSearch(e.target.value)} />
+            </div>
+
+            {!shown.length ? (
+              <p className="rounded-xl border border-border/70 bg-card p-4 text-center text-xs text-muted-foreground">{query ? "没有匹配的服务器。" : !loaded ? "正在读取节点状态…" : filter === "bound" ? "没有已接入的节点。" : "没有未接入的节点。"}</p>
+            ) : (
+              <div className="space-y-1.5">
+                {shown.map(n => {
+                  const row = records[n.id]
+                  const status = row?.status
+                  const working = status?.lifecycle?.scope === "all" && lifecycleActive(status.lifecycle) ? lifecycleLabels[status.lifecycle.status] ?? "卸载待确认" : ""
+                  const [dot, tag, tagClass] = row?.error ? ["bg-destructive ring-4 ring-destructive/15", "读取失败", "bg-destructive/10 text-destructive"] : !status ? ["bg-muted-foreground/30", "读取中", "text-muted-foreground"]
+                    : !status.bound ? ["bg-amber-500 ring-4 ring-amber-500/15", "未绑定", "bg-amber-500/12 text-amber-700 dark:text-amber-300"] : status.online ? ["bg-emerald-500 ring-4 ring-emerald-500/15", "", ""] : ["bg-muted-foreground/40", "离线", "bg-muted text-muted-foreground"]
+                  const selected = node === n.id
+                  const addr = n.addresses?.[0]?.address || n.hostname || `节点 #${n.id}`
+                  return (
+                    <button
+                      key={n.id}
+                      id={`node-row-${n.id}`}
+                      type="button"
+                      data-testid={`node-card-${n.id}`}
+                      onClick={() => { void select(n.id, module, false) }}
+                      className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-all focus-visible:outline-2 focus-visible:outline-ring ${selected ? "border-primary/45 bg-card shadow-sm ring-2 ring-primary/10" : "border-border/70 bg-card/75 hover:border-border hover:bg-card"}`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dot}`} />
+                        <span className={`truncate text-sm ${selected ? "font-semibold text-foreground" : "font-medium text-foreground"}`}>{n.name}</span>
+                        {(tag || working) && <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium ${tag ? tagClass : "bg-muted text-muted-foreground"}`}>{[tag, working].filter(Boolean).join(" · ")}</span>}
+                      </div>
+                      <span className="shrink-0 font-mono text-xs tnum text-muted-foreground">{addr}</span>
+                    </button>
+                  )
+                })}
               </div>
-              {warnings}
-            </article>
-            {expanded === n.id && row?.uncertain && <div role="status" className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-amber-500/8 px-4 py-2.5 text-sm"><span>请求结果未确认。</span><Button variant="outline" disabled={row.retrying || row.loading || !!row.error} onClick={() => { void retryUncertain(n.id) }}>{row.retrying ? "正在核实…" : "按原请求重试"}</Button></div>}
-            {managementTarget?.id === n.id && <div className="border-t border-border/70 bg-muted/25 p-4 sm:p-5">{nodeManagement}</div>}
-            {open && node === n.id && <>{moduleDetail}{confirmation}</>}
+            )}
+          </aside>
+        )}
+
+        {/* Right Detail Workspace */}
+        {activeNodeObj && (
+          <div className={`${mobileDetailOpen ? "block" : "hidden lg:block"} min-w-0 flex-1 space-y-4`}>
+            <div className="rounded-2xl border border-border/80 bg-card p-4 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <Button type="button" variant="outline" size="sm" className="lg:hidden" onClick={() => { void collapse() }}>
+                    <ArrowLeft className="size-3.5" />节点
+                  </Button>
+                  {sidebarCollapsed && (
+                    <div className="hidden items-center gap-2 lg:flex">
+                      <Button type="button" variant="outline" size="sm" onClick={() => setSidebarCollapsed(false)}>
+                        <PanelLeftOpen className="size-3.5" />节点栏
+                      </Button>
+                      <select
+                        aria-label="切换节点"
+                        value={node}
+                        onChange={event => { void select(Number(event.target.value), module, false) }}
+                        className="h-8 rounded-md border border-input bg-background px-2.5 text-sm font-medium shadow-xs"
+                      >
+                        {nodes.map(n => <option key={n.id} value={n.id}>{n.name} ({n.addresses?.[0]?.address || n.hostname || `#${n.id}`})</option>)}
+                      </select>
+                    </div>
+                  )}
+                  <div className={`flex items-center gap-2 ${sidebarCollapsed ? "lg:hidden" : ""}`}>
+                    <span aria-hidden="true" className={`size-2.5 shrink-0 rounded-full ${activeRecord?.error ? "bg-destructive" : !activeStatus ? "bg-muted-foreground/30" : !activeStatus.bound ? "bg-amber-500" : activeStatus.online ? "bg-emerald-500" : "bg-muted-foreground/40"}`} />
+                    <h2 className="truncate text-base font-semibold tracking-tight">{activeNodeObj.name}</h2>
+                    <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${activeRecord?.error ? "bg-destructive/10 text-destructive" : !activeStatus ? "bg-muted text-muted-foreground" : !activeStatus.bound ? "bg-amber-500/12 text-amber-700 dark:text-amber-300" : activeStatus.online ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-muted text-muted-foreground"}`}>
+                      {activeRecord?.error ? "读取失败" : !activeStatus ? "读取中" : !activeStatus.bound ? "未绑定" : activeStatus.online ? "在线已接入" : "离线"}
+                    </span>
+                    {activeWorking && <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-xs text-destructive">{activeWorking}</span>}
+                  </div>
+                  <span className="rounded-full bg-muted/70 px-2.5 py-0.5 font-mono text-xs tnum text-muted-foreground">
+                    {[activeNodeObj.group, activeNodeObj.addresses?.[0]?.address || activeNodeObj.hostname].filter(Boolean).join(" · ") || `节点 #${activeNodeObj.id}`}
+                  </span>
+                </div>
+              </div>
+
+              {/* Module Tabs Strip */}
+              <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-0.5" aria-label={`${activeNodeObj.name}的模块`}>
+                {activeStatus && !activeStatus.bound ? (
+                  <button
+                    type="button"
+                    data-testid={`node-manage-${activeNodeObj.id}`}
+                    aria-expanded={managedNode === activeNodeObj.id}
+                    onClick={event => openNodeManagement(activeNodeObj.id, event.currentTarget)}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary ring-1 ring-primary/35"
+                  >
+                    <SlidersHorizontal className="size-3.5" />接入管理
+                  </button>
+                ) : (
+                  <>
+                    {modules.map(id => {
+                      const Icon = moduleIcons[id]
+                      const view = moduleView(activeStatus, id)
+                      const active = activeStatus?.operations?.some(o => o.module === id && ["queued", "delivered"].includes(o.status))
+                      const removing = lifecycleActive(activeStatus?.lifecycle) && (activeStatus?.lifecycle?.scope === id || activeStatus?.lifecycle?.scope === "all")
+                      const stateText = !activeStatus ? "读取中" : !activeStatus.bound ? "待绑定" : !view ? "未上报" : view.blocked ? "待核实" : removing ? "卸载待确认" : active ? "执行中" : !view.installed ? "未安装" : `${view.resources.length} 项`
+                      const selected = !managementTarget && open && module === id
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          data-testid={`node-module-${activeNodeObj.id}-${id}`}
+                          aria-label={`${activeNodeObj.name} · ${names[id]} · ${stateText}`}
+                          aria-pressed={selected}
+                          aria-controls="service-detail"
+                          onClick={() => { void select(activeNodeObj.id, id, false) }}
+                          className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-all focus-visible:outline-2 focus-visible:outline-ring ${selected ? "bg-primary/10 font-semibold text-primary shadow-xs ring-1 ring-primary/35" : "bg-muted/55 text-muted-foreground hover:bg-muted hover:text-foreground"}`}
+                        >
+                          <Icon aria-hidden="true" className="size-3.5 shrink-0" />
+                          <span>{names[id]}</span>
+                          <span className={`tnum ${selected ? "text-primary/80" : "opacity-75"}`}>{stateText}</span>
+                        </button>
+                      )
+                    })}
+                    <button
+                      id={`node-manage-${activeNodeObj.id}`}
+                      type="button"
+                      data-testid={`node-manage-${activeNodeObj.id}`}
+                      aria-expanded={managedNode === activeNodeObj.id}
+                      onClick={event => openNodeManagement(activeNodeObj.id, event.currentTarget)}
+                      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-all focus-visible:outline-2 focus-visible:outline-ring ${managedNode === activeNodeObj.id ? "bg-primary/10 font-semibold text-primary shadow-xs ring-1 ring-primary/35" : "bg-muted/55 text-muted-foreground hover:bg-muted hover:text-foreground"}`}
+                    >
+                      <SlidersHorizontal aria-hidden="true" className="size-3.5 shrink-0" />节点管理
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {activeRecord?.uncertain && (
+              <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 px-4 py-2.5 text-sm">
+                <span>请求结果未确认。</span>
+                <Button variant="outline" disabled={activeRecord.retrying || activeRecord.loading || !!activeRecord.error} onClick={() => { void retryUncertain(activeNodeObj.id) }}>{activeRecord.retrying ? "正在核实…" : "按原请求重试"}</Button>
+              </div>
+            )}
+
+            {managementTarget?.id === activeNodeObj.id && <div>{nodeManagement}</div>}
+            {open && moduleDetail}
           </div>
-        })}
-      </div>}
-    </div>
+        )}
+      </div>
+    )}
+
     <p className="text-xs text-muted-foreground">显示上次读取的状态；按需刷新，仅操作待确认时自动查询。仅管理本后台创建的服务。</p>
-    {!open && confirmation}
+    {confirmation}
   </section>
 }
 
