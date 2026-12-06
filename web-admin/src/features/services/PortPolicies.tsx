@@ -106,6 +106,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
 
   // Placed as in the other modules: a new rule under its button, an edited one in its own card.
   const editor = form && <InlinePanel title={editing ? `编辑 · ${rules?.find(rule => rule.port === form.port)?.name ?? form.port}` : "新增流量统计规则"} testId="pm-policy-editor" busy={formBusy} closable={false} embedded={editing} onClose={() => { void closeForm() }}>
+      {feedback}
       <form className="space-y-4" onSubmit={e => {
         e.preventDefault()
         if (!writable || formBusy || portUnavailable) return
@@ -137,10 +138,11 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
     </InlinePanel>
 
   return <div className="space-y-4">
-    {feedback}
+    {!form && feedback}
     {draftNotice && <p role="status" className="text-sm">{draftNotice}</p>}
     <div className="space-y-3">
       {view?.blocked && <p className="text-sm text-destructive">流量统计状态需要在 VPS 核实。规则表确认已缺失时，可由 root 执行 python3 /opt/node-manager/pm.py repair --confirm-checkpoint-loss，从最近的持久检查点重建。</p>}
+      {form && !view?.installed && editor}
       {!view ? <p>此管理组件尚未上报受管流量统计。绑定并升级组件后可配置。</p> :
         !view.installed ? <p className="text-sm text-muted-foreground">请先启用流量统计。</p> : <>
           <div className="flex flex-wrap items-center justify-between gap-3"><span className="text-xs font-medium text-muted-foreground">端口规则 · <span className="tnum">{rules?.length ?? 0}</span></span><Button className="min-h-10 shadow-xs" disabled={!writable || formBusy || !candidates.length} aria-expanded={!!form && !editing} onClick={event => { void edit(undefined, event.currentTarget) }}><Plus aria-hidden="true" />新增流量统计规则</Button></div>

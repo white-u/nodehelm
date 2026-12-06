@@ -73,8 +73,6 @@ class Driver(CoreDriver):
 
     def complete(self, item, existing):
         rotate = item.pop('rotate', False)
-        if rotate and not existing:
-            raise Rejected('实例不存在，请刷新配置', 'instance_missing')
         item['psk'] = item['psk'] or (existing['psk'] if existing and not rotate else secrets.token_urlsafe(24))
         return item
 

@@ -128,7 +128,6 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(d.complete(dict(item),first)['psk'],first['psk'])
         rotated=d.complete({**item,'rotate':True},first)
         self.assertNotEqual(rotated['psk'],first['psk']);self.assertNotIn('rotate',rotated)
-        with self.assertRaises(Rejected):d.complete({**item,'rotate':True},None)
         tls={'protocol':'tls','psk':'','port':12346};old=d.complete(dict(tls),None)
         self.assertEqual(d.complete(dict(tls),old)['uuid'],old['uuid'])
         self.assertNotEqual(d.complete({**tls,'rotate':True},old)['uuid'],old['uuid'])

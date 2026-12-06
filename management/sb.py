@@ -70,8 +70,6 @@ class Driver(CoreDriver):
     def complete(self, item, existing):
         # 更换密钥 draws the client's credential anew: the SS2022 key or the VLESS UUID.
         rotate = item.pop('rotate', False)
-        if rotate and not existing:
-            raise Rejected('实例不存在，请刷新配置', 'instance_missing')
         if existing and item['protocol'] != existing['protocol']:
             raise Rejected('不能原地切换协议，请新建实例后删除旧实例')
         if item['protocol'] == 'ss2022':
