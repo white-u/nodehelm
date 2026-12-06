@@ -93,6 +93,8 @@ sudo /opt/node-manager-hub/monitor-hub --db /var/lib/node-manager-hub/hub.db --r
 
 Snell／singbox 在每个实例上点击“详情”，在该实例行下展示配置文本，提供复制；复制失败提示手动选取，不触发文件下载，不创建订阅链接。Snell 输出单条 Surge 代理配置，不带 `[Proxy]` 段头，要求 Snell 6 客户端；singbox 输出该实例的 vless（Reality／TLS）或 ss（SS2022）分享链接，不包含其他实例。查看需要管理员登录，内容包含业务认证材料，应妥善保管。切换节点或模块后清除展示，配置版本变化时不继续展示旧内容。
 
+编辑 Snell／singbox 实例时勾选“更换密钥”，由节点重新生成：Snell 与 SS2022 换新 PSK，VLESS Reality／TLS 换新 UUID（Reality 密钥对与 short_id 不变）。旧客户端随即无法连接，保存成功后在“详情”取得新配置。需要后台与节点组件同为支持该功能的版本。
+
 ## 端口流量统计
 
 ### 启用与规则

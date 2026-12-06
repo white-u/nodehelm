@@ -97,7 +97,7 @@ fn hub_agrees_with_the_agent_on_every_operation() {
             module: case["module"].as_str().unwrap().into(),
             id: "a".repeat(32),
             action: case["action"].as_str().unwrap().into(),
-            intent: None,
+            intent: case.get("intent").map(|intent| serde_json::from_value(intent.clone()).unwrap()),
             revision: "b".repeat(64),
             payload: case["payload"].clone(),
             then: None,

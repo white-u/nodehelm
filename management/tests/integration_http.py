@@ -139,6 +139,14 @@ def main():
                 _,state=call(f'/api/management/{node}')
                 assert state['operations'][0]['module']=='sb' and state['operations'][0]['action']=='apply'
                 assert 'DO NOT DISPLAY SECRET' not in str(state) and '监听端口已被占用' in str(state)
+                # 更换密钥 reaches the node as a flag on an update; on a create it is refused.
+                rotate={'id':uuid.uuid4().hex,'module':'sb','action':'apply','intent':'update','revision':'d'*64,'payload':{**ss,'psk':'','rotate':True}}
+                try: call(f'/api/management/{node}/operations',{**rotate,'intent':'create'});raise AssertionError('rotation on create accepted')
+                except urllib.error.HTTPError as e: assert e.code==400
+                call(f'/api/management/{node}/operations',rotate)
+                _,reply=call('/api/management-agent/v1/poll',{'snapshot':snapshot,'result':None},credential=credential,anonymous=True)
+                assert reply['task']['request']['intent']=='update' and reply['task']['request']['payload']['rotate'] is True
+                call('/api/management-agent/v1/poll',{'snapshot':snapshot,'result':{'id':rotate['id'],'status':'rejected','message':'fixture','code':'port_in_use'}},credential=credential,anonymous=True)
                 # Core writes require an admin, a snapshot with core state and an eligible version.
                 route=f'/api/management/{node}/operations'
                 upgrade={'id':uuid.uuid4().hex,'module':'sb','action':'core_upgrade','revision':'d'*64,'payload':{'version':'1.15.0'}}

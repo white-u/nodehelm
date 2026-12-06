@@ -2,7 +2,7 @@ import { api, type Node } from "../../lib/api.ts"
 
 export type Module = "snell" | "sb" | "fw" | "pm"
 export type ApplyIntent = "create" | "update"
-export type Resource = { name: string; port: number; host?: string; public_port?: number; mode?: string; psk?: string; protocol?: string; sni?: string; target_host?: string; target_port?: number }
+export type Resource = { name: string; port: number; host?: string; public_port?: number; mode?: string; psk?: string; rotate?: true; protocol?: string; sni?: string; target_host?: string; target_port?: number }
 /** Over `max_ips` warns, over `alarm_ips` alarms and past `block_ips` blocks with `block`; the
  *  last two are left out at their defaults, `max_ips` + 2 and + 3. */
 export type IpLimit = { max_ips: number; alarm_ips?: number; block_ips?: number; cooldown_min: number; whitelist: string[]; block?: true }

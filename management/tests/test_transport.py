@@ -35,7 +35,7 @@ class SharedOperationTests(unittest.TestCase):
         # The same fixture is asserted against validate_request in src/management/tests.rs.
         cases=json.loads((pathlib.Path(__file__).parent/'operations.json').read_text())
         for case in cases:
-            raw={'id':'a'*32,'revision':'b'*64,'module':case['module'],'action':case['action'],'payload':case['payload']}
+            raw={'id':'a'*32,'revision':'b'*64,'module':case['module'],'action':case['action'],'payload':case['payload'],**({'intent':case['intent']} if 'intent' in case else {})}
             with self.subTest(case=case):
                 if case['valid']: request(raw)
                 else:

@@ -197,8 +197,19 @@ pub(super) fn validate_request(op: &Operation) -> Result<()> {
     if op.intent.is_some() && op.action != "apply" {
         refuse!("配置操作意图无效");
     }
+    // 更换密钥 asks the node to draw new credentials for an existing Snell or SB instance.
+    let mut payload = op.payload.clone();
+    let rotate = payload.as_object_mut().and_then(|o| o.remove("rotate"));
+    if rotate.is_some_and(|rotate| {
+        rotate != json!(true)
+            || op.intent != Some(ApplyIntent::Update)
+            || !matches!(op.module.as_str(), "snell" | "sb")
+            || !payload["psk"].as_str().unwrap_or("").is_empty()
+    }) {
+        refuse!("更换密钥参数无效");
+    }
     if op.module != "snell" && op.action == "apply" {
-        return models::resource(&op.module, &op.payload, false);
+        return models::resource(&op.module, &payload, false);
     }
     match op.action.as_str() {
         "install" | "core_uninstall" if op.payload == json!({}) => (),
@@ -218,8 +229,7 @@ pub(super) fn validate_request(op: &Operation) -> Result<()> {
             if op.payload.as_object().is_some_and(|o| o.len() == 1)
                 && op.payload["port"].as_u64().is_some_and(|n| (1..=65535).contains(&n)) => {}
         "apply" => {
-            let r: Resource =
-                serde_json::from_value(op.payload.clone()).context(crate::Shown("实例字段无效".into()))?;
+            let r: Resource = serde_json::from_value(payload).context(crate::Shown("实例字段无效".into()))?;
             r.validate(false)?;
         }
         _ => refuse!("不支持的操作或参数"),

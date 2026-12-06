@@ -126,6 +126,16 @@ class ModuleTests(unittest.TestCase):
         first=d.complete(dict(item),None)
         self.assertEqual(len(base64.b64decode(first['psk'])),16)
         self.assertEqual(d.complete(dict(item),first)['psk'],first['psk'])
+        rotated=d.complete({**item,'rotate':True},first)
+        self.assertNotEqual(rotated['psk'],first['psk']);self.assertNotIn('rotate',rotated)
+        with self.assertRaises(Rejected):d.complete({**item,'rotate':True},None)
+        tls={'protocol':'tls','psk':'','port':12346};old=d.complete(dict(tls),None)
+        self.assertEqual(d.complete(dict(tls),old)['uuid'],old['uuid'])
+        self.assertNotEqual(d.complete({**tls,'rotate':True},old)['uuid'],old['uuid'])
+        reality={'protocol':'reality','uuid':'11111111-1111-4111-8111-111111111111','private_key':'k','public_key':'p','short_id':'1234abcd'}
+        rotated=d.complete({'protocol':'reality','psk':'','port':12347,'rotate':True},reality)
+        self.assertNotEqual(rotated['uuid'],reality['uuid'])
+        self.assertEqual([rotated[k] for k in ('private_key','public_key','short_id')],['k','p','1234abcd'],'the Reality key pair stays')
         with self.assertRaises(Rejected):d.complete({'protocol':'reality'},first)
 
     def test_sb_uses_dual_stack_listen_address_for_both_protocols(self):

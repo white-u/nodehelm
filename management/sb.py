@@ -13,7 +13,7 @@ import time
 import uuid
 from controller import Controller
 from core_driver import CoreDriver, binary_hash, command
-from protocol import Rejected, Spec, address, fields, name, port
+from protocol import Rejected, Spec, address, fields, name, port, rotation
 from storage import private_directory
 
 # VLESS TLS instances share /home/ssl/fullchain.pem and privkey.pem; systemd hands
@@ -27,7 +27,7 @@ def certificate_files():
 
 
 def resource(value):
-    fields(value, {'port', 'name', 'host', 'public_port', 'protocol', 'sni', 'psk'})
+    fields(value, {'port', 'name', 'host', 'public_port', 'protocol', 'sni', 'psk', 'rotate'})
     listen = port(value.get('port'))
     label = name(value.get('name', ''))
     protocol = value.get('protocol', 'reality')
@@ -47,7 +47,7 @@ def resource(value):
         if '.' not in sni or ':' in sni or sni.replace('.', '').isdigit():
             raise Rejected('Reality 目标须为完整域名' if protocol == 'reality' else '证书域名须为完整域名')
     else: sni = ''
-    return dict(port=listen, name=label, host=address(value.get('host')), public_port=public_port, protocol=protocol, sni=sni, psk=psk)
+    return dict(port=listen, name=label, host=address(value.get('host')), public_port=public_port, protocol=protocol, sni=sni, psk=psk, **rotation(value, psk))
 
 
 SPEC = Spec('sb', frozenset({'install', 'apply', 'delete', 'core_upgrade', 'core_rollback', 'core_uninstall'}),
@@ -68,15 +68,20 @@ class Driver(CoreDriver):
         self.skipped = {}
 
     def complete(self, item, existing):
+        # 更换密钥 draws the client's credential anew: the SS2022 key or the VLESS UUID.
+        rotate = item.pop('rotate', False)
+        if rotate and not existing:
+            raise Rejected('实例不存在，请刷新配置', 'instance_missing')
         if existing and item['protocol'] != existing['protocol']:
             raise Rejected('不能原地切换协议，请新建实例后删除旧实例')
         if item['protocol'] == 'ss2022':
-            item['psk'] = item['psk'] or (existing['psk'] if existing else base64.b64encode(secrets.token_bytes(16)).decode())
+            item['psk'] = item['psk'] or (existing['psk'] if existing and not rotate else base64.b64encode(secrets.token_bytes(16)).decode())
         elif item['protocol'] == 'tls':
-            item['uuid'] = existing['uuid'] if existing else str(uuid.uuid4())
+            item['uuid'] = existing['uuid'] if existing and not rotate else str(uuid.uuid4())
         else:
             if existing:
                 for key in ('uuid', 'private_key', 'public_key', 'short_id'): item[key] = existing[key]
+                if rotate: item['uuid'] = str(uuid.uuid4())
             else:
                 if binary_hash(self.binary) not in {self.asset(v)['sha256'] for v in self.versions()}:
                     raise Rejected('SB 核心校验失败')

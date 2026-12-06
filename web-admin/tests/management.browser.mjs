@@ -211,6 +211,12 @@ try {
   await secondSnell.getByRole('button',{name:'编辑',exact:true}).click();assert.equal(await editor.getByLabel('名称（可选）',{exact:true}).inputValue(),'Other Snell')
   assert.equal(await first.getByTestId('service-instance-editor').count(),0)
   await secondSnell.getByRole('button',{name:'收起编辑',exact:true}).click();await editor.waitFor({state:'detached'})
+  // 更换密钥 sends only a flag on an update: the node draws the key, and the confirmation warns about old clients.
+  await secondSnell.getByRole('button',{name:'编辑',exact:true}).click();const rotate=editor.getByLabel(/更换密钥/);assert.equal(await rotate.isChecked(),false)
+  await rotate.check();await editor.getByRole('button',{name:'保存并应用',exact:true}).click();assert.match(await decision().textContent(),/将更换密钥，旧的客户端配置随即失效/);await accept('取消操作')
+  task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}))
+  assert.equal(task.request.intent,'update');assert.equal(task.request.payload.rotate,true);assert.equal(task.request.payload.psk,'')
+  snapshot.resources[1]={...snapshot.resources[1],psk:'r'.repeat(32)};snapshot.revision='9'.repeat(64);await finish(task);await editor.waitFor({state:'detached'})
   await first.getByRole('button',{name:'详情',exact:true}).click()
   const configuration=page.getByTestId('client-configuration')
   await configuration.waitFor();assert.equal(await configuration.getByRole('button').count(),1);assert.equal(await configuration.locator('p,h3').count(),0);await configuration.getByText('客户端配置 / 分享链接',{exact:true}).waitFor()

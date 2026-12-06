@@ -1276,5 +1276,145 @@
    }
   },
   "valid": false
+ },
+ {
+  "module": "snell",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44221,
+   "name": "snell",
+   "host": "node.example.com",
+   "public_port": 44221,
+   "mode": "default",
+   "psk": "",
+   "rotate": true
+  },
+  "valid": true
+ },
+ {
+  "module": "sb",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44222,
+   "name": "ss",
+   "host": "node.example.com",
+   "public_port": 44222,
+   "protocol": "ss2022",
+   "sni": "",
+   "psk": "",
+   "rotate": true
+  },
+  "valid": true
+ },
+ {
+  "module": "sb",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44223,
+   "name": "reality",
+   "host": "node.example.com",
+   "public_port": 44223,
+   "protocol": "reality",
+   "sni": "www.microsoft.com",
+   "psk": "",
+   "rotate": true
+  },
+  "valid": true
+ },
+ {
+  "module": "snell",
+  "action": "apply",
+  "payload": {
+   "port": 44221,
+   "name": "snell",
+   "host": "node.example.com",
+   "public_port": 44221,
+   "mode": "default",
+   "psk": "",
+   "rotate": true
+  },
+  "valid": false,
+  "note": "rotation only edits an existing instance"
+ },
+ {
+  "module": "sb",
+  "action": "apply",
+  "intent": "create",
+  "payload": {
+   "port": 44222,
+   "name": "ss",
+   "host": "node.example.com",
+   "public_port": 44222,
+   "protocol": "ss2022",
+   "sni": "",
+   "psk": "",
+   "rotate": true
+  },
+  "valid": false,
+  "note": "rotation only edits an existing instance"
+ },
+ {
+  "module": "snell",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44221,
+   "name": "snell",
+   "host": "node.example.com",
+   "public_port": 44221,
+   "mode": "default",
+   "psk": "",
+   "rotate": false
+  },
+  "valid": false,
+  "note": "rotate is sent only as true"
+ },
+ {
+  "module": "sb",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44222,
+   "name": "ss",
+   "host": "node.example.com",
+   "public_port": 44222,
+   "protocol": "ss2022",
+   "sni": "",
+   "psk": "",
+   "rotate": 1
+  },
+  "valid": false
+ },
+ {
+  "module": "snell",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44221,
+   "name": "snell",
+   "host": "node.example.com",
+   "public_port": 44221,
+   "mode": "default",
+   "psk": "AAAAAAAAAAAAAAAAAAAAAA",
+   "rotate": true
+  },
+  "valid": false,
+  "note": "rotation draws the key itself"
+ },
+ {
+  "module": "fw",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44224,
+   "name": "fw",
+   "target_host": "192.0.2.1",
+   "target_port": 443,
+   "rotate": true
+  },
+  "valid": false
  }
 ]

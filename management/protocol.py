@@ -51,6 +51,14 @@ def fields(value, allowed):
         raise Rejected('配置包含不支持的字段')
     return value
 
+def rotation(value, psk):
+    """更换密钥: only `true`, and never alongside a supplied key."""
+    if 'rotate' not in value:
+        return {}
+    if value['rotate'] is not True or psk:
+        raise Rejected('更换密钥参数无效')
+    return {'rotate': True}
+
 def port(value, message='监听端口须为 1–65535'):
     if type(value) is not int or not 1 <= value <= 65535:
         raise Rejected(message)
@@ -81,6 +89,8 @@ def request(value, specs):
         raise Rejected('配置版本无效，请刷新')
     if action == 'apply':
         value = {**value, 'payload': module.resource(value['payload'])}
+        if value['payload'].get('rotate') and value.get('intent') != 'update':
+            raise Rejected('更换密钥参数无效')
     elif action in ('delete', 'check', 'reset'):
         p = value['payload']
         if not isinstance(p, dict) or set(p) != {'port'} or type(p['port']) is not int or not 1 <= p['port'] <= 65535:

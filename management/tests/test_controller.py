@@ -73,6 +73,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.c.snapshot()['resources'][0]['psk'], psk)
         self.c.execute(self.req('delete', {'port': 12345}))
         self.assertEqual(self.c.snapshot()['resources'], [])
+    def test_rotation_replaces_only_the_key(self):
+        self.install()
+        self.c.execute(self.req('apply', self.item()))
+        before = self.c.snapshot()['resources'][0]
+        rotate = {**self.req('apply', {**self.item(), 'rotate': True}), 'intent': 'update'}
+        self.assertEqual(self.c.execute(rotate)['status'], 'succeeded')
+        after = self.c.snapshot()['resources'][0]
+        self.assertNotEqual(after['psk'], before['psk'])
+        self.assertEqual({**after, 'psk': ''}, {**before, 'psk': ''}, 'nothing else changes and the flag is not stored')
     def test_explicit_create_and_update_cannot_upsert(self):
         self.install()
         item = self.item()
