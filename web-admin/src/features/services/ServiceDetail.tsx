@@ -7,7 +7,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 
 export const moduleIcons: Record<Module, typeof Zap> = { snell: Zap, sb: Box, fw: ArrowLeftRight, pm: Activity }
 import { PmFields, PmPanel } from "./PortPolicies"
-import { InlinePanel, useServiceConfirmation } from "./ServiceInteractions"
+import { HiddenForm, InlinePanel, useServiceConfirmation } from "./ServiceInteractions"
 import { type ManualRefresh, type Module, type ApplyIntent, type Resource, type CoreAction, type Snapshot, type Status, type NodeStatus, type UncertainRequest, type FollowUp, type PmDraft, type PmPolicy, names, modules, moduleView, lifecycleActive, lifecycleLabels, runtimeLabels, runtimeDots, actionLabels, labels, sniChoices, quote, newResource, editable, instancePayload, pmBlocked, pmDraft, newPmDraft, pmPayload, pmSummary, serviceFeedbackClass, feedbackSeconds, requestObserved } from "./model"
 
 // An uncertain transport outcome must preserve the draft and track the original request.
@@ -42,6 +42,8 @@ export function ManagementDetail({ node, module, selectedName, record, refresh, 
   const [configError, setConfigError] = useState("")
   const [clientConfig, setClientConfig] = useState<{ text: string; revision?: string; port: number } | null>(null)
   const [form, setForm] = useState<Resource | null>(null)
+  // A closed drawer keeps its draft and any request the node is still running.
+  const [formHidden, setFormHidden] = useState(false)
   const [editing, setEditing] = useState(false)
   const [pendingUninstall, setPendingUninstall] = useState("")
   const [pendingForm, setPendingForm] = useState<{ id: string; uncertain?: boolean } | null>(null)
@@ -171,17 +173,26 @@ export function ManagementDetail({ node, module, selectedName, record, refresh, 
   function loadDraft(item?: Resource) {
     const next = item ? editable(module, item) : newResource(module, defaultAddress)
     setClientExpanded(next.public_port !== next.port || !next.host)
-    setEditing(!!item); setBaseRevision(view?.revision ?? ""); setInitialForm(JSON.stringify(next)); setForm(next); setWithPm(null)
+    setEditing(!!item); setBaseRevision(view?.revision ?? ""); setInitialForm(JSON.stringify(next)); setForm(next); setWithPm(null); setFormHidden(false)
     configSequence.current++; setConfigLoading(null); setClientConfig(null); setConfigError("")
   }
   function restoreFormFocus() { if (formTrigger.current?.isConnected) formTrigger.current.focus({ preventScroll: true }) }
   async function edit(item?: Resource, trigger?: HTMLElement) {
+    const same = form && editing === !!item && (!item || form.port === item.port)
+    if (same && formHidden) { formTrigger.current = trigger ?? null; setFormHidden(false); return }
     if (busy) return
-    if (form && editing === !!item && (!item || form.port === item.port)) { await closeForm(); return }
+    if (same) { await closeForm(); return }
     if (await discard(dirty) && mounted.current) { formTrigger.current = trigger ?? null; loadDraft(item) }
   }
+  // Closing the drawer keeps an unsaved or submitted draft; only 取消 discards it.
+  function hideForm() {
+    if (formBusy || dirty) setFormHidden(true)
+    else setForm(null)
+    requestAnimationFrame(restoreFormFocus)
+  }
   async function closeForm() {
-    if (!formBusy && await discard(dirty) && mounted.current) { setForm(null); requestAnimationFrame(restoreFormFocus) }
+    if (formBusy) { hideForm(); return }
+    if (await discard(dirty) && mounted.current) { setForm(null); requestAnimationFrame(restoreFormFocus) }
   }
   function showNodeManagement(trigger: HTMLElement) { onNodeManagement(trigger) }
   const pmView = moduleView(status, "pm")
@@ -228,13 +239,8 @@ export function ManagementDetail({ node, module, selectedName, record, refresh, 
     {status?.lifecycle && status.lifecycle.status !== "succeeded" ? <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/60 bg-card px-3.5 py-2.5 text-sm shadow-xs" data-testid="lifecycle-summary"><span className={serviceFeedbackClass(status.lifecycle.status, "uninstall")}>{lifecycleLabels[status.lifecycle.status] ?? "卸载结果待确认"} · {status.lifecycle.scope === "all" ? "此节点全部受管服务" : names[status.lifecycle.scope]}</span><Button variant="ghost" onClick={event => showNodeManagement(event.currentTarget)}>查看进度</Button></div> : active && !chaining && !(submittedOperation && !submittedResult) && <p role="status" className="text-sm text-muted-foreground">节点有待完成操作，核实结果后可继续修改。</p>}
   </>
   const formPanel = (
-    <Sheet open={form !== null} onOpenChange={nextOpen => { if (!nextOpen) void closeForm() }}>
-      <SheetContent
-        data-testid="service-instance-editor"
-        showCloseButton={!formBusy}
-        onEscapeKeyDown={event => { if (formBusy) event.preventDefault() }}
-        onPointerDownOutside={event => { if (formBusy) event.preventDefault() }}
-      >
+    <Sheet open={form !== null && !formHidden} onOpenChange={nextOpen => { if (!nextOpen) hideForm() }}>
+      <SheetContent data-testid="service-instance-editor">
         <SheetHeader>
           <SheetTitle>{form ? (editing ? `编辑 · ${view?.resources.find(item => item.port === form.port)?.name ?? form.port}` : module === "fw" ? "新增转发规则" : "新增实例") : ""}</SheetTitle>
           <SheetDescription>节点：{selectedName}</SheetDescription>
@@ -271,7 +277,7 @@ export function ManagementDetail({ node, module, selectedName, record, refresh, 
             <SheetFooter className="sm:justify-between">
               <p className="text-xs text-muted-foreground">{module === "fw" ? "请确认目标认证与入口限制。" : "凭据自动生成，编辑时保留。"}</p>
               <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" disabled={formBusy} onClick={() => { void closeForm() }}>取消</Button>
+                <Button type="button" variant="outline" onClick={() => { void closeForm() }}>{formBusy ? "收起" : "取消"}</Button>
                 <Button type="submit" form="service-instance-form" disabled={!writable || !!pendingForm || draftStale || (!editing && !!withPm && !!pmBlocked(status?.snapshot, form.port)) || (module !== "fw" && !form.host)}>保存并应用</Button>
               </div>
             </SheetFooter>
@@ -332,9 +338,9 @@ export function ManagementDetail({ node, module, selectedName, record, refresh, 
     <div className="space-y-4" data-testid="instance-config">
       {status?.bound && view?.installed ? <div data-testid="module-maintenance"><CorePanel node={selectedName} module={module} view={view} writable={Boolean(writable)} expanded={maintenanceOpen} toggle={() => setMaintenanceOpen(value => !value)} run={run} submit={submit} uninstall={() => { void run(uninstall) }} tools={panelTools} uninstallConfirmation={confirmationFor("maintenance")} /></div>
         : <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-medium">{names[module]}</h2><div className="flex flex-wrap items-center gap-2">{panelTools}</div></div>}
-      {!(module === "pm" && status?.bound && view?.installed) && !form && feedback}{availability}
+      {!(module === "pm" && status?.bound && view?.installed) && (!form || formHidden) && feedback}{availability}
+      {form && formHidden && <HiddenForm title={editing ? `编辑 ${view?.resources.find(item => item.port === form.port)?.name ?? form.port}` : module === "fw" ? "新增转发规则" : "新增实例"} waiting={formBusy} onOpen={() => setFormHidden(false)} />}
       {!status && !fetchError && <p role="status" className="text-sm text-muted-foreground">正在读取配置…</p>}
-      {status && !status.bound && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-card p-4 shadow-xs"><p className="text-sm text-muted-foreground">节点尚未接入管理。</p><Button onClick={event => showNodeManagement(event.currentTarget)}>接入管理</Button></div>}
       {status?.bound && !status.snapshot && <p className="text-sm text-muted-foreground">等待管理组件首次上报配置，请稍后手动刷新配置。</p>}
       {status?.bound && status.snapshot && !view && <p className="text-sm text-muted-foreground">此管理组件尚未支持 {names[module]}，请升级组件。</p>}
       {status?.bound && view && !view.installed && <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border/70 bg-card p-4 shadow-xs"><div><h3 className="text-sm font-semibold">{module === "pm" ? "尚未启用" : "尚未安装"}</h3><p className="mt-1 text-xs text-muted-foreground">{module === "pm" ? "启用后可配置端口计量、配额和到期策略。" : `安装后即可新增${module === "fw" ? "转发规则" : "实例"}。`}</p></div><Button className="min-h-11" disabled={!writable} onClick={() => { void run(install) }}>{module === "pm" ? "启用流量统计" : `安装 ${names[module]}`}</Button></div>}

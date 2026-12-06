@@ -40,7 +40,15 @@ try {
   const nodePath = id => `/api/management/${id}`
   const panel = page.getByTestId('node-management-panel')
   const detail = page.getByTestId('node-detail')
-  const confirmation = page.getByRole('region', { name: '操作确认' })
+  const confirmation = page.getByTestId('service-confirmation')
+  // The workspace tabs belong to the node on screen; its row brings it there.
+  const tab = async (id, testId) => {
+    const entry = page.getByTestId(testId)
+    if (!await entry.count()) await card(id).click()
+    return entry
+  }
+  // An unbound node's only tab is 接入管理.
+  const enrollTab = id => page.getByTestId(`node-manage-${id}`).filter({ hasText: '接入管理' })
   const retry = button(page, '按原请求重试')
   const confirm = label => button(confirmation, label).click()
   const refresh = scope => button(scope, '刷新此节点').click()
@@ -99,7 +107,8 @@ try {
 
   const fresh = await api('/api/nodes', { name: '首次接入验收', public: false })
   await page.reload()
-  await button(card(fresh.id), '接入管理').click()
+  // Choosing an unbound node opens its node management.
+  await card(fresh.id).click()
   await button(panel, '安装并接入此节点').click()
   const command = await panel.locator('pre').textContent()
   const enrollment = command.match(/[a-f\d]{64}$/)?.[0]
@@ -144,7 +153,7 @@ try {
   await revoke().click()
   await confirm('确认操作')
   await panel.waitFor({ state: 'detached' })
-  await button(card(fresh.id), '接入管理').waitFor()
+  await enrollTab(fresh.id).waitFor()
   assert.equal((await api(nodePath(fresh.id))).bound, false)
   assert.equal(deletePosts, 2)
   await page.unroute(revokeRoute)
@@ -153,7 +162,7 @@ try {
   const replacement = (await api(nodePath(fresh.id) + '/enrollment', {})).enrollment
   await api('/api/management-agent/v1/enroll', { enrollment: replacement, credential: 'a'.repeat(64), boot_id: '' })
   await page.reload()
-  const manageFresh = card(fresh.id).getByTestId(`node-manage-${fresh.id}`)
+  const manageFresh = await tab(fresh.id, `node-manage-${fresh.id}`)
   await manageFresh.click()
   await panel.getByText('已绑定', { exact: true }).waitFor()
   await panel.getByText('紧急撤销授权', { exact: true }).click()
@@ -175,7 +184,7 @@ try {
   } finally {
     releaseDelete()
   }
-  await button(card(fresh.id), '接入管理').waitFor()
+  await enrollTab(fresh.id).waitFor()
   assert.equal((await api(nodePath(fresh.id))).bound, false)
   await page.unroute(revokeRoute)
 
@@ -213,7 +222,7 @@ try {
   }
   await poll()
   await page.reload()
-  const select = module => card(managed.id).getByTestId(`node-module-${managed.id}-${module}`).click()
+  const select = async module => (await tab(managed.id, `node-module-${managed.id}-${module}`)).click()
 
   // Change just the connectivity of a real report to exercise an offline refresh with existing usage.
   await select('pm')
@@ -299,10 +308,14 @@ try {
   await api('/api/management-agent/v1/enroll', { enrollment: moduleToken, credential: 'a'.repeat(64), boot_id: '' })
   await poll(null, undefined, 'a'.repeat(64))
   await button(page, '刷新全部').click()
-  await card(fresh.id).getByTestId(`node-module-${fresh.id}-snell`).click()
+  await (await tab(fresh.id, `node-module-${fresh.id}-snell`)).click()
   await button(detail, '新增实例').click()
-  const draft = detail.getByTestId('service-instance-editor').getByLabel('名称（可选）')
+  const draft = page.getByTestId('service-instance-editor').getByLabel('名称（可选）')
   await draft.fill('临时草稿')
+  // Closing the drawer keeps the draft on the page.
+  await page.keyboard.press('Escape')
+  const kept = page.getByTestId('hidden-form').filter({ hasText: '草稿已保留' })
+  await kept.waitFor()
   await button(detail, '模块维护').click()
   const moduleLifecycle = nodePath(fresh.id) + '/lifecycle'
   const moduleRoute = '**' + moduleLifecycle
@@ -315,7 +328,7 @@ try {
   await confirm('放弃修改')
   await confirm('确认卸载')
   await retry.waitFor()
-  assert.equal(await draft.inputValue(), '临时草稿')
+  await kept.waitFor()
   assert.equal((await api(nodePath(fresh.id))).lifecycle, null)
   assert.equal(moduleBody.scope, 'snell')
   await page.unroute(moduleRoute)
@@ -324,9 +337,9 @@ try {
   const moduleResponse = await moduleAccepted
   assert(moduleResponse.ok())
   assert.deepEqual(moduleResponse.request().postDataJSON(), moduleBody)
-  await draft.waitFor({ state: 'detached' })
+  await kept.waitFor({ state: 'detached' })
 
-  await card(managed.id).getByTestId(`node-manage-${managed.id}`).click()
+  await (await tab(managed.id, `node-manage-${managed.id}`)).click()
   const lifecycle = nodePath(managed.id) + '/lifecycle'
   const lifecycleRoute = '**' + lifecycle
   const progress = panel.getByTestId('lifecycle-progress')

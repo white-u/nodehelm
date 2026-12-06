@@ -83,7 +83,9 @@ try {
   }
   async function select(node,module='snell',kind='node'){
     await closePanel()
-    const card=page.getByTestId(`node-card-${node.id}`),entry=card.getByTestId(`node-module-${node.id}-${module}`)
+    // Module tabs belong to the node on screen; its row brings it there.
+    const entry=page.getByTestId(`node-module-${node.id}-${module}`)
+    if(!await entry.count())await page.getByTestId(`node-card-${node.id}`).click()
     if(await entry.count()){
       if(await entry.getAttribute('aria-pressed')!=='true')await entry.click()
       await page.waitForFunction(id=>document.querySelector('[data-testid="node-detail"]')?.getAttribute('data-node-id')===String(id),node.id)
@@ -95,7 +97,7 @@ try {
   const revisions=snapshot=>({snell:snapshot.revision,sb:snapshot.modules.sb.revision,fw:snapshot.modules.fw.revision,pm:snapshot.modules.pm.revision})
   async function submit(button,node,scope,resume=false,snapshot=node.snapshot,attempt){
     const posted=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===`/api/management/${node.id}/lifecycle`)
-    await button.click();const confirmation=page.getByRole('region',{name:'操作确认'});assert((await confirmation.textContent()).includes(node.name),'lifecycle confirmation omitted target node');const action=confirmation.getByRole('button',{name:resume?'继续卸载':'确认卸载',exact:true});if(scope==='all'&&!resume){assert(await action.isDisabled());await confirmation.getByRole('textbox').fill(node.name+'!');assert(await action.isDisabled());await confirmation.getByRole('textbox').fill(node.name)}else assert.equal(await confirmation.getByRole('textbox').count(),0);await action.click();const response=await posted;assert(response.ok(),`lifecycle submit: HTTP ${response.status()}`)
+    await button.click();const confirmation=page.getByTestId('service-confirmation');assert((await confirmation.textContent()).includes(node.name),'lifecycle confirmation omitted target node');const action=confirmation.getByRole('button',{name:resume?'继续卸载':'确认卸载',exact:true});if(scope==='all'&&!resume){assert(await action.isDisabled());await confirmation.getByRole('textbox').fill(node.name+'!');assert(await action.isDisabled());await confirmation.getByRole('textbox').fill(node.name)}else assert.equal(await confirmation.getByRole('textbox').count(),0);await action.click();const response=await posted;assert(response.ok(),`lifecycle submit: HTTP ${response.status()}`)
     const request=response.request().postDataJSON()
     assert(/^[0-9a-f]{32}$/.test(request.id));assert.equal(request.scope,scope);assert.equal(request.resume,resume)
     assert.deepEqual(request.revisions,revisions(snapshot))
@@ -121,8 +123,8 @@ try {
     await route.abort('connectionreset')
   })
   await maintenance.getByRole('button',{name:'全部卸载此节点',exact:true}).click()
-  await maintenance.getByRole('region',{name:'操作确认'}).getByRole('textbox').fill(lost.name)
-  await maintenance.getByRole('region',{name:'操作确认'}).getByRole('button',{name:'确认卸载',exact:true}).click()
+  await page.getByTestId('service-confirmation').getByRole('textbox').fill(lost.name)
+  await page.getByTestId('service-confirmation').getByRole('button',{name:'确认卸载',exact:true}).click()
   await progress.getByText('正在卸载 · 此节点全部受管服务',{exact:true}).waitFor()
   assert.equal((await api(`/api/management/${lost.id}`)).lifecycle.id,lostRequest.id)
   assert.equal(await page.getByRole('button',{name:'按原请求重试',exact:true}).count(),0,'observed lifecycle needs no repeated submit')
@@ -140,7 +142,7 @@ try {
   fixtures.set(single.id,running);await refresh();await progress.getByText('fixture running',{exact:true}).waitFor()
   await closePanel()
   assert(await instances.getByRole('button',{name:'新增实例',exact:true}).isDisabled())
-  assert(await instances.getByTestId('instance-12345').getByRole('button',{name:'显示配置',exact:true}).isDisabled())
+  assert(await instances.getByTestId('instance-12345').getByRole('button',{name:'详情',exact:true}).isDisabled())
   await page.getByTestId(`node-manage-${single.id}`).click()
   assert(await maintenance.getByRole('button',{name:'全部卸载此节点',exact:true}).isDisabled())
   const pausedSnapshot=structuredClone(actual.snapshot);pausedSnapshot.modules.pm.resources=pausedSnapshot.modules.pm.resources.filter(rule=>rule.port!==12345);pausedSnapshot.modules.pm.revision='e'.repeat(64)
@@ -206,10 +208,10 @@ try {
   await page.route(`**/api/management/${all.id}/abandon`,route=>{abandoned=route.request().postDataJSON();fixtures.delete(all.id);return route.fulfill({status:200,contentType:'application/json',body:'{"message":"ok"}'})})
   await maintenance.getByTestId('abandon-node').locator('summary').click()
   await page.getByRole('button',{name:'确认节点已失效'}).click()
-  await page.getByRole('region',{name:'操作确认'}).getByRole('button',{name:'取消操作',exact:true}).click();await page.waitForTimeout(100)
+  await page.getByTestId('service-confirmation').getByRole('button',{name:'取消操作',exact:true}).click();await page.waitForTimeout(100)
   assert.equal(abandoned,undefined)
   await page.getByRole('button',{name:'确认节点已失效'}).click()
-  const abandonment=page.getByRole('region',{name:'操作确认'})
+  const abandonment=page.getByTestId('service-confirmation')
   assert(await abandonment.getByRole('button',{name:'确认操作',exact:true}).isDisabled())
   await abandonment.getByRole('textbox').fill(all.name)
   await abandonment.getByRole('button',{name:'确认操作',exact:true}).click()

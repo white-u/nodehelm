@@ -55,8 +55,19 @@ try {
   const card = page.getByTestId(`node-card-${id}`)
   const enrollment = page.getByTestId('node-management-panel')
   const button = (scope, name) => scope.getByRole('button', { name, exact: true })
-  const confirm = label => button(page.getByRole('region', { name: '操作确认' }), label).click()
-  const refresh = () => button(page, '刷新此节点').click()
+  const confirm = label => button(page.getByTestId('service-confirmation'), label).click()
+  // An open drawer covers the page; the page then rereads a pending node by itself.
+  // A drawer covers the page: close it (its draft is kept), refresh, then reopen what is still kept.
+  const refresh = async () => {
+    const drawer = await page.locator('[data-slot=sheet-content]').count()
+    if (drawer) { await page.keyboard.press('Escape'); await page.locator('[data-slot=sheet-content]').waitFor({ state: 'detached' }) }
+    const read = page.waitForResponse(response => response.request().method() === 'GET' && /\/api\/management\/\d+$/.test(new URL(response.url()).pathname))
+    await button(page, '刷新此节点').click()
+    await read
+    // Let a confirmed result close the kept draft before deciding to reopen it.
+    await page.waitForTimeout(300)
+    if (drawer && await page.getByTestId('hidden-form').count()) await page.getByTestId('hidden-form').getByRole('button').click()
+  }
   const select = module => page.getByTestId(`node-module-${id}-${module}`).click()
   const detail = page.getByTestId('node-detail')
   const instance = page.getByTestId('service-instance-editor')
@@ -97,7 +108,8 @@ try {
     await refresh()
   }
 
-  await button(card, '接入管理').click()
+  // Choosing an unbound node opens its node management.
+  await card.click()
   await button(enrollment, '安装并接入此节点').click()
   const command = await enrollment.locator('pre').textContent()
   const token = command.match(/[a-f\d]{64}$/)?.[0]
@@ -148,7 +160,7 @@ try {
   assert.equal(submitted.request.then.payload.quota_gb, 19)
   assert(await name.isDisabled(), 'the draft stays visible and frozen while the node runs the task')
   await report(submitted.task, 'rejected', 'port_in_use')
-  await detail.getByRole('alert').filter({ hasText: /监听端口已被占用/ }).waitFor()
+  await page.getByRole('alert').filter({ hasText: /监听端口已被占用/ }).waitFor()
   assert.equal(await name.inputValue(), '端口测试草稿')
   assert.equal(await port.inputValue(), '23456')
   assert(await withPm.isChecked())
@@ -178,12 +190,19 @@ try {
   assert.equal(await host.inputValue(), 'client.example.com')
   await button(instance, '采用当前节点地址').click()
   assert.equal(await host.inputValue(), '203.0.113.42')
-  await button(first, '显示配置').click()
-  const config = first.getByLabel('客户端配置内容')
+  // Closing the drawer keeps the draft; the applied configuration opens in its own drawer.
+  await page.keyboard.press('Escape')
+  await instance.waitFor({ state: 'detached' })
+  await page.getByTestId('hidden-form').filter({ hasText: '草稿已保留' }).waitFor()
+  assert.equal(await page.getByTestId('service-confirmation').count(), 0)
+  await button(first, '详情').click()
+  const config = page.getByLabel('客户端配置内容')
   assert.match(await config.textContent(), /client\.example\.com/)
+  await page.keyboard.press('Escape')
+  await config.waitFor({ state: 'detached' })
+  await button(first, '编辑').click()
   assert.equal(await name.inputValue(), '尚未应用的名称')
   assert.equal(await host.inputValue(), '203.0.113.42')
-  assert.equal(await page.getByRole('region', { name: '操作确认' }).count(), 0)
   submitted = await submit(save(instance), '确认应用')
   assert.equal(submitted.task.request.payload.host, '203.0.113.42')
   assert.equal(submitted.task.request.payload.port, 34567)
@@ -192,8 +211,10 @@ try {
   snapshot.revision = 'e'.repeat(64)
   await report(submitted.task, 'succeeded')
   await instance.waitFor({ state: 'detached' })
-  await button(first, '显示配置').click()
+  await button(first, '详情').click()
   assert.match(await config.textContent(), /203\.0\.113\.42/)
+  await page.keyboard.press('Escape')
+  await config.waitFor({ state: 'detached' })
 
   // Loss of runtime eligibility does not choose another port on the user's behalf.
   await select('pm')
@@ -215,7 +236,7 @@ try {
   submitted = await submit(save(policy), '应用规则')
   assert(await remark.isDisabled())
   await report(submitted.task, 'rolled_back', 'pm_nft')
-  await detail.getByRole('alert').filter({ hasText: /规则检查失败/ }).waitFor()
+  await page.getByRole('alert').filter({ hasText: /规则检查失败/ }).waitFor()
   assert.equal(await candidate.inputValue(), '45678')
   assert.equal(await remark.inputValue(), '保留计量策略')
   assert.equal(await quota(policy).inputValue(), '27')
@@ -261,7 +282,7 @@ try {
   const another = await api('/api/nodes', { name: '接入命令验收', public: false })
   await page.reload()
   await page.getByRole('group', { name: '按接入状态筛选' }).getByRole('button', { name: /^未接入/ }).click()
-  await button(page.getByTestId(`node-card-${another.id}`), '接入管理').click()
+  await page.getByTestId(`node-card-${another.id}`).click()
   await page.clock.install()
   await button(enrollment, '安装并接入此节点').click()
   const original = await enrollment.locator('pre').textContent()

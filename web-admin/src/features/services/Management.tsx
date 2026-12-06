@@ -16,7 +16,6 @@ const noRefresh: ManualRefresh = { count: 0 }
 export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; registerLeaveGuard: (guard: () => Promise<boolean>) => () => void }) {
   const { discard, confirmation } = useServiceConfirmation()
   const [selectedNode, setNode] = useState(0)
-  const node = nodes.some(n => n.id === selectedNode) ? selectedNode : nodes[0]?.id ?? 0
   const [module, setModule] = useState<Module>("snell")
   const [search, setSearch] = useState("")
   // Whether the selected module's configuration is shown in the detail workspace.
@@ -27,7 +26,6 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
   const reveal = useRef(0)
   // A node enrolled from 未接入, to bring into view once 已接入 is showing.
   const enrolledNode = useRef(0)
-  const [chosenFilter, setFilter] = useState<"bound" | "unbound" | "all">()
   const [managedNode, setManagedNode] = useState(0)
   const nodeManagementTrigger = useRef<HTMLElement | null>(null)
   const [dirty, onDirtyChange] = useState(false)
@@ -57,7 +55,17 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
   }, [dirty, discard, registerLeaveGuard])
   const uncertainRequests = useRef(new Map<number, UncertainRequest>())
   const retrying = useRef(new Set<number>())
+  const [chosenFilter, setFilter] = useState<"bound" | "unbound" | "all">()
   const [records, setRecords] = useState<Record<number, NodeStatus>>({})
+  const bound = nodes.filter(n => records[n.id]?.status?.bound).length
+  const loaded = nodes.every(n => records[n.id]?.status || records[n.id]?.error)
+  // With nothing bound yet, default to 全部 so 接入管理 is reachable.
+  const filter = chosenFilter ?? (nodes.length && loaded && !bound ? "all" : "bound")
+  const unbound = nodes.filter(n => records[n.id]?.status && !records[n.id]?.status?.bound).length
+  // Nodes not read yet, or unreadable, are listed under 全部 only.
+  const matches = (n: Node, value = filter) => value === "all" || (value === "bound") === !!records[n.id]?.status?.bound && !!records[n.id]?.status
+  // Until a node is chosen, the workspace shows the first one in the current list.
+  const node = nodes.some(n => n.id === selectedNode) ? selectedNode : (nodes.find(n => matches(n)) ?? nodes[0])?.id ?? 0
   const [enabled, setEnabled] = useState<boolean | null>(null)
   const [settingsError, setSettingsError] = useState("")
   const [enabling, setEnabling] = useState(false)
@@ -322,13 +330,6 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
     scrollToNode(id)
   }, [chosenFilter])
   const query = search.trim().toLocaleLowerCase()
-  const bound = nodes.filter(n => records[n.id]?.status?.bound).length
-  const loaded = nodes.every(n => records[n.id]?.status || records[n.id]?.error)
-  // With nothing bound yet, default to 全部 so 接入管理 is reachable.
-  const filter = chosenFilter ?? (nodes.length && loaded && !bound ? "all" : "bound")
-  const unbound = nodes.filter(n => records[n.id]?.status && !records[n.id]?.status?.bound).length
-  // Nodes not read yet, or unreadable, are listed under 全部 only.
-  const matches = (n: Node, value = filter) => value === "all" || (value === "bound") === !!records[n.id]?.status?.bound && !!records[n.id]?.status
   const shown = nodes.filter(n => matches(n) && ((open && n.id === node) || n.id === managedNode || [n.name, n.group, ...(n.addresses ?? []).map(item => item.address), n.hostname].some(value => value?.toLocaleLowerCase().includes(query))))
   const online = nodes.filter(n => records[n.id]?.status?.online && !records[n.id]?.error).length
   const record = records[node]
@@ -430,13 +431,13 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
   const activeStatus = activeRecord?.status
   const activeWorking = activeStatus?.lifecycle?.scope === "all" && lifecycleActive(activeStatus.lifecycle) ? lifecycleLabels[activeStatus.lifecycle.status] ?? "卸载待确认" : ""
 
-  const moduleDetail = <div ref={detail} hidden={!!managementTarget} id="service-detail" tabIndex={-1} aria-label={`${activeNodeObj?.name ?? "节点"} · ${names[module]}配置`} className="focus:outline-none" data-testid="node-detail" data-node-id={node}>
+  const moduleDetail = <div ref={detail} hidden={!!managementTarget || record?.status?.bound === false} id="service-detail" tabIndex={-1} aria-label={`${activeNodeObj?.name ?? "节点"} · ${names[module]}配置`} className="focus:outline-none" data-testid="node-detail" data-node-id={node}>
       <ManagementDetail key={`${node}/${module}`} node={node} module={module} selectedName={activeNodeObj?.name ?? ""} record={record} refresh={refreshes[node] ?? noRefresh} defaultAddress={defaultHost(activeNodeObj)} notice={notices[node]} progress={progress[node]?.text} progressStatus={progress[node]?.status} progressAction={progress[node]?.action} alerts={alerts} onSubmitted={(operation, next) => submitted(node, operation, next)} onUncertain={request => rememberUncertain(node, request)} onOpenPm={port => { void openPm(port) }} pmOpening={pmOpening?.node === node && module === "pm" ? pmOpening : undefined} onDirtyChange={onDirtyChange} onNodeManagement={trigger => openNodeManagement(node, trigger)} enabled={enabled} settingsError={settingsError} reload={async (manual = false) => { await Promise.all([refreshSettings(), node ? refreshNode(node, true, manual) : Promise.resolve()]) }} />
     </div>
 
   return <section className="space-y-4">
     <div className="flex flex-wrap items-start justify-between gap-4">
-      <div><h1 className="text-xl font-semibold tracking-tight sm:text-2xl">节点服务管理</h1><p className="mt-1 text-sm text-muted-foreground">选择节点与服务模块，在右侧工作区查看和管理配置。</p></div>
+      <div><h1 className="text-xl font-semibold tracking-tight sm:text-2xl">节点服务管理</h1><p className="mt-1 text-sm text-muted-foreground">选择节点与服务模块，查看和管理配置。</p></div>
       <Button className="min-h-10" variant="outline" onClick={() => { void refreshSettings(); void refreshAll(true, open ? node : 0) }} disabled={nodes.length > 0 && nodes.every(n => records[n.id]?.loading)}><RefreshCw aria-hidden="true" />刷新全部</Button>
     </div>
     {enabled === false && <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/8 p-4"><p className="text-sm">服务管理尚未启用，现有监控不受影响。</p><Button variant="outline" disabled={enabling} onClick={async () => {
@@ -610,6 +611,7 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
             )}
 
             {managementTarget?.id === activeNodeObj.id && <div>{nodeManagement}</div>}
+            {!managementTarget && activeStatus && !activeStatus.bound && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-card p-4 shadow-xs"><p className="text-sm text-muted-foreground">节点尚未接入管理。</p><Button onClick={event => openNodeManagement(activeNodeObj.id, event.currentTarget)}>接入管理</Button></div>}
             {open && moduleDetail}
           </div>
         )}

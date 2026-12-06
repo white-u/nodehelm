@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Pencil, Plus, RotateCcw, Trash2 } from "lucide-react"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { useServiceConfirmation } from "./ServiceInteractions"
+import { HiddenForm, useServiceConfirmation } from "./ServiceInteractions"
 import { type ApplyIntent, type PmDraft, type PmPolicy, type PmUsage, type RootSnapshot, type Snapshot, type Status, pmAlerts, pmTrafficBars, type PmTrafficHour, type PmTrafficBar, gib, pmDraft, newPmDraft, pmPayload, pmSummary, pmAlarmChange, pmWarnChange, ipThresholdMax, ipThresholds, readManagement } from "./model"
 
 export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, uncertain, retrying, live, writable, busy, feedback, refreshing, onDirtyChange, run, submit, opening, alerts = true }: {
@@ -52,6 +52,8 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
     return () => cancelAnimationFrame(frame)
   }, [])
   const [form, setForm] = useState<PmDraft | null>(start.form)
+  // A closed drawer keeps its draft and any request the node is still running.
+  const [formHidden, setFormHidden] = useState(false)
   const [revision, setRevision] = useState(start.form ? view?.revision ?? "" : "")
   const [editing, setEditing] = useState(start.editing)
   const [initialForm, setInitialForm] = useState(start.form && !opening?.draft ? JSON.stringify(start.form) : "")
@@ -87,16 +89,27 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
     if (!next) return
     setEditing(!!item)
     setRevision(view?.revision ?? "")
-    setInitialForm(JSON.stringify(next)); setForm(next); setDraftNotice("")
+    setInitialForm(JSON.stringify(next)); setForm(next); setDraftNotice(""); setFormHidden(false)
   }
 
   async function edit(item?: PmPolicy, trigger?: HTMLElement) {
+    const same = form && editing === !!item && (!item || form.port === item.port)
+    if (same && formHidden) { formTrigger.current = trigger ?? null; setFormHidden(false); return }
     if (formBusy) return
-    if (form && editing === !!item && (!item || form.port === item.port)) { await closeForm(); return }
+    if (same) { await closeForm(); return }
     if (await discard(dirty)) { formTrigger.current = trigger ?? null; loadDraft(item) }
   }
   function restoreFocus() { if (formTrigger.current?.isConnected) formTrigger.current.focus({ preventScroll: true }) }
-  async function closeForm() { if (!formBusy && await discard(dirty)) { setForm(null); requestAnimationFrame(restoreFocus) } }
+  // Closing the drawer keeps an unsaved or submitted draft; only 取消 discards it.
+  function hideForm() {
+    if (formBusy || dirty) setFormHidden(true)
+    else setForm(null)
+    requestAnimationFrame(restoreFocus)
+  }
+  async function closeForm() {
+    if (formBusy) { hideForm(); return }
+    if (await discard(dirty)) { setForm(null); requestAnimationFrame(restoreFocus) }
+  }
   async function reloadDraft() {
     if (formBusy || !view || !form || !await confirm("重新载入最新配置将替换当前草稿，是否继续？", { label: "重新载入" })) return
     const latest = editing ? rules?.find(item => item.port === form.port) : undefined
@@ -106,13 +119,8 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
   }
 
   const editor = (
-    <Sheet open={form !== null} onOpenChange={nextOpen => { if (!nextOpen) void closeForm() }}>
-      <SheetContent
-        data-testid="pm-policy-editor"
-        showCloseButton={!formBusy}
-        onEscapeKeyDown={event => { if (formBusy) event.preventDefault() }}
-        onPointerDownOutside={event => { if (formBusy) event.preventDefault() }}
-      >
+    <Sheet open={form !== null && !formHidden} onOpenChange={nextOpen => { if (!nextOpen) hideForm() }}>
+      <SheetContent data-testid="pm-policy-editor">
         <SheetHeader>
           <SheetTitle>{form ? (editing ? `编辑 · ${rules?.find(rule => rule.port === form.port)?.name ?? form.port}` : "新增流量统计规则") : ""}</SheetTitle>
           <SheetDescription>节点：{node}</SheetDescription>
@@ -120,6 +128,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
         {form && (
           <>
             <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              {feedback}
               <form id="pm-policy-form" className="space-y-4" onSubmit={e => {
                 e.preventDefault()
                 if (!writable || formBusy || portUnavailable) return
@@ -146,7 +155,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
               </form>
             </div>
             <SheetFooter>
-              <Button type="button" variant="outline" disabled={formBusy} onClick={() => { void closeForm() }}>取消</Button>
+              <Button type="button" variant="outline" onClick={() => { void closeForm() }}>{formBusy ? "收起" : "取消"}</Button>
               <Button type="submit" form="pm-policy-form" disabled={!writable || formBusy || draftStale || portUnavailable}>保存并应用</Button>
             </SheetFooter>
           </>
@@ -156,7 +165,8 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
   )
 
   return <div className="space-y-4">
-    {!form && feedback}
+    {(!form || formHidden) && feedback}
+    {form && formHidden && <HiddenForm title={editing ? `编辑 ${rules?.find(rule => rule.port === form.port)?.name ?? form.port}` : "新增流量统计规则"} waiting={formBusy} onOpen={() => setFormHidden(false)} />}
     {draftNotice && <p role="status" className="text-sm">{draftNotice}</p>}
     <div className="space-y-3">
       {view?.blocked && <p className="text-sm text-destructive">流量统计状态需要在 VPS 核实。规则表确认已缺失时，可由 root 执行 python3 /opt/node-manager/pm.py repair --confirm-checkpoint-loss，从最近的持久检查点重建。</p>}
