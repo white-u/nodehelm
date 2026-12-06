@@ -211,7 +211,7 @@ function IntervalOption({ option, batch = false }: { option: ReturnType<typeof u
           value={option.typed}
           onChange={(e) => option.setTyped(e.target.value.replace(/\D/g, ""))}
           aria-label="上报间隔（秒）"
-          className="tnum h-8 w-20 bg-background text-right"
+          className="tnum h-8 w-20 bg-card text-right"
         />
         秒
       </span>
@@ -248,7 +248,7 @@ function IfaceOption({ option, batch = false }: { option: ReturnType<typeof useI
         placeholder={placeholder}
         spellCheck={false}
         aria-invalid={bad?.list === list}
-        className="bg-background font-mono text-xs"
+        className="bg-card font-mono text-xs"
       />
     </Field>
   )

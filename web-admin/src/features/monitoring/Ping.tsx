@@ -321,7 +321,7 @@ export function Ping({ nodes }: { nodes: Node[] }) {
               key={v}
               aria-pressed={view === v}
               onClick={() => setView(v)}
-              className={`rounded-md px-3 py-1 text-sm transition-colors ${view === v ? "bg-background font-medium shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+              className={`rounded-md px-3 py-1 text-sm transition-colors ${view === v ? "bg-card font-medium shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
             >
               {v === "task" ? "按监控" : "按节点"}
             </button>

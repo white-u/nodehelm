@@ -441,7 +441,7 @@ export function NodeForm({ node, nodes, initialTab = "basic", onClose, onSaved }
           <Tabs.Root value={tab} onValueChange={(value) => setTab(value as NodeTab)} className="space-y-5">
             <Tabs.List aria-label="节点设置" className="grid grid-cols-3 rounded-lg bg-muted p-1">
               {NODE_TABS.map(([key, label]) => (
-                <Tabs.Trigger key={key} value={key} className="min-h-9 rounded-md px-3 text-sm font-medium text-foreground/75 outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs">
+                <Tabs.Trigger key={key} value={key} className="min-h-9 rounded-md px-3 text-sm font-medium text-foreground/75 outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-xs">
                   {label}
                 </Tabs.Trigger>
               ))}

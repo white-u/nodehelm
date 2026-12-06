@@ -2,10 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { api, ApiError, type Node } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Activity, ArrowLeftRight, Box, RefreshCw, Search, Zap } from "lucide-react"
-
-const moduleIcons: Record<Module, typeof Zap> = { snell: Zap, sb: Box, fw: ArrowLeftRight, pm: Activity }
-import { ManagementDetail, NodeManagement } from "./ServiceDetail"
+import { RefreshCw, Search } from "lucide-react"
+import { ManagementDetail, NodeManagement, moduleIcons } from "./ServiceDetail"
 import { useServiceConfirmation } from "./ServiceInteractions"
 import { type ManualRefresh, type UncertainRequest, type FollowUp, type Module, type PmDraft, type Status, type NodeStatus, names, modules, moduleView, lifecycleActive, lifecycleLabels, defaultHost, readManagement, feedbackSeconds, requestObserved } from "./model"
 
@@ -419,7 +417,7 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
   return <section className="space-y-5">
     <div className="flex flex-wrap items-start justify-between gap-4">
       <div><h1 className="text-xl font-semibold tracking-tight sm:text-2xl">节点服务管理</h1><p className="mt-1.5 text-sm text-muted-foreground">选择节点中的模块，在下方查看和管理配置。</p></div>
-      <Button className="min-h-11 bg-card shadow-xs" variant="outline" onClick={() => { void refreshSettings(); void refreshAll(true, open ? node : 0) }} disabled={nodes.length > 0 && nodes.every(n => records[n.id]?.loading)}><RefreshCw aria-hidden="true" />刷新全部</Button>
+      <Button className="min-h-11" variant="outline" onClick={() => { void refreshSettings(); void refreshAll(true, open ? node : 0) }} disabled={nodes.length > 0 && nodes.every(n => records[n.id]?.loading)}><RefreshCw aria-hidden="true" />刷新全部</Button>
     </div>
     {enabled === false && <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/8 p-4"><p className="text-sm">服务管理尚未启用，现有监控不受影响。</p><Button variant="outline" disabled={enabling} onClick={async () => {
       if (enablingRequest.current) return
@@ -452,7 +450,7 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
             <div className="flex items-center gap-2.5"><span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dot}`} /><h3 className="min-w-0 break-words font-semibold tracking-tight">{n.name}</h3>{(tag || working) && <span className={`shrink-0 text-xs ${tag ? tagClass : "text-muted-foreground"}`}>{[tag, working].filter(Boolean).join(" · ")}</span>}</div>
             <p className="mt-0.5 break-all pl-4.5 text-xs tnum text-muted-foreground">{[n.group, n.addresses?.[0]?.address || n.hostname].filter(Boolean).join(" · ") || `节点 #${n.id}`}</p>
           </div>
-          const entries = status && !status.bound ? <Button variant="outline" className="bg-card" aria-expanded={managedNode === n.id} onClick={event => openNodeManagement(n.id, event.currentTarget)}>接入管理</Button> : <div className="grid grid-cols-2 gap-2 xl:grid-cols-4" aria-label={`${n.name}的模块`}>{modules.map(id => {
+          const entries = status && !status.bound ? <Button variant="outline" aria-expanded={managedNode === n.id} onClick={event => openNodeManagement(n.id, event.currentTarget)}>接入管理</Button> : <div className="grid grid-cols-2 gap-2 xl:grid-cols-4" aria-label={`${n.name}的模块`}>{modules.map(id => {
               const Icon = moduleIcons[id]
               const view = moduleView(status, id)
               const active = status?.operations?.some(o => o.module === id && ["queued", "delivered"].includes(o.status))

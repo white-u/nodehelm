@@ -535,12 +535,12 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
             <Globe /> 外部节点
           </Button>
           <span aria-hidden="true" className="mx-1 h-5 w-px bg-border" />
-          <Button variant="ghost" size="sm" disabled={editorBusy || formOpen} aria-pressed={listing === "starts"} className="aria-pressed:bg-background aria-pressed:shadow-sm"
+          <Button variant="ghost" size="sm" disabled={editorBusy || formOpen} aria-pressed={listing === "starts"} className="aria-pressed:bg-card aria-pressed:shadow-sm"
             onClick={() => { setSelected(null); setListing(listing === "starts" ? null : "starts") }}>
             <Radio /> 链路起点
           </Button>
           {(draft.ignored.length > 0 || listing === "ignored") && (
-            <Button variant="ghost" size="sm" disabled={editorBusy || formOpen} aria-pressed={listing === "ignored"} className="aria-pressed:bg-background aria-pressed:shadow-sm"
+            <Button variant="ghost" size="sm" disabled={editorBusy || formOpen} aria-pressed={listing === "ignored"} className="aria-pressed:bg-card aria-pressed:shadow-sm"
               onClick={() => { setSelected(null); setListing(listing === "ignored" ? null : "ignored") }}>
               <EyeOff /> 已忽略 {draft.ignored.length}
             </Button>
