@@ -211,7 +211,7 @@ pub(super) fn read_record(
     let table = asn::current();
     let target = address.parse().ok();
     let mut view = classify(table.as_deref(), &probes, reached, target, country);
-    let ip2region = geo::locate(&mut view.hops, target, table.as_deref());
+    let ip2region = geo::locate(&mut view, target, country, table.as_deref());
     Ok(Some(RecordView { ts, address, reached, error, ip2region, view }))
 }
 

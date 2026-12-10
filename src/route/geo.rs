@@ -1,7 +1,10 @@
-//! Approximate hop locations from ip2region's offline IPv4 XDB table, held
-//! while route tasks exist and refreshed monthly. IPv6 hops, which would need
-//! its 37 MB table, fall back to the address range's registered country from
-//! the ASN table. Looking up a trace never sends its addresses anywhere.
+//! Hop locations from ip2region's offline IPv4 XDB table, held while route
+//! tasks exist and refreshed monthly; IPv6 hops fall back to the address
+//! range's registered country from the ASN table. Registrations place an
+//! address, not its router, so a location contradicting the node's own
+//! country is left out for hops that answer from the node's site. The table's
+//! carrier names routers no network announces, for display only. Looking up a
+//! trace never sends its addresses anywhere.
 
 use std::fs::File;
 use std::io::Read;
@@ -15,7 +18,7 @@ use tokio::sync::Notify;
 use tracing::warn;
 
 use super::asn;
-use super::lines::{country_name, Hop};
+use super::lines::{country_name, renew_transit, Hop, View, STAGE_ORIGIN, STAGE_TRANSIT};
 use crate::{agent_ws::public, Shared};
 
 const DATA: &str = "https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data";
@@ -208,44 +211,65 @@ impl Xdb {
     }
 }
 
-fn location(text: &str) -> Option<String> {
-    // Country | Province | City | ISP | ISO code
-    let mut parts = Vec::new();
-    for raw in text.split('|').take(3) {
-        let name = raw.trim().trim_end_matches("特别行政区").trim_end_matches(['省', '市']);
-        if !matches!(name, "" | "0" | "内网IP" | "局域网")
-            && !name.eq_ignore_ascii_case("reserved")
-            && !parts.contains(&name)
-        {
-            parts.push(name);
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join(" · "))
+/// What ip2region, or the ASN table's registered country, says of one address.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Place {
+    /// `中国 · 湖北 · 武汉`, `美国 · Los Angeles`.
+    pub text: String,
+    /// ISO country code, with Hong Kong, Macao and Taiwan apart; empty when
+    /// unknown.
+    pub region: String,
+    /// 电信, 联通 or 移动 when ip2region names one.
+    pub carrier: Option<&'static str>,
+    pub cited: bool,
 }
 
-/// Fills each hop's `location` from its addresses, the target hop's from the
-/// address traced. Whether any came from ip2region, which then needs citing.
-pub(super) fn locate(hops: &mut [Hop], target: Option<IpAddr>, networks: Option<&asn::Table>) -> bool {
-    let database = current();
-    let mut cited = false;
-    for hop in hops {
-        let target = target.filter(|_| hop.kind == "target");
-        let ips = if target.is_some() { target.as_slice() } else { &hop.ips[..] };
-        let mut found: Vec<String> = Vec::new();
-        for &ip in ips {
-            if let Some((location, from_ip2region)) = place(database.as_deref(), networks, ip) {
-                cited |= from_ip2region;
-                found.push(location);
-            }
+/// Reads `Country|Province|City|ISP|ISO`.
+fn parse_place(text: &str) -> Option<Place> {
+    let fields: Vec<&str> = text.split('|').map(str::trim).collect();
+    let field = |i: usize| {
+        let name = fields.get(i).copied().unwrap_or("");
+        let name = name.trim_end_matches("特别行政区").trim_end_matches(['省', '市']);
+        (!matches!(name, "" | "0" | "内网IP" | "局域网") && !name.eq_ignore_ascii_case("reserved"))
+            .then_some(name)
+    };
+    let iso = field(4).unwrap_or("").to_ascii_uppercase();
+    let region = match field(1) {
+        Some("香港") => "HK".to_owned(),
+        Some("澳门") => "MO".to_owned(),
+        Some(p) if p.starts_with("台湾") => "TW".to_owned(),
+        _ if iso.len() == 2 && iso.bytes().all(|b| b.is_ascii_uppercase()) => iso.clone(),
+        _ => String::new(),
+    };
+    // Outside China the names are English: the country is put in Chinese
+    // and the state left out.
+    let parts: Vec<&str> = match (iso.as_str(), country_name(&iso)) {
+        ("CN", _) | (_, None) => [field(0), field(1), field(2)].into_iter().flatten().collect(),
+        (_, Some(country)) => [Some(country), field(2).or(field(1))].into_iter().flatten().collect(),
+    };
+    let mut text: Vec<&str> = Vec::new();
+    for part in parts {
+        if !text.contains(&part) {
+            text.push(part);
         }
-        found.sort_unstable();
-        found.dedup();
-        hop.location = found.join(" / ");
     }
-    cited
+    if text.is_empty() {
+        return None;
+    }
+    let isp = fields.get(3).copied().unwrap_or("");
+    let carrier = if isp.contains("联通") || isp.contains("网通") || isp.contains("CNC") {
+        Some("联通")
+    } else if isp.contains("电信") {
+        Some("电信")
+    } else if isp.contains("移动") || isp.contains("铁通") {
+        Some("移动")
+    } else {
+        None
+    };
+    Some(Place { text: text.join(" · "), region, carrier, cited: true })
 }
 
-fn place(database: Option<&Xdb>, networks: Option<&asn::Table>, ip: IpAddr) -> Option<(String, bool)> {
+fn place(database: Option<&Xdb>, networks: Option<&asn::Table>, ip: IpAddr) -> Option<Place> {
     let ip = ip.to_canonical();
     if !public(ip) {
         return None;
@@ -254,14 +278,96 @@ fn place(database: Option<&Xdb>, networks: Option<&asn::Table>, ip: IpAddr) -> O
         IpAddr::V4(ip) => database.and_then(|table| table.search(ip.octets())),
         IpAddr::V6(_) => None,
     };
-    if let Some(found) = text.and_then(location) {
-        return Some((found, true));
+    if let Some(found) = text.and_then(parse_place) {
+        return Some(found);
     }
     let (_, code) = networks?.lookup(ip)?;
     let code = std::str::from_utf8(&code).ok()?;
     let label =
         country_name(code).or_else(|| code.bytes().all(|b| b.is_ascii_uppercase()).then_some(code))?;
-    Some((label.to_owned(), false))
+    Some(Place { text: label.to_owned(), region: code.to_owned(), carrier: None, cited: false })
+}
+
+/// Fills in hop locations and names the hops no table could. Whether any
+/// location came from ip2region, which then needs citing.
+pub(super) fn locate(
+    view: &mut View,
+    target: Option<IpAddr>,
+    node_country: &str,
+    networks: Option<&asn::Table>,
+) -> bool {
+    let database = current();
+    annotate(view, target, node_country, |ip| place(database.as_deref(), networks, ip))
+}
+
+/// Which hops answer from the node's own site: those before the first clear
+/// rise in round trip. Registered locations name where an address belongs,
+/// not where its router stands, and a carrier's overseas routers commonly
+/// carry addresses registered at home.
+fn at_site(hops: &[Hop]) -> Vec<bool> {
+    let mut nearest: Option<f64> = None;
+    let mut left = false;
+    hops.iter()
+        .map(|hop| {
+            if let Some(best) = hop.best.filter(|_| !left && hop.kind != "internal" && hop.kind != "target") {
+                match nearest {
+                    // Half again as far and a couple of milliseconds more:
+                    // a link out of the site, not jitter or a slow router.
+                    Some(near) if best >= near * 1.5 && best - near >= 2.0 => left = true,
+                    _ => nearest = Some(nearest.map_or(best, |near| near.min(best))),
+                }
+            }
+            !left && hop.kind != "target"
+        })
+        .collect()
+}
+
+fn annotate(
+    view: &mut View,
+    target: Option<IpAddr>,
+    node_country: &str,
+    lookup: impl Fn(IpAddr) -> Option<Place>,
+) -> bool {
+    let home = node_country.to_ascii_uppercase();
+    let site = at_site(&view.hops);
+    let mut cited = false;
+    let mut left_origin = false;
+    for (hop, at_site) in view.hops.iter_mut().zip(site) {
+        let target = target.filter(|_| hop.kind == "target");
+        let ips = if target.is_some() { target.as_slice() } else { &hop.ips[..] };
+        let places: Vec<Place> = ips.iter().filter_map(|&ip| lookup(ip)).collect();
+        // At the node's site, a location in another country is the address's
+        // registration, not the router's.
+        let plausible = |p: &&Place| !at_site || home.is_empty() || p.region.is_empty() || p.region == home;
+        let mut found: Vec<&str> = places.iter().filter(plausible).map(|p| p.text.as_str()).collect();
+        cited |= places.iter().filter(plausible).any(|p| p.cited);
+        found.sort_unstable();
+        found.dedup();
+        hop.location = found.join(" / ");
+
+        if hop.kind == "unknown" {
+            match places.iter().find_map(|p| p.carrier.map(|c| (c, p))) {
+                // A Chinese carrier's router at the node's site or outside the
+                // mainland is its international network.
+                Some((carrier, p)) if at_site || p.region != "CN" => {
+                    hop.kind = "transit";
+                    hop.title = format!("中国{carrier}国际");
+                    left_origin = true;
+                }
+                Some((carrier, _)) => hop.title = format!("中国{carrier}"),
+                None if at_site && hop.stage == STAGE_ORIGIN && !left_origin => {
+                    hop.kind = if hop.ttl == 1 { "gateway" } else { "origin" };
+                    hop.title = if hop.ttl == 1 { "机房网关".into() } else { "机房网络".into() };
+                }
+                None => {}
+            }
+        }
+        if left_origin && hop.stage == STAGE_ORIGIN {
+            hop.stage = STAGE_TRANSIT;
+        }
+    }
+    renew_transit(view);
+    cited
 }
 
 #[cfg(test)]
@@ -295,7 +401,10 @@ mod tests {
         let ip = [220, 202, 13, 197];
         let (data, entry) = one_address(ip);
         let database = Xdb::parse(data.clone()).unwrap();
-        assert_eq!(database.search(ip).and_then(location).as_deref(), Some("中国 · 湖北 · 武汉"));
+        assert_eq!(
+            database.search(ip).and_then(parse_place).map(|p| p.text).as_deref(),
+            Some("中国 · 湖北 · 武汉")
+        );
         assert!(database.search([220, 202, 13, 198]).is_none());
         let mut corrupt = data.clone();
         corrupt[entry + 4..entry + 8].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -307,13 +416,83 @@ mod tests {
     }
 
     #[test]
-    fn summarizes_city_or_region_without_placeholders() {
-        assert_eq!(location("中国|湖北省|武汉市|联通|CN").as_deref(), Some("中国 · 湖北 · 武汉"));
-        assert_eq!(location("中国|北京市|北京市|联通|CN").as_deref(), Some("中国 · 北京"));
-        assert_eq!(location("中国|香港特别行政区|0|联通|CN").as_deref(), Some("中国 · 香港"));
-        assert_eq!(location("0|0|0|0|00"), None);
-        assert_eq!(location("Reserved|Reserved|Reserved|0|0"), None);
-        assert_eq!(location("内网IP|局域网|0|0|0"), None);
+    fn reads_location_region_and_carrier() {
+        let text = |t: &str| parse_place(t).map(|p| p.text);
+        assert_eq!(text("中国|湖北省|武汉市|联通|CN").as_deref(), Some("中国 · 湖北 · 武汉"));
+        assert_eq!(text("中国|北京市|北京市|联通|CN").as_deref(), Some("中国 · 北京"));
+        assert_eq!(text("United States|California|Los Angeles|0|US").as_deref(), Some("美国 · Los Angeles"));
+        assert_eq!(text("0|0|0|0|00"), None);
+        assert_eq!(text("Reserved|Reserved|Reserved|0|0"), None);
+        assert_eq!(text("内网IP|局域网|0|0|0"), None);
+        let hk = parse_place("中国|香港特别行政区|0|联通|CN").unwrap();
+        assert_eq!((hk.text.as_str(), hk.region.as_str(), hk.carrier), ("中国 · 香港", "HK", Some("联通")));
+        assert_eq!(parse_place("中国|北京市|北京市|CNC集团|CN").unwrap().carrier, Some("联通"));
+        assert_eq!(parse_place("United States|California|Los Angeles|0|US").unwrap().carrier, None);
+    }
+
+    /// A Los Angeles node to Hubei Unicom, as traced: the carrier's routers
+    /// are announced by nobody, and the first two are registered in Beijing
+    /// though they answer in under a millisecond.
+    #[test]
+    fn unannounced_carrier_routers_are_named_and_misplaced_ones_left_unplaced() {
+        use super::super::lines::{classify, Probe, UNNAMED};
+        let table = asn::from_text(
+            "219.158.27.0\t219.158.47.255\t4837\tCN\tCHINA169-Backbone - CHINA UNICOM China169 Backbone\n\
+             220.202.0.0\t220.202.63.255\t4837\tCN\tCHINA169-Backbone - CHINA UNICOM China169 Backbone\n",
+        );
+        let hop = |ip: &str, best: Option<f64>| Probe {
+            ips: if ip.is_empty() { vec![] } else { vec![ip.parse().unwrap()] },
+            sent: 3,
+            recv: if best.is_some() { 3 } else { 0 },
+            best,
+            avg: best,
+        };
+        let probes = [
+            hop("203.0.113.1", Some(0.1)),
+            hop("203.0.113.2", Some(0.5)),
+            hop("", None),
+            hop("118.26.151.30", Some(0.6)),
+            hop("162.219.85.173", Some(137.0)),
+            hop("210.14.165.33", Some(131.5)),
+            hop("210.78.7.42", Some(164.7)),
+            hop("219.158.45.65", Some(140.1)),
+            hop("220.202.21.230", Some(145.8)),
+            hop("220.202.13.197", Some(146.0)),
+        ];
+        let target = Some("220.202.13.197".parse().unwrap());
+        let mut view = classify(Some(&table), &probes, true, target, "US");
+        assert_eq!(view.hops[0].title, UNNAMED);
+        let lookup = |ip: IpAddr| {
+            let text = match ip.to_string().as_str() {
+                "203.0.113.1" | "203.0.113.2" => "United States|California|Los Angeles|0|US",
+                "118.26.151.30" => "中国|北京市|北京市|联通|CN",
+                "162.219.85.173" => "中国|香港特别行政区|0|联通|CN",
+                "210.14.165.33" => "中国|北京市|北京市|CNC集团|CN",
+                "210.78.7.42" => "中国|上海市|上海市|CNC集团|CN",
+                "219.158.45.65" => "中国|北京市|北京市|联通|CN",
+                _ => "中国|湖北省|武汉市|联通|CN",
+            };
+            parse_place(text)
+        };
+        assert!(annotate(&mut view, target, "US", lookup));
+        let shown: Vec<(&str, &str, u8)> =
+            view.hops.iter().map(|h| (h.title.as_str(), h.location.as_str(), h.stage)).collect();
+        assert_eq!(
+            shown[..8],
+            [
+                ("机房网关", "美国 · Los Angeles", STAGE_ORIGIN),
+                ("机房网络", "美国 · Los Angeles", STAGE_ORIGIN),
+                ("", "", STAGE_ORIGIN),
+                ("中国联通国际", "", STAGE_TRANSIT),
+                ("中国联通国际", "中国 · 香港", STAGE_TRANSIT),
+                ("中国联通", "中国 · 北京", STAGE_TRANSIT),
+                ("中国联通", "中国 · 上海", STAGE_TRANSIT),
+                ("中国联通", "中国 · 北京", 3),
+            ]
+        );
+        assert_eq!(view.via, "中国联通国际");
+        assert_eq!(view.chain[1].label, "中国联通国际");
+        assert_eq!(view.line.as_ref().map(|l| l.tier.name), Some("4837"), "naming does not rate");
     }
 
     #[test]
@@ -322,7 +501,8 @@ mod tests {
             "1.0.0.0\t1.0.0.255\t13335\tAU\tCloudflare\n\
              1.0.1.0\t1.0.1.255\t13335\tSG\tCloudflare\n",
         );
-        assert_eq!(place(None, Some(&table), "1.0.1.1".parse().unwrap()), Some(("新加坡".into(), false)));
+        let found = place(None, Some(&table), "1.0.1.1".parse().unwrap()).unwrap();
+        assert_eq!((found.text.as_str(), found.region.as_str(), found.cited), ("新加坡", "SG", false));
         assert_eq!(place(None, Some(&table), "10.1.0.1".parse().unwrap()), None);
     }
 }

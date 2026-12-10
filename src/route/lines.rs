@@ -105,6 +105,9 @@ pub struct View {
     pub evidence_asns: Vec<Option<u32>>,
 }
 
+/// The title of a public hop no table names.
+pub const UNNAMED: &str = "—";
+
 pub const STAGE_ORIGIN: u8 = 1;
 pub const STAGE_TRANSIT: u8 = 2;
 pub const STAGE_ENTRY: u8 = 3;
@@ -527,7 +530,7 @@ pub fn classify(
             }
             seen_public = true;
         } else {
-            hop.title = "未知网络".into();
+            hop.title = UNNAMED.into();
             seen_public = true;
         }
         hop.stage = stage;
@@ -552,36 +555,7 @@ pub fn classify(
         warn: None,
         dim: false,
     }];
-    let mut transit: Vec<String> = Vec::new();
-    let mut transit_warn: Option<String> = None;
-    for hop in hops.iter().filter(|h| h.kind == "transit") {
-        if !transit.contains(&hop.title) {
-            transit.push(hop.title.clone());
-        }
-    }
-    for hop in hops.iter().filter(|h| matches!(h.stage, STAGE_ORIGIN | STAGE_TRANSIT)) {
-        match hop.warn.as_deref() {
-            Some("易拥堵") => transit_warn = Some("易拥堵".into()),
-            Some(_) if transit_warn.is_none() => transit_warn = Some("绕路".into()),
-            _ => {}
-        }
-    }
-    let via = match transit.len() {
-        0 => String::new(),
-        1 | 2 => transit.join(" · "),
-        _ => format!("{} · {} 等", transit[0], transit[1]),
-    };
-    if !via.is_empty() {
-        chain.push(Step {
-            stage: STAGE_TRANSIT,
-            label: via.clone(),
-            tier: None,
-            warn: transit_warn,
-            dim: false,
-        });
-    } else if let Some(warn) = transit_warn {
-        chain[0].warn = Some(warn);
-    }
+    let via = transit(&hops, &mut chain);
     if let Some(line) = &line {
         chain.push(Step {
             stage: STAGE_ENTRY,
@@ -628,6 +602,44 @@ pub fn classify(
         })
         .collect();
     View { chain, hops, line, via, evidence_asns }
+}
+
+/// Names the transit networks and adds their step after the origin's, or
+/// puts their warning on the origin when none is named.
+fn transit(hops: &[Hop], chain: &mut Vec<Step>) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    let mut warn: Option<String> = None;
+    for hop in hops.iter().filter(|h| h.kind == "transit") {
+        if !names.contains(&hop.title.as_str()) {
+            names.push(&hop.title);
+        }
+    }
+    for hop in hops.iter().filter(|h| matches!(h.stage, STAGE_ORIGIN | STAGE_TRANSIT)) {
+        match hop.warn.as_deref() {
+            Some("易拥堵") => warn = Some("易拥堵".into()),
+            Some(_) if warn.is_none() => warn = Some("绕路".into()),
+            _ => {}
+        }
+    }
+    let via = match names.len() {
+        0 => String::new(),
+        1 | 2 => names.join(" · "),
+        _ => format!("{} · {} 等", names[0], names[1]),
+    };
+    if !via.is_empty() {
+        chain.insert(1, Step { stage: STAGE_TRANSIT, label: via.clone(), tier: None, warn, dim: false });
+    } else if let Some(warn) = warn {
+        chain[0].warn = Some(warn);
+    }
+    via
+}
+
+/// Names the transit again once [`geo`](super::geo) has named hops the
+/// tables could not.
+pub(super) fn renew_transit(view: &mut View) {
+    view.chain.retain(|s| s.stage != STAGE_TRANSIT);
+    view.chain[0].warn = None;
+    view.via = transit(&view.hops, &mut view.chain);
 }
 
 #[cfg(test)]
@@ -774,7 +786,7 @@ mod tests {
         ];
         let v = classify(Some(&t), &probes, true, "1.1.1.1".parse().ok(), "SG");
         assert_eq!(v.line, None);
-        assert_eq!(v.hops[2].title, "未知网络", "an IX address announced by nobody");
+        assert_eq!(v.hops[2].title, UNNAMED, "an IX address announced by nobody");
         assert_eq!((v.hops[3].kind, v.hops[3].stage), ("network", 6));
         assert_eq!((v.hops[4].kind, v.hops[4].title.as_str()), ("target", "已到达"));
         let labels: Vec<_> = v.chain.iter().map(|s| s.label.as_str()).collect();
