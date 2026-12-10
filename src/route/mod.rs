@@ -57,7 +57,8 @@ pub fn ensure(c: &Connection) -> Result<()> {
            interval INTEGER NOT NULL DEFAULT 1800,
            auto_join INTEGER NOT NULL DEFAULT 0,
            notify INTEGER NOT NULL DEFAULT 1,
-           sort INTEGER NOT NULL DEFAULT 0);
+           sort INTEGER NOT NULL DEFAULT 0,
+           revision INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE IF NOT EXISTS route_node (
            task_id INTEGER NOT NULL REFERENCES route_task(id) ON DELETE CASCADE,
            node_id INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
@@ -81,6 +82,7 @@ pub fn ensure(c: &Connection) -> Result<()> {
            signature TEXT NOT NULL DEFAULT '',
            error TEXT NOT NULL DEFAULT '',
            manual INTEGER NOT NULL DEFAULT 0,
+           revision INTEGER NOT NULL DEFAULT 0,
            PRIMARY KEY (node_id, task_id, ts)) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS route_record_by_task ON route_record(task_id);
          CREATE INDEX IF NOT EXISTS route_record_by_path ON route_record(path);
@@ -93,6 +95,7 @@ pub fn ensure(c: &Connection) -> Result<()> {
            pending TEXT NOT NULL DEFAULT '', pending_summary TEXT NOT NULL DEFAULT '',
            pending_count INTEGER NOT NULL DEFAULT 0, pending_ts INTEGER NOT NULL DEFAULT 0,
            changed INTEGER NOT NULL DEFAULT 0,
+           observations TEXT NOT NULL DEFAULT '',
            PRIMARY KEY (node_id, task_id));
          CREATE TABLE IF NOT EXISTS route_change (
            node_id INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
@@ -100,8 +103,24 @@ pub fn ensure(c: &Connection) -> Result<()> {
            ts INTEGER NOT NULL,
            kind TEXT NOT NULL,
            before TEXT NOT NULL, after TEXT NOT NULL,
+           revision INTEGER NOT NULL DEFAULT 0,
            PRIMARY KEY (node_id, task_id, ts));",
     )?;
+    for (table, name, definition) in [
+        ("route_task", "revision", "INTEGER NOT NULL DEFAULT 0"),
+        ("route_record", "revision", "INTEGER NOT NULL DEFAULT 0"),
+        ("route_change", "revision", "INTEGER NOT NULL DEFAULT 0"),
+        ("route_state", "observations", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        let exists: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+            params![table, name],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            c.execute(&format!("ALTER TABLE {table} ADD COLUMN {name} {definition}"), [])?;
+        }
+    }
     Ok(())
 }
 
@@ -170,19 +189,18 @@ pub fn save_task(db: &Db, t: &RouteTask) -> Result<i64> {
     let mut conn = db.conn();
     let tx = conn.transaction()?;
     let id = if t.id > 0 {
+        tx.execute(
+            "DELETE FROM route_state WHERE task_id=?1 AND (SELECT target FROM route_task WHERE id=?1) != ?2",
+            params![t.id, t.target],
+        )?;
         let updated = tx.execute(
-            "UPDATE route_task SET name=?2, target=?3, interval=?4, auto_join=?5, notify=?6 WHERE id=?1",
+            "UPDATE route_task SET name=?2, target=?3, interval=?4, auto_join=?5, notify=?6,
+                    revision=revision+(target != ?3) WHERE id=?1",
             params![t.id, t.name, t.target, t.interval, t.auto_join, t.notify],
         )?;
         if updated == 0 {
             refuse!("路由任务不存在，可能已被删除");
         }
-        // A new target is a new route: what was judged on the old one says
-        // nothing about it.
-        tx.execute(
-            "DELETE FROM route_state WHERE task_id=?1 AND (SELECT target FROM route_task WHERE id=?1) != ?2",
-            params![t.id, t.target],
-        )?;
         t.id
     } else {
         tx.execute(
@@ -292,11 +310,12 @@ pub fn join_new_node(tx: &rusqlite::Transaction, node: i64) -> Result<()> {
 pub fn tasks_for(db: &Db, node: i64) -> Result<Vec<serde_json::Value>> {
     let conn = db.conn();
     let mut stmt = conn.prepare(
-        "SELECT t.id, t.target, t.interval FROM route_task t
+        "SELECT t.id, t.target, t.interval, t.revision FROM route_task t
          JOIN route_node n ON n.task_id = t.id WHERE n.node_id = ?1 ORDER BY t.id",
     )?;
     let rows = stmt.query_map([node], |r| {
-        Ok(json!({"id": r.get::<_, i64>(0)?, "target": r.get::<_, String>(1)?, "interval": r.get::<_, i64>(2)?}))
+        Ok(json!({"id": r.get::<_, i64>(0)?, "target": r.get::<_, String>(1)?,
+                  "interval": r.get::<_, i64>(2)?, "revision": r.get::<_, i64>(3)?}))
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -306,6 +325,8 @@ pub fn tasks_for(db: &Db, node: i64) -> Result<Vec<serde_json::Value>> {
 #[derive(Deserialize, Debug)]
 pub struct Incoming {
     pub task_id: i64,
+    #[serde(default)]
+    pub revision: i64,
     #[serde(default)]
     pub address: Option<IpAddr>,
     #[serde(default)]
@@ -379,16 +400,16 @@ pub fn record(app: &App, node: i64, trace: Incoming, ts: i64) -> Result<()> {
     let table = asn::current();
     let note = {
         let mut conn = app.db.conn();
-        let task: Option<(String, bool)> = conn
+        let task: Option<(String, bool, i64)> = conn
             .query_row(
-                "SELECT t.name, t.notify FROM route_task t JOIN route_node n ON n.task_id = t.id
-                 WHERE t.id=?1 AND n.node_id=?2",
-                params![trace.task_id, node],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                "SELECT t.name, t.notify, t.interval FROM route_task t JOIN route_node n ON n.task_id = t.id
+                 WHERE t.id=?1 AND n.node_id=?2 AND t.revision=?3",
+                params![trace.task_id, node, trace.revision],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        // Unassigned since the agent started it.
-        let Some((task_name, notify)) = task else { return Ok(()) };
+        // The assignment or its target changed while this trace was in flight.
+        let Some((task_name, notify, interval)) = task else { return Ok(()) };
         let (node_name, country) = node_facts(&conn, node)?;
         let probes: Vec<Probe> = trace
             .hops
@@ -411,8 +432,8 @@ pub fn record(app: &App, node: i64, trace: Incoming, ts: i64) -> Result<()> {
         let path: i64 = tx.query_row("SELECT id FROM route_path WHERE hops=?1", [&hops], |r| r.get(0))?;
         tx.execute(
             "INSERT OR REPLACE INTO route_record
-               (node_id, task_id, ts, path, address, reached, stats, signature, error, manual)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+               (node_id, task_id, ts, path, address, reached, stats, signature, error, manual, revision)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
                 node,
                 trace.task_id,
@@ -424,6 +445,7 @@ pub fn record(app: &App, node: i64, trace: Incoming, ts: i64) -> Result<()> {
                 signature,
                 trace.error.as_deref().unwrap_or(""),
                 trace.manual,
+                trace.revision,
             ],
         )?;
         let change = if signature.is_empty() {
@@ -431,12 +453,12 @@ pub fn record(app: &App, node: i64, trace: Incoming, ts: i64) -> Result<()> {
         } else {
             watch::observe(
                 &tx,
-                node,
-                trace.task_id,
+                (node, trace.task_id, trace.revision),
                 ts,
+                interval,
                 &signature,
                 trace.reached,
-                &watch::Summary::of(&view),
+                &view,
             )?
         };
         tx.commit()?;
@@ -483,6 +505,7 @@ fn read_record(
         .query_row(
             "SELECT r.ts, r.address, r.reached, r.stats, r.error, r.manual, p.hops
              FROM route_record r JOIN route_path p ON p.id = r.path
+             JOIN route_task t ON t.id=r.task_id AND t.revision=r.revision
              WHERE r.node_id=?1 AND r.task_id=?2 AND (?3 IS NULL OR r.ts=?3)
              ORDER BY r.ts DESC LIMIT 1",
             params![node, task, ts],
@@ -521,7 +544,9 @@ struct ChangeView {
 
 fn changes(conn: &Connection, node: i64, task: i64) -> Result<Vec<ChangeView>> {
     let mut stmt = conn.prepare(
-        "SELECT ts, kind, before, after FROM route_change WHERE node_id=?1 AND task_id=?2 ORDER BY ts DESC LIMIT 50",
+        "SELECT c.ts, c.kind, c.before, c.after FROM route_change c
+         JOIN route_task t ON t.id=c.task_id AND t.revision=c.revision
+         WHERE c.node_id=?1 AND c.task_id=?2 ORDER BY c.ts DESC LIMIT 50",
     )?;
     let mut list: Vec<ChangeView> = stmt
         .query_map(params![node, task], |r| {

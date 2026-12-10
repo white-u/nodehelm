@@ -29,6 +29,8 @@ use tokio_tungstenite::tungstenite::Message;
 pub struct RouteTask {
     pub id: i64,
     pub target: String,
+    #[serde(default)]
+    pub revision: i64,
     /// Seconds between traces.
     pub interval: u64,
 }
@@ -559,6 +561,7 @@ async fn run(gate: &Semaphore, tx: &mpsc::Sender<Message>, task: &RouteTask, man
     let mut params = serde_json::to_value(&trace).unwrap_or_default();
     if let Some(fields) = params.as_object_mut() {
         fields.insert("task_id".into(), task.id.into());
+        fields.insert("revision".into(), task.revision.into());
         fields.insert("manual".into(), manual.into());
         fields.insert("took_ms".into(), (started.elapsed().as_millis() as u64).into());
     }

@@ -88,6 +88,8 @@ pub struct View {
     /// judged on. Empty without an ASN table.
     #[serde(skip)]
     pub networks: Vec<u32>,
+    #[serde(skip)]
+    pub evidence_asns: Vec<Option<u32>>,
 }
 
 impl View {
@@ -127,13 +129,14 @@ impl Carrier {
 
 /// Router addresses the table gets wrong or leaves out, by prefix.
 const PREFIXES: &[(&str, u8, u32)] = &[
-    ("59.43.0.0", 16, 4809),    // CN2 backbone, unannounced
-    ("202.97.0.0", 16, 4134),   // 163 backbone
-    ("219.158.0.0", 16, 4837),  // China169 backbone
-    ("218.105.0.0", 16, 9929),  // CUII (9929)
-    ("223.118.0.0", 15, 58453), // CMI
-    ("223.120.0.0", 15, 58453), // CMI
-    ("221.183.0.0", 16, 9808),  // CMNET backbone
+    ("59.43.0.0", 16, 4809),      // CN2 backbone, unannounced
+    ("202.97.0.0", 17, 4134),     // 163 backbone; the upper half includes China Unicom
+    ("219.158.0.0", 16, 4837),    // China169 backbone
+    ("218.105.0.0", 16, 9929),    // CUII (9929)
+    ("223.118.0.0", 15, 58453),   // CMI
+    ("223.120.0.0", 17, 58453),   // CMI
+    ("223.120.128.0", 17, 58807), // CMIN2
+    ("221.183.0.0", 16, 9808),    // CMNET backbone
 ];
 
 fn by_prefix(ip: IpAddr) -> Option<u32> {
@@ -144,10 +147,6 @@ fn by_prefix(ip: IpAddr) -> Option<u32> {
         let mask = u32::MAX << (32 - len);
         (n & mask == net & mask).then_some(asn)
     })
-}
-
-fn in_prefix(ip: &IpAddr, net: [u8; 2]) -> bool {
-    matches!(ip, IpAddr::V4(v4) if v4.octets()[..2] == net)
 }
 
 /// Short names for networks whose registered descriptions say little to a
@@ -250,29 +249,32 @@ fn backbone(asn: u32) -> Option<&'static str> {
     }
 }
 
-/// The line, from every hop: China Telecom's by its two backbones' addresses,
-/// the others by the networks crossed.
-fn line_of(carrier: Carrier, hops: &[(Option<u32>, &Probe)]) -> Line {
-    let has = |asn: u32| hops.iter().any(|(a, _)| *a == Some(asn));
-    let has_net = |net: [u8; 2]| hops.iter().any(|(_, p)| p.ips.iter().any(|ip| in_prefix(ip, net)));
+pub(super) fn rates_line(asn: u32) -> bool {
+    backbone(asn).is_some() || matches!(asn, 58453 | 58807)
+}
+
+/// Assigns a tier only when a backbone or international network identifies it.
+fn line_of(carrier: Carrier, asns: &[Option<u32>]) -> Option<Line> {
+    let has = |asn| asns.contains(&Some(asn));
     let tier = match carrier {
         Carrier::Telecom => {
-            let cn2 = has_net([59, 43]) || has(4809);
-            let plain = has_net([202, 97]);
+            let cn2 = has(4809);
+            let plain = has(4134);
             match (cn2, plain) {
                 (true, false) => Tier { level: "premium", name: "CN2 GIA" },
                 (true, true) => Tier { level: "opt", name: "CN2 GT" },
-                _ => Tier { level: "plain", name: "163" },
+                (false, true) => Tier { level: "plain", name: "163" },
+                (false, false) => return None,
             }
         }
         Carrier::Unicom if has(9929) => Tier { level: "premium", name: "9929" },
-        Carrier::Unicom if has(10099) => Tier { level: "premium", name: "CUG" },
-        Carrier::Unicom => Tier { level: "plain", name: "4837" },
+        Carrier::Unicom if has(4837) => Tier { level: "plain", name: "4837" },
         Carrier::Mobile if has(58807) => Tier { level: "premium", name: "CMIN2" },
         Carrier::Mobile if has(58453) => Tier { level: "opt", name: "CMI" },
-        Carrier::Mobile => Tier { level: "plain", name: "CMNET" },
+        Carrier::Mobile if has(9808) => Tier { level: "plain", name: "CMNET" },
+        _ => return None,
     };
-    Line { carrier: carrier.word(), tier }
+    Some(Line { carrier: carrier.word(), tier })
 }
 
 /// A short display name: the table's description less its handle and legal
@@ -390,7 +392,7 @@ pub fn classify(
         if !public(ip) {
             return None;
         }
-        by_prefix(ip).or_else(|| table?.lookup(ip))
+        table.and_then(|t| t.lookup(ip)).map(|(asn, _)| asn).or_else(|| by_prefix(ip))
     };
     let description = |asn: u32| table.and_then(|t| t.describe(asn)).map_or("", |(_, d)| d);
 
@@ -410,27 +412,27 @@ pub fn classify(
     }
     let origin = asns.iter().flatten().next().copied();
     let target_asn = target.and_then(lookup);
-    let entry = asns.iter().position(|a| a.is_some_and(|a| carrier(a, description(a)).is_some()));
-    let line = entry.map(|i| {
-        let asn = asns[i].unwrap_or_default();
-        let paired: Vec<_> = asns.iter().copied().zip(probes).collect();
-        line_of(carrier(asn, description(asn)).unwrap_or(Carrier::Telecom), &paired)
-    });
-    // The entry stage runs on through the carrier's international network.
-    let entry_end = entry.map(|i| {
-        let asn = asns[i].unwrap_or_default();
-        if !international(asn) {
-            return i;
-        }
-        let mut end = i;
-        for (j, a) in asns.iter().enumerate().skip(i + 1) {
-            match a {
-                Some(a) if *a == asn => end = j,
-                Some(_) => break,
-                None => {}
-            }
-        }
-        end
+    let into_china = !node_country.is_empty()
+        && node_country != "CN"
+        && target.and_then(|ip| table?.lookup(ip)).is_some_and(|(_, mainland)| mainland);
+    let domestic = |asn| (!international(asn)).then(|| carrier(asn, description(asn))).flatten();
+    let entry_carrier = into_china
+        .then(|| {
+            asns.iter().zip(probes).enumerate().find_map(|(i, (asn, probe))| {
+                let (_, mainland) = table?.lookup(*probe.ips.first()?)?;
+                mainland.then(|| Some((i, domestic((*asn)?)?))).flatten()
+            })
+        })
+        .flatten();
+    let entry = entry_carrier.map(|(i, _)| i);
+    let line = entry_carrier.and_then(|(i, network)| {
+        // The entry carrier can hand off to another mainland backbone nearer
+        // the destination. Only its own contiguous portion rates the entry.
+        let end = asns[i + 1..]
+            .iter()
+            .position(|asn| asn.and_then(domestic).is_some_and(|other| other != network))
+            .map_or(asns.len(), |j| i + 1 + j);
+        line_of(network, &asns[..end])
     });
     let last = probes.len().checked_sub(1);
     let detours = asian(node_country) && entry.is_some();
@@ -482,14 +484,12 @@ pub fn classify(
                 if entry.is_some() && CONGESTED.contains(&asn) {
                     hop.warn = Some("易拥堵".into());
                 }
-            } else if entry_end.is_some_and(|end| i <= end) {
+            } else if Some(i) == entry {
                 stage = STAGE_ENTRY;
                 hop.kind = "entry";
                 hop.title = name(table, asn);
                 hop.sub = format!("AS{asn}");
-                if Some(i) == entry {
-                    hop.tier = line.as_ref().map(|l| l.tier.clone());
-                }
+                hop.tier = line.as_ref().map(|l| l.tier.clone());
             } else {
                 stage = STAGE_BACKBONE;
                 match backbone(asn) {
@@ -613,7 +613,15 @@ pub fn classify(
         dim: reach.is_none(),
     });
 
-    View { chain, hops, line, via, networks }
+    let evidence_asns = asns
+        .iter()
+        .zip(&hops)
+        .map(|(asn, hop)| match hop.kind {
+            "target" | "internal" => Some(0),
+            _ => *asn,
+        })
+        .collect();
+    View { chain, hops, line, via, networks, evidence_asns }
 }
 
 #[cfg(test)]
@@ -642,7 +650,14 @@ mod tests {
              172.64.0.0\t172.71.255.255\t13335\tUS\tCLOUDFLARENET - Cloudflare, Inc.\n\
              180.178.64.0\t180.178.95.255\t44356\tGB\tEPSILON Epsilon Telecommunications Ltd\n\
              184.104.0.0\t184.105.255.255\t6939\tUS\tHURRICANE - Hurricane Electric LLC\n\
+             59.43.0.0\t59.43.255.255\t4809\tCN\tChina Telecom CN2\n\
+             202.96.209.0\t202.96.209.255\t4134\tCN\tCHINANET-BACKBONE\n\
+             202.97.0.0\t202.97.127.255\t4134\tCN\tCHINANET-BACKBONE\n\
+             202.97.192.0\t202.97.255.255\t4837\tCN\tCHINA169-Backbone\n\
              211.136.0.0\t211.136.127.255\t24400\tCN\tCMNET-V4shanghai-AS-AP - Shanghai Mobile Communications Co.,Ltd.\n\
+             221.183.0.0\t221.183.255.255\t9808\tCN\tChina Mobile\n\
+             223.119.8.0\t223.119.11.255\t58807\tHK\tCMI Network II\n\
+             43.252.84.0\t43.252.87.255\t10099\tHK\tChina Unicom Global\n\
              222.68.0.0\t222.68.255.255\t4811\tCN\tCHINANET-SHANGHAI-MAN - China Telecom (Group)\n\
              1.1.1.0\t1.1.1.255\t13335\tUS\tCLOUDFLARENET - Cloudflare, Inc.\n",
         )
@@ -686,7 +701,7 @@ mod tests {
             p(&["59.43.248.13"], Some(2.0)),
             p(&["101.95.207.226"], Some(30.0)),
         ];
-        let v = classify(Some(&t), &gia, false, None, "SG");
+        let v = classify(Some(&t), &gia, false, "202.96.209.133".parse().ok(), "SG");
         assert_eq!(v.line.as_ref().map(|l| (l.tier.name, l.tier.level)), Some(("CN2 GIA", "premium")));
         assert_eq!(
             (v.hops[2].kind, v.hops[2].title.as_str(), v.hops[2].sub.as_str()),
@@ -697,12 +712,12 @@ mod tests {
             p(&["202.97.81.73"], Some(50.0)),
             p(&["59.43.46.81"], Some(55.0)),
         ];
-        let v = classify(Some(&t), &gt, false, None, "SG");
+        let v = classify(Some(&t), &gt, false, "202.96.209.133".parse().ok(), "SG");
         assert_eq!(v.line.map(|l| l.tier.name), Some("CN2 GT"));
     }
 
     #[test]
-    fn cmi_runs_through_the_entry_stage_and_internal_hops_say_so() {
+    fn cmi_is_international_transit_before_the_domestic_backbone() {
         let t = table();
         let probes = vec![
             p(&["103.99.12.1"], Some(0.2)),
@@ -713,12 +728,35 @@ mod tests {
             p(&["223.120.12.218"], Some(80.0)),
             p(&["221.183.89.170"], Some(89.1)),
         ];
-        let v = classify(Some(&t), &probes, false, None, "SG");
+        let v = classify(Some(&t), &probes, false, "211.136.12.1".parse().ok(), "SG");
         assert_eq!((v.hops[1].kind, v.hops[1].stage), ("internal", 1));
         assert_eq!(v.hops[2].warn, None, "60 ms is under the detour threshold");
-        assert_eq!(v.hops.iter().map(|h| h.stage).collect::<Vec<_>>(), [1, 1, 2, 3, 3, 3, 4]);
+        assert_eq!(v.hops.iter().map(|h| h.stage).collect::<Vec<_>>(), [1, 1, 2, 2, 2, 2, 3]);
         assert_eq!(v.line.as_ref().map(|l| l.tier.name), Some("CMI"));
-        assert_eq!(v.hops[6].title, "移动骨干网");
+        assert_eq!(v.hops[6].kind, "entry");
+    }
+
+    #[test]
+    fn published_asn_wins_and_international_transit_does_not_prove_a_premium_tier() {
+        let t = table();
+        let unicom = [p(&["43.252.86.49"], Some(1.5)), p(&["202.97.192.1"], Some(20.0))];
+        let target = "112.64.1.1".parse().ok();
+        let v = classify(Some(&t), &unicom, false, target, "HK");
+        assert_eq!(v.line.unwrap().tier.name, "4837");
+        assert_eq!(v.networks, [10099, 4837]);
+        assert!(classify(Some(&t), &unicom[..1], false, target, "HK").line.is_none());
+
+        let mobile = [p(&["223.119.8.1"], Some(1.0)), p(&["221.183.92.121"], Some(20.0))];
+        let target = "211.136.12.1".parse().ok();
+        let v = classify(Some(&t), &mobile, false, target, "HK");
+        assert_eq!(v.line.unwrap().tier.name, "CMIN2");
+        assert_eq!(v.networks, [58807, 9808]);
+        let overseas = classify(Some(&t), &mobile, false, "1.1.1.1".parse().ok(), "SG");
+        let outbound = classify(Some(&t), &mobile, false, target, "CN");
+        for view in [overseas, outbound] {
+            assert!(view.line.is_none());
+            assert!(view.hops.iter().all(|h| h.stage != STAGE_ENTRY));
+        }
     }
 
     #[test]
@@ -748,9 +786,10 @@ mod tests {
             p(&["184.105.65.21"], Some(150.0)),
             p(&["221.183.25.201"], Some(300.0)),
         ];
-        let us = classify(Some(&t), &probes, false, None, "US");
+        let target = "211.136.12.1".parse().ok();
+        let us = classify(Some(&t), &probes, false, target, "US");
         assert_eq!(us.hops[1].warn.as_deref(), Some("易拥堵"));
-        let sg = classify(Some(&t), &probes, false, None, "SG");
+        let sg = classify(Some(&t), &probes, false, target, "SG");
         assert_eq!(sg.hops[1].warn.as_deref(), Some("易拥堵"), "congestion outranks the detour on one hop");
         let abroad = classify(Some(&t), &probes[..2], false, None, "SG");
         assert_eq!(abroad.hops[1].warn, None);
@@ -761,7 +800,8 @@ mod tests {
         let probes = vec![p(&["103.99.12.1"], Some(0.2)), p(&["219.158.40.85"], Some(92.9))];
         let v = classify(None, &probes, false, None, "");
         assert_eq!(v.chain[0].label, "机房");
-        assert_eq!(v.line.as_ref().map(|l| l.tier.name), Some("4837"));
+        assert!(v.line.is_none());
+        assert_eq!(v.hops[1].sub, "中国联通 · AS4837");
         assert_eq!(v.signature(), "");
     }
 

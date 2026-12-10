@@ -32,8 +32,8 @@ const MAX_DOWNLOAD: u64 = 64 << 20;
 const MIN_RANGES: usize = 100_000;
 
 pub struct Table {
-    v4: Vec<(u32, u32, u32)>,
-    v6: Vec<(u128, u128, u32)>,
+    v4: Vec<(u32, u32, u32, bool)>,
+    v6: Vec<(u128, u128, u32, bool)>,
     /// `(asn, start, end)` into `text`, sorted by ASN: `CC\tdescription`.
     names: Vec<(u32, u32, u32)>,
     text: String,
@@ -59,10 +59,10 @@ impl Table {
             }
             match (start.parse::<IpAddr>(), end.parse::<IpAddr>()) {
                 (Ok(IpAddr::V4(s)), Ok(IpAddr::V4(e))) => {
-                    push(&mut table.v4, u32::from(s), u32::from(e), asn)
+                    push(&mut table.v4, u32::from(s), u32::from(e), asn, country == "CN")
                 }
                 (Ok(IpAddr::V6(s)), Ok(IpAddr::V6(e))) => {
-                    push(&mut table.v6, u128::from(s), u128::from(e), asn)
+                    push(&mut table.v6, u128::from(s), u128::from(e), asn, country == "CN")
                 }
                 _ => continue,
             }
@@ -88,10 +88,11 @@ impl Table {
         self.v4.len() + self.v6.len()
     }
 
-    pub fn lookup(&self, ip: IpAddr) -> Option<u32> {
-        fn find<T: Ord + Copy>(ranges: &[(T, T, u32)], key: T) -> Option<u32> {
+    /// Network and whether this address range is registered in mainland China.
+    pub fn lookup(&self, ip: IpAddr) -> Option<(u32, bool)> {
+        fn find<T: Ord + Copy>(ranges: &[(T, T, u32, bool)], key: T) -> Option<(u32, bool)> {
             let i = ranges.partition_point(|r| r.0 <= key).checked_sub(1)?;
-            (ranges[i].1 >= key).then_some(ranges[i].2)
+            (ranges[i].1 >= key).then_some((ranges[i].2, ranges[i].3))
         }
         match ip {
             IpAddr::V4(v4) => find(&self.v4, u32::from(v4)),
@@ -112,19 +113,20 @@ impl Table {
 
 /// Appends a range, extending the last one when it is the same ASN and adjacent,
 /// as the file lists ranges in order.
-fn push<T: Copy + PartialEq + std::ops::Add<Output = T> + From<u8>>(
-    v: &mut Vec<(T, T, u32)>,
+fn push<T: Copy + PartialOrd + std::ops::Add<Output = T> + From<u8>>(
+    v: &mut Vec<(T, T, u32, bool)>,
     s: T,
     e: T,
     asn: u32,
+    mainland: bool,
 ) {
     if let Some(last) = v.last_mut() {
-        if last.2 == asn && last.1 + T::from(1) == s {
+        if last.2 == asn && last.3 == mainland && last.1 < s && last.1 + T::from(1) == s {
             last.1 = e;
             return;
         }
     }
-    v.push((s, e, asn));
+    v.push((s, e, asn, mainland));
 }
 
 static TABLE: RwLock<Option<Arc<Table>>> = RwLock::new(None);

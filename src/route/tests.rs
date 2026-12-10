@@ -57,7 +57,7 @@ fn tasks_are_assigned_capped_and_joined_by_new_nodes() {
     let id = save_task(&app.db, &RouteTask { auto_join: true, ..task(vec![a]) }).unwrap();
     assert_eq!(
         tasks_for(&app.db, a).unwrap(),
-        [json!({"id": id, "target": "202.96.209.133:53", "interval": 1800})]
+        [json!({"id": id, "target": "202.96.209.133:53", "interval": 1800, "revision": 0})]
     );
     let b = node(&app, "");
     assert_eq!(tasks(&app.db).unwrap()[0].nodes, [a, b], "a new node joins an auto-joining task");
@@ -79,7 +79,7 @@ fn tasks_are_assigned_capped_and_joined_by_new_nodes() {
 #[test]
 fn traces_are_checked_filed_read_and_pruned() {
     let app = app();
-    let n = node(&app, "SG");
+    let n = node(&app, "CN");
     let id = save_task(&app.db, &task(vec![n])).unwrap();
 
     let bad = trace(id, json!([{"ttl": 2, "ips": [], "sent": 3, "recv": 0}]), false);
@@ -93,9 +93,9 @@ fn traces_are_checked_filed_read_and_pruned() {
     let latest = &routes["tasks"][0]["latest"];
     assert_eq!(latest["ts"], 2_000);
     assert_eq!(latest["hops"][0]["kind"], "internal");
-    assert_eq!(latest["hops"][1]["kind"], "entry");
+    assert_eq!(latest["hops"][1]["kind"], "origin");
     assert_eq!(latest["hops"][1]["best"], 20.0);
-    assert_eq!(latest["line"]["name"], "163");
+    assert!(latest.get("line").is_none());
     let paths: i64 = app.db.conn().query_row("SELECT COUNT(*) FROM route_path", [], |r| r.get(0)).unwrap();
     assert_eq!(paths, 1, "the same path is stored once");
 
@@ -125,7 +125,9 @@ fn a_change_holds_before_it_counts() {
     asn::install(Some(asn::from_text(
         "103.99.12.0\t103.99.12.255\t134677\tSG\tIDC - Dromatics\n\
          63.218.0.0\t63.223.255.255\t31713\tBE\tGWCOMMS Gateway Communications\n\
-         129.250.0.0\t129.250.255.255\t2914\tUS\tNTT-LTD-2914 - NTT America, Inc.\n",
+         129.250.0.0\t129.250.255.255\t2914\tUS\tNTT-LTD-2914 - NTT America, Inc.\n\
+         202.96.209.0\t202.96.209.255\t4134\tCN\tCHINANET-BACKBONE\n\
+         202.97.0.0\t202.97.127.255\t4134\tCN\tCHINANET-BACKBONE\n",
     )));
     let app = app();
     let n = node(&app, "SG");
@@ -136,21 +138,21 @@ fn a_change_holds_before_it_counts() {
         app.db.conn().query_row("SELECT COUNT(*) FROM route_change", [], |r| r.get::<_, i64>(0)).unwrap()
     };
 
-    record(&app, n, trace(id, gt.clone(), false), 0).unwrap();
-    record(&app, n, trace(id, plain.clone(), false), 1_800).unwrap();
+    record(&app, n, trace(id, gt.clone(), true), 0).unwrap();
+    record(&app, n, trace(id, plain.clone(), true), 1_800).unwrap();
     assert_eq!(changes(&app), 0, "one trace is not a change");
-    record(&app, n, trace(id, gt.clone(), false), 3_600).unwrap();
-    record(&app, n, trace(id, plain.clone(), false), 5_400).unwrap();
+    record(&app, n, trace(id, gt.clone(), true), 3_600).unwrap();
+    record(&app, n, trace(id, plain.clone(), true), 5_400).unwrap();
     assert_eq!(changes(&app), 0, "nor two apart");
     record(&app, n, trace(id, hops(&["103.99.12.1", "63.218.230.110"]), false), 6_000).unwrap();
-    record(&app, n, trace(id, plain.clone(), false), 7_200).unwrap();
+    record(&app, n, trace(id, plain.clone(), true), 7_200).unwrap();
     assert_eq!(changes(&app), 1, "two in a row, a short trace between them not counting");
     let (ts, kind, after): (i64, String, String) = app
         .db
         .conn()
         .query_row("SELECT ts, kind, after FROM route_change", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .unwrap();
-    assert_eq!((ts, kind.as_str()), (5_400, "down"));
+    assert_eq!((ts, kind.as_str()), (7_200, "down"));
     assert_eq!(serde_json::from_str::<serde_json::Value>(&after).unwrap()["via"], "PCCW");
 
     // Within the hour after a change, it takes three.
@@ -163,7 +165,7 @@ fn a_change_holds_before_it_counts() {
     let routes = node_routes(&app, n).unwrap().unwrap();
     let list = &routes["tasks"][0]["changes"];
     assert_eq!(list[0]["kind"], "up");
-    assert_eq!(list[1]["until"], 7_300);
+    assert_eq!(list[1]["until"], 7_500);
     assert!(list[0].get("until").is_none());
 
     let c = watch::Change {
@@ -178,6 +180,44 @@ fn a_change_holds_before_it_counts() {
     assert_eq!(note.title, "🟠 SG 路由降级");
     assert_eq!(note.message, "电信：电信线路 CN2 GT（优化） → 163（普通） · 经 PCCW");
     asn::install(None);
+}
+
+#[test]
+fn changing_a_target_hides_old_history_and_rejects_in_flight_results() {
+    let app = app();
+    let node = node(&app, "SG");
+    let id = save_task(&app.db, &task(vec![node])).unwrap();
+    let read = |ts| read_record(&app.db.conn(), node, id, ts, "SG").unwrap().map(|r| r.ts);
+    let old = || trace(id, hops(&["202.97.1.1"]), false);
+    record(&app, node, old(), 100).unwrap();
+    let mut edited = RouteTask { id, name: "renamed".into(), ..task(vec![node]) };
+    save_task(&app.db, &edited).unwrap();
+    assert_eq!(read(None), Some(100));
+    app.db.conn().execute(
+        "INSERT OR IGNORE INTO route_state (node_id,task_id,current,summary) VALUES (?1,?2,'4134#163','{}')",
+        params![node, id],
+    ).unwrap();
+    app.db.conn().execute(
+        "INSERT INTO route_change (node_id,task_id,ts,kind,before,after) VALUES (?1,?2,100,'change','{}','{}')",
+        params![node, id],
+    ).unwrap();
+    edited.target = "202.96.209.133:80".into();
+    save_task(&app.db, &edited).unwrap();
+    assert_eq!(tasks_for(&app.db, node).unwrap()[0]["revision"], 1);
+    assert_eq!(
+        app.db.conn().query_row("SELECT COUNT(*) FROM route_state", [], |r| r.get::<_, i64>(0)).unwrap(),
+        0
+    );
+    assert!(changes(&app.db.conn(), node, id).unwrap().is_empty());
+    assert_eq!(read(Some(100)), None);
+    record(&app, node, old(), 200).unwrap();
+    assert_eq!(read(None), None);
+    record(&app, node, Incoming { revision: 1, ..old() }, 300).unwrap();
+    assert_eq!(read(None), Some(300));
+    assert_eq!(
+        app.db.conn().query_row("SELECT COUNT(*) FROM route_record", [], |r| r.get::<_, i64>(0)).unwrap(),
+        2
+    );
 }
 
 #[test]
