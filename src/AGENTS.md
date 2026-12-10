@@ -10,7 +10,7 @@
 | --- | --- |
 | [main.rs](main.rs) | 启动参数、共享 `App`、路由组合、内嵌监控 Agent 的分发（`/agent/{arch}`、`/install.sh`）、定时维护与进程生命周期 |
 | [auth.rs](auth.rs) | 密码、GitHub OAuth、Cookie 会话、登录节流和来源解析 |
-| [api/](api/mod.rs) | 面板与公开页 HTTP 接口：`mod.rs` 管理员校验、同源写保护与错误响应；`nodes.rs` 节点读写与自动注册；`metrics.rs` 指标、分时流量、实时推送与探测任务；`themes.rs` 主题安装、更新与 GitHub 发布读取；`system.rs` 数据库维护、版本信息、会话与设置；`tests.rs` 测试 |
+| [api/](api/mod.rs) | 面板与公开页 HTTP 接口：`mod.rs` 管理员校验、同源写保护与错误响应；`nodes.rs` 节点读写与自动注册；`metrics.rs` 指标、分时流量、实时推送、探测任务与公开页卡片的延迟总览；`themes.rs` 主题安装、更新与 GitHub 发布读取；`system.rs` 数据库维护、版本信息、会话与设置；`tests.rs` 测试 |
 | [agent_ws.rs](agent_ws.rs) | 监控 Agent（[agent/](../agent/README.md)）的 WebSocket／JSON-RPC、连接和读数处理 |
 | [db/](db/mod.rs) | SQLite：`mod.rs` 结构、连接、锁、设置与会话；`migrate.rs` 迁移；`nodes.rs` 节点；`metrics.rs` 流量累计、指标及小时层、探测记录；`backup.rs` 数据库文件、备份、压缩与恢复；`tests.rs` 测试 |
 | [traffic_period.rs](traffic_period.rs) | 四时段归类、扩展表、历史读取与裁剪 |

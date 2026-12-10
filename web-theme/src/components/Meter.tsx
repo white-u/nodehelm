@@ -12,11 +12,14 @@ export function Meter({ label, pct, foot, empty = "—" }: Props) {
   // unknown for a node with no metrics, ∞ for a plan with no limit. The bar stops
   // at full while the figure does not, so a plan past its quota reads 209%.
   const filled = pct === null ? 0 : Math.min(100, Math.max(0, pct))
+  // The one hue besides the status dot: a resource nearly used up is what a
+  // glance over the list is for.
+  const high = pct !== null && pct >= 90
   return (
     <div className="min-w-0">
       <div className="flex items-baseline justify-between gap-2">
         <span className="truncate text-xs text-muted-foreground">{label}</span>
-        <span className="tnum text-xs font-medium">
+        <span className={`tnum text-xs font-medium ${high ? "text-alert" : ""}`}>
           {pct === null ? empty : `${pct < 10 ? pct.toFixed(1) : pct.toFixed(0)}%`}
         </span>
       </div>
@@ -30,7 +33,7 @@ export function Meter({ label, pct, foot, empty = "—" }: Props) {
             out past would otherwise antialias into a sliver; visibility is
             transitioned too, so the hiding waits for the slide to finish. */}
         <div
-          className={`h-full rounded-full bg-foreground transition-[transform,visibility] duration-500 ${filled === 0 ? "invisible" : ""}`}
+          className={`h-full rounded-full transition-[transform,visibility] duration-500 ${high ? "bg-alert" : "bg-foreground"} ${filled === 0 ? "invisible" : ""}`}
           style={{ transform: `translateX(${filled - 100}%)` }}
         />
       </div>

@@ -46,6 +46,21 @@
      perceives. */
   --online: oklch(0.6 0.16 150);
   --offline: oklch(0.52 0 0);
+  /* A meter nearly full and a probe losing answers: the one hue besides the
+     status dot, about 3.5:1 against the card. */
+  --alert: oklch(0.62 0.15 45);
+  /* Latency grades, best to worst: deep green, light green, yellow, red. */
+  --lat-0: oklch(0.55 0.13 150);
+  --lat-1: oklch(0.76 0.15 135);
+  --lat-2: oklch(0.8 0.15 85);
+  --lat-3: oklch(0.6 0.2 27);
+  /* Yellow as text: the block's shade is too light to read on white. */
+  --lat-2-ink: oklch(0.6 0.13 75);
+  /* The latency chart's first three probes; checked for colour-blind
+     separation as a set. */
+  --probe-1: #257de0;
+  --probe-2: #f47230;
+  --probe-3: #00b894;
 }
 
 /* `color-scheme` draws the browser's own controls -- the checkbox,
@@ -80,6 +95,15 @@
      the green. */
   --online: oklch(0.72 0.17 150);
   --offline: oklch(0.55 0 0);
+  --alert: oklch(0.72 0.14 45);
+  --lat-0: oklch(0.58 0.13 150);
+  --lat-1: oklch(0.8 0.15 135);
+  --lat-2: oklch(0.83 0.15 85);
+  --lat-3: oklch(0.66 0.2 27);
+  --lat-2-ink: var(--lat-2);
+  --probe-1: #338ced;
+  --probe-2: #e76624;
+  --probe-3: #00a888;
 }
 
 @theme inline {
@@ -111,6 +135,15 @@
   --color-warn: var(--warn);
   --color-online: var(--online);
   --color-offline: var(--offline);
+  --color-alert: var(--alert);
+  --color-lat-0: var(--lat-0);
+  --color-lat-1: var(--lat-1);
+  --color-lat-2: var(--lat-2);
+  --color-lat-3: var(--lat-3);
+  --color-lat-2-ink: var(--lat-2-ink);
+  --color-probe-1: var(--probe-1);
+  --color-probe-2: var(--probe-2);
+  --color-probe-3: var(--probe-3);
 }
 
 @layer base {

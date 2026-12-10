@@ -5,7 +5,7 @@ import { NodeCard } from "@/components/NodeCard"
 import { Summary } from "@/components/Summary"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { api, groupsOf, useNodes, type Node } from "@/lib/api"
+import { api, groupsOf, useLatency, useNodes, type LatencyOverview, type Node } from "@/lib/api"
 import { loadConfig } from "@/lib/config"
 
 // `history_days` is absent from hubs predating the hourly tier, which kept a
@@ -141,6 +141,7 @@ export default function App() {
   // of /api/nodes on a slow link, 0.4s later to the list on 4G. A node's own
   // page needs the chunk to show anything, so it is fetched there at once.
   const listShown = !!me && !!nodes && !!config
+  const latency = useLatency(listShown && open === null && config.show_latency === true)
   const onNode = typeof open === "number"
   useEffect(() => {
     if (listShown || onNode) void loadDetail()
@@ -243,6 +244,8 @@ export default function App() {
             nodes={sorted}
             group={group}
             summary={config.show_summary === true}
+            latency={latency}
+            probes={typeof config.latency_probes === "string" ? config.latency_probes : ""}
             onGroup={setGroup}
             onOpen={go}
           />
@@ -254,12 +257,16 @@ export default function App() {
 
 // Group tabs appear only once the operator has grouped something, so a hub
 // without groups keeps the page it always had. The summary follows the tab.
-function NodeList({ nodes, group, summary, onGroup, onOpen }: {
+function NodeList({ nodes, group, summary, latency, probes, onGroup, onOpen }: {
   nodes: Node[]
   /** null is every node, "" the ungrouped. */
   group: string | null
   /** The operator's `show_summary` setting. */
   summary: boolean
+  /** Null while loading, switched off, or on a hub without the overview. */
+  latency: LatencyOverview | null
+  /** The operator's `latency_probes` setting. */
+  probes: string
   onGroup: (group: string | null) => void
   onOpen: (id: number) => void
 }) {
@@ -309,7 +316,7 @@ function NodeList({ nodes, group, summary, onGroup, onOpen }: {
         // 全部 tab's key and keep its cards.
         <div key={current === null ? "*" : `=${current}`} className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {shown.map((n) => (
-            <NodeCard key={n.id} node={n} onOpen={onOpen} />
+            <NodeCard key={n.id} node={n} latency={latency} probes={probes} onOpen={onOpen} />
           ))}
         </div>
       )}

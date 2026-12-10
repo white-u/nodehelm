@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type CSSProperties, type Ref } from "react"
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from "react"
 import { ArrowDown, ArrowUp } from "lucide-react"
 import {
   siAlmalinux, siAlpinelinux, siArchlinux, siCentos, siDebian, siFedora, siLinux, siOpensuse, siRedhat,
@@ -8,7 +8,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { Meter } from "@/components/Meter"
-import type { Node } from "@/lib/api"
+import { latencyLevel, latencyRows, type LatencyOverview, type LatencyRow, type Node, type PingPoint } from "@/lib/api"
 import { baseOf, bytes, daysUntil, deployed, FOREVER, osName, pair, percent, rate, sinceSeen, uptime } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
@@ -41,7 +41,7 @@ const DISTROS: [string, SimpleIcon][] = [
  * This period's usage as the plan meters it. The hub computes it; the switch
  * below serves only a hub from before `month_used`.
  */
-function monthUsage(node: Node): number {
+export function monthUsage(node: Node): number {
   if (typeof node.month_used === "number") return node.month_used
   const { month_rx: rx, month_tx: tx } = node
   switch (node.traffic_mode) {
@@ -129,7 +129,7 @@ function OsIcon({ os }: { os: string }) {
 
 // Traffic uses the plan's own counting rule, so the bar matches the quota the
 // node is billed against.
-function trafficFoot(node: Node) {
+export function trafficFoot(node: Node) {
   return node.traffic_limit > 0
     ? pair(monthUsage(node), node.traffic_limit, baseOf(node))
     : `${bytes(monthUsage(node), undefined, baseOf(node))} / ${FOREVER}`
@@ -143,11 +143,62 @@ function trafficFoot(node: Node) {
 function Expiry({ node }: { node: Node }) {
   const days = node.expires_in !== undefined ? node.expires_in : daysUntil(node.expires_at)
   if (days === null) return <span className="text-xs text-muted-foreground" title="永不到期">{FOREVER}</span>
-  const tone = days < 0 ? "text-destructive" : days <= 7 ? "text-warn" : "text-muted-foreground"
+  const tone = days <= 7 ? "text-alert" : "text-muted-foreground"
   return (
     <span className={cn("tnum text-xs", tone)}>
       {days < 0 ? `已过期 ${-days} 天` : `${days} 天后到期`}
     </span>
+  )
+}
+
+// Graded by `latencyLevel`, deep green to red; a bucket without results is the
+// empty track.
+const LEVEL = ["bg-lat-0", "bg-lat-1", "bg-lat-2", "bg-lat-3"] as const
+const LEVEL_TEXT = ["", "", "text-lat-2-ink", "text-lat-3"] as const
+
+function blockTitle(p: PingPoint | null, step: number) {
+  if (!p) return "无数据"
+  const at = new Date(p.ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+  const ms = p.latency === null ? "超时" : `${p.latency} ms`
+  return `${at} 起 ${step / 60} 分钟 · ${ms}${p.loss ? ` · 丢包 ${p.loss}%` : ""}`
+}
+
+const lossText = (loss: number) => `${loss < 10 ? loss.toFixed(1) : loss.toFixed(0)}%`
+
+/**
+ * The last hour of each chosen probe: name, a block per bucket, the newest
+ * median and the hour's loss. The columns are shared, so the strips line up.
+ */
+function LatencyStrips({ rows, step }: { rows: LatencyRow[]; step: number }) {
+  if (rows.length === 0) return null
+  return (
+    <div className="mt-4 grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-2 border-t pt-4 text-xs">
+      {rows.map((row) => {
+        return (
+          <Fragment key={row.id}>
+            <span className="max-w-20 truncate text-muted-foreground" title={row.name}>{row.name}</span>
+            <div className="flex h-3 gap-px">
+              {row.blocks.map((b, i) => (
+                <span
+                  key={i}
+                  title={blockTitle(b, step)}
+                  className={cn("min-w-0 flex-1 rounded-[1px]", b ? LEVEL[latencyLevel(b)] : "bg-muted")}
+                />
+              ))}
+            </div>
+            <span className={cn("tnum text-right font-medium", row.current === null && "text-lat-3")}>
+              {row.current === undefined ? "—" : row.current === null ? "超时" : `${row.current} ms`}
+            </span>
+            <span
+              className={cn("tnum min-w-7 text-right", LEVEL_TEXT[row.loss >= 20 ? 3 : 2])}
+              title={row.loss > 0 ? "最近一小时丢包" : undefined}
+            >
+              {row.loss > 0 ? lossText(row.loss) : ""}
+            </span>
+          </Fragment>
+        )
+      })}
+    </div>
   )
 }
 
@@ -161,7 +212,13 @@ function Expiry({ node }: { node: Node }) {
  * held data for the frame before the observer reports, and find-in-page, print
  * and a screen reader read it as it was when the card left.
  */
-export function NodeCard({ node, onOpen }: { node: Node; onOpen: (id: number) => void }) {
+export function NodeCard({ node, latency, probes, onOpen }: {
+  node: Node
+  latency: LatencyOverview | null
+  /** The operator's choice of probes, as `latencyRows` reads it. */
+  probes: string
+  onOpen: (id: number) => void
+}) {
   const ref = useRef<HTMLDivElement>(null)
   const [near, setNear] = useState(true)
   useEffect(() => {
@@ -178,15 +235,18 @@ export function NodeCard({ node, onOpen }: { node: Node; onOpen: (id: number) =>
   }, [])
   const [shown, setShown] = useState(node)
   if (near && shown !== node) setShown(node)
-  return <LiveCard ref={ref} node={shown} onOpen={onOpen} />
+  return <LiveCard ref={ref} node={shown} latency={latency} probes={probes} onOpen={onOpen} />
 }
 
-const LiveCard = memo(function LiveCard({ node, onOpen, ref }: {
+const LiveCard = memo(function LiveCard({ node, latency, probes, onOpen, ref }: {
   node: Node
+  latency: LatencyOverview | null
+  probes: string
   onOpen: (id: number) => void
   ref: Ref<HTMLDivElement>
 }) {
   const m = node.metrics
+  const rows = useMemo(() => latencyRows(latency, node.id, probes), [latency, node.id, probes])
 
   return (
     <Card
@@ -196,7 +256,11 @@ const LiveCard = memo(function LiveCard({ node, onOpen, ref }: {
       // OS line below does not wrap, so on a phone the card would grow past its
       // column and scroll the page sideways. The truncate inside only takes effect
       // once the card is allowed to be narrower.
-      className="min-w-0 cursor-pointer gap-0 p-4 transition-colors hover:border-ring"
+      // An offline card recedes: its figures are true but no longer current.
+      className={cn(
+        "min-w-0 cursor-pointer gap-0 p-4 transition-[color,background-color,border-color,opacity] hover:border-ring",
+        !node.online && deployed(node) && "opacity-55 hover:opacity-100",
+      )}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen(node.id))}
@@ -265,13 +329,15 @@ const LiveCard = memo(function LiveCard({ node, onOpen, ref }: {
             </span>
             <span className="tnum inline-flex items-center gap-1.5 text-muted-foreground">
               <ArrowDown className="size-3" />
-              {bytes(node.total_rx, undefined, baseOf(node))}
+              累计 {bytes(node.total_rx, undefined, baseOf(node))}
             </span>
             <span className="tnum inline-flex items-center gap-1.5 text-muted-foreground">
               <ArrowUp className="size-3" />
-              {bytes(node.total_tx, undefined, baseOf(node))}
+              累计 {bytes(node.total_tx, undefined, baseOf(node))}
             </span>
           </div>
+
+          {latency && <LatencyStrips rows={rows} step={latency.step} />}
         </>
       ) : (
         /* Never connected: nothing to plot, so the card stays short rather than

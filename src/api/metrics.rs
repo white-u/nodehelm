@@ -142,6 +142,64 @@ pub async fn metrics(
     }
 }
 
+/// Seconds each block of a card's latency strip covers, and the hour it spans:
+/// thirty blocks, as many as a card row can show.
+const LATENCY_STEP: i64 = 120;
+const LATENCY_WINDOW: i64 = 3_600;
+/// How long one built overview is reused. Probes report about once a minute,
+/// so a rebuild sooner would mostly repeat the last one.
+const LATENCY_TTL: i64 = 30;
+
+/// The last hour of probe results for every node the caller may see, for the
+/// latency strips on the list's cards. Each node carries what
+/// `/api/nodes/{id}/metrics?series=ping` would for the same window -- `ping`,
+/// `probes`, `loss` -- so the figures match the node's own chart.
+///
+/// One request for the whole list rather than one per card: those go through
+/// `HISTORY_GATE`, which refuses rather than queues, and a list of cards would
+/// take its four places from whoever is opening a chart. Built at most once per
+/// `LATENCY_TTL` per audience, so the cost does not grow with the number of
+/// visitors.
+pub async fn latency(State(app): State<Shared>, headers: HeaderMap) -> Response {
+    let full = authed(&app, &headers);
+    if !full && !app.public_page() {
+        return answer(StatusCode::UNAUTHORIZED, "需要登录后查看");
+    }
+    let built =
+        tokio::task::spawn_blocking(move || latency_overview(&app, full, Utc::now().timestamp())).await;
+    match built.map_err(|e| anyhow::anyhow!(e)).and_then(|r| r) {
+        Ok(body) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub(super) fn latency_overview(app: &App, full: bool, now: i64) -> anyhow::Result<axum::body::Bytes> {
+    // Held while building, so requests arriving together build it once.
+    let mut cache = db::lock(&app.latency);
+    let slot = &mut cache[usize::from(full)];
+    // Non-negative age, as in `current`: a clock stepped back must not pin an old one.
+    if (0..LATENCY_TTL).contains(&now.saturating_sub(slot.0)) {
+        return Ok(slot.1.clone());
+    }
+    let since = (now - LATENCY_WINDOW).div_euclid(LATENCY_STEP) * LATENCY_STEP;
+    let span = db::Span { since, step: LATENCY_STEP, hourly: false };
+    let mut nodes = serde_json::Map::new();
+    for node in app.db.nodes()?.iter().filter(|n| full || n.public) {
+        let (ping, loss) = app.db.ping_records(node.id, span)?;
+        if ping.is_empty() {
+            continue;
+        }
+        let probes = app.db.ping_task_names(node.id)?;
+        nodes.insert(node.id.to_string(), json!({ "ping": ping, "probes": probes, "loss": loss }));
+    }
+    // `until` is the hub's clock, so the page lines the blocks up against it
+    // rather than against the visitor's.
+    let body = json!({ "step": LATENCY_STEP, "since": span.since, "until": now, "nodes": nodes });
+    let body = axum::body::Bytes::from(serde_json::to_vec(&body)?);
+    *slot = (now, body.clone());
+    Ok(body)
+}
+
 /// The window a chart request is answered with: `hours` back from `now`,
 /// widened to the point boundary at or before that.
 ///

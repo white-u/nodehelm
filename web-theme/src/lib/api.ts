@@ -361,3 +361,107 @@ export function useNodes() {
 
   return { nodes, error, closed }
 }
+
+/**
+ * One probe's bucket. `latency` is its median round trip, null when every probe
+ * in it timed out; `band` the range its answers spanned, absent when they spanned
+ * nothing; `loss` the percentage that timed out, absent when none did.
+ */
+export type PingPoint = { task_id: number; ts: number; latency: number | null; band?: [number, number]; loss?: number }
+
+/** `/api/latency`: the last hour of every visible node's probes, in `step`-second buckets from `since` to `until`. */
+export type LatencyOverview = {
+  step: number
+  since: number
+  until: number
+  nodes: Record<string, { ping: PingPoint[]; probes: Record<string, string>; loss: Record<string, number> }>
+}
+
+/**
+ * The card strips' data, read once a minute while the page is visible and the
+ * list is on screen. One request for the whole list; a hub predating
+ * `/api/latency` answers 404, and that or any failure leaves the strips out
+ * rather than showing an error beside the live figures.
+ */
+export function useLatency(enabled: boolean): LatencyOverview | null {
+  const [data, setData] = useState<LatencyOverview | null>(null)
+  useEffect(() => {
+    if (!enabled) return
+    let alive = true
+    let at = 0
+    const load = () => {
+      if (document.hidden || Date.now() - at < 55_000) return
+      at = Date.now()
+      api<LatencyOverview>("/latency")
+        .then((d) => { if (alive) setData(d) })
+        .catch(() => { if (alive) setData(null) })
+    }
+    load()
+    const timer = setInterval(load, 60_000)
+    document.addEventListener("visibilitychange", load)
+    return () => {
+      alive = false
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", load)
+    }
+  }, [enabled])
+  return data
+}
+
+/** Blocks in a card's latency strip, the newest last. */
+export const STRIP = 30
+
+export type LatencyRow = {
+  id: number
+  name: string
+  /** One per bucket of the last hour, oldest first; null where nothing reported. */
+  blocks: (PingPoint | null)[]
+  /** The newest median, null for a timeout, undefined once the probe has gone quiet. */
+  current: number | null | undefined
+  /** Percent lost over the whole hour, as the hub counts it. */
+  loss: number
+}
+
+/**
+ * The strips one card shows. `wanted` is the operator's setting, one probe name
+ * per line (commas also accepted), in the order to show them; empty shows the
+ * node's first three in the panel's order. A listed name the node lacks is
+ * skipped.
+ */
+export function latencyRows(overview: LatencyOverview | null, nodeId: number, wanted: string): LatencyRow[] {
+  const entry = overview?.nodes[nodeId]
+  if (!overview || !entry) return []
+  const { step, until } = overview
+  const end = Math.floor(until / step) * step
+  const ids = [...new Set(entry.ping.map((p) => p.task_id))]
+  const names = wanted.split(/[\n,，]/).map((s) => s.trim()).filter(Boolean)
+  const picked = names.length
+    ? [...new Set(names)].flatMap((name) => ids.filter((id) => entry.probes[id] === name).slice(0, 1))
+    : ids.slice(0, 3)
+  return picked.map((id) => {
+    const points = new Map(entry.ping.filter((p) => p.task_id === id).map((p) => [p.ts, p]))
+    const blocks = Array.from({ length: STRIP }, (_, i) => points.get(end - (STRIP - 1 - i) * step) ?? null)
+    // The bucket in progress may not have its first result yet, so the one
+    // before it still counts as current.
+    const latest = blocks[STRIP - 1] ?? blocks[STRIP - 2]
+    return {
+      id,
+      name: entry.probes[id] ?? `探测 ${id}`,
+      blocks,
+      current: latest ? latest.latency : undefined,
+      loss: entry.loss[id] ?? 0,
+    }
+  })
+}
+
+/**
+ * A bucket's grade for the strip's colour, 0 best to 3 worst: under 100 ms,
+ * under 200, under 300 or losing answers, and 300 up, a fifth lost or all of
+ * it timed out. Absolute, so a long route reads as one.
+ */
+export function latencyLevel(p: PingPoint): 0 | 1 | 2 | 3 {
+  const loss = p.loss ?? 0
+  if (p.latency === null || loss >= 20 || p.latency >= 300) return 3
+  if (loss > 0 || p.latency >= 200) return 2
+  return p.latency >= 100 ? 1 : 0
+}

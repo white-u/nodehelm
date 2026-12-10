@@ -1921,3 +1921,34 @@ async fn only_written_text_reaches_an_error_response() {
     assert_eq!(read(StatusCode::UNAUTHORIZED.into_response()).await, "登录已失效，请重新登录");
     assert_eq!(read(bad("请填写节点名称")).await, "请填写节点名称");
 }
+
+/// The card strips' overview: published nodes only for the public page, each
+/// with its probe names, and one build reused within its lifetime.
+#[test]
+fn the_latency_overview_follows_the_audience_and_is_reused() {
+    let app = app();
+    let shown = node(&app, "shown", true);
+    let hidden = node(&app, "hidden", false);
+    let probe = task(&app, vec![shown, hidden]);
+    let now = Utc::now().timestamp();
+    for id in [shown, hidden] {
+        app.db.insert_pings(id, &[(probe, now - 300, 42), (probe, now - 60, -1)]).unwrap();
+    }
+    let read =
+        |full, at| -> Value { serde_json::from_slice(&latency_overview(&app, full, at).unwrap()).unwrap() };
+
+    let public = read(false, now);
+    assert_eq!(public["step"], 120);
+    let nodes = public["nodes"].as_object().unwrap();
+    assert_eq!(nodes.keys().collect::<Vec<_>>(), vec![&shown.to_string()]);
+    let entry = &nodes[&shown.to_string()];
+    assert_eq!(entry["probes"][probe.to_string()], "probe");
+    assert_eq!(entry["loss"][probe.to_string()], 50.0);
+    assert!(!entry["ping"].as_array().unwrap().is_empty());
+    assert_eq!(read(true, now)["nodes"].as_object().unwrap().len(), 2);
+
+    // Within its lifetime a build is served as is, later ones see new results.
+    app.db.insert_pings(shown, &[(probe, now - 30, 50)]).unwrap();
+    assert_eq!(read(false, now + 29), public);
+    assert_ne!(read(false, now + 30)["nodes"], public["nodes"]);
+}

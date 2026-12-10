@@ -67,6 +67,7 @@ MONITOR_HUB=https://hub.example.com npm run dev
 | `GET /api/me` | 站点名、登录状态、公开页开关、历史保留天数 |
 | `GET /api/nodes` | 节点列表、实时指标和累计流量 |
 | `GET /api/nodes/{id}/metrics` | 历史指标和延迟记录 |
+| `GET /api/latency` | 全部可见节点最近一小时的延迟，`step` 秒一格（`since`～`until` 为 hub 时钟），每个节点的 `ping`／`probes`／`loss` 与同窗口的 `metrics?series=ping` 相同；hub 每 30 秒最多重建一次，列表卡片用它而不必逐节点请求 |
 | `GET /api/ws` | 每 2 秒推送一次节点快照的 WebSocket；带 `?gzip` 时每帧 gzip 后以二进制消息发出 |
 | `GET /api/themes/{short}/config` | 站长改过的主题设置，只含与默认值不同的项 |
 | `GET /api/nodes/{id}/routes` | 节点的路由任务、各自最近一次逐跳结果（hub 已命名各跳、分段和线路评级，`hops[].location` 可省，使用 ip2region 归属地数据时 `ip2region` 为 true 并需标注来源）与 7 天线路档位变化（`down`／`up`）；`GET /api/nodes/{id}/routes/{task}?ts=` 读某次结果，`POST …/{task}/run` 立即检测；仅登录后可用，未登录返回 401，主题可不使用 |

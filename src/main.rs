@@ -72,6 +72,9 @@ pub struct App {
     /// millisecond it was built. Shared by every browser stream so viewers do
     /// not multiply the query load. See `api::current`.
     pub snapshot: Mutex<[api::Frame; 2]>,
+    /// Last built latency overview per audience, `[public, admin]`, with the
+    /// second it was built. See `api::latency`.
+    pub latency: Mutex<[(i64, axum::body::Bytes); 2]>,
     pub throttle: auth::Throttle,
     /// Failed agent registrations, counted separately from failed sign-ins: the
     /// two have different threat models, and a batch install run with a stale
@@ -111,6 +114,7 @@ impl App {
             agents: RwLock::default(),
             readings: Mutex::default(),
             snapshot: Mutex::default(),
+            latency: Mutex::default(),
             throttle: auth::Throttle::default(),
             registrations: auth::Throttle::default(),
             http: reqwest::Client::builder()
@@ -459,6 +463,7 @@ async fn run() -> Result<()> {
         .route("/api/me", get(api::me))
         .route("/api/nodes", get(api::nodes))
         .route("/api/nodes/{id}/metrics", get(api::metrics))
+        .route("/api/latency", get(api::latency))
         .route("/api/nodes/{id}/traffic/periods", get(api::traffic_periods))
         .route("/api/ws", get(api::live_ws))
         .route("/api/themes/{short}/config", get(api::theme_config))

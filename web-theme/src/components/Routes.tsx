@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { Segmented } from "@/components/ui/segmented"
 import { Skeleton } from "@/components/ui/skeleton"
 import { api, ApiError, post } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -89,7 +90,7 @@ function Warn({ children }: { children: React.ReactNode }) {
 // column on a phone.
 function Chain({ steps }: { steps: Step[] }) {
   return (
-    <ol className="mt-3 flex flex-col sm:flex-row">
+    <ol className="flex flex-col sm:flex-row">
       {steps.map((s, i) => {
         const last = i === steps.length - 1
         return (
@@ -176,7 +177,7 @@ function Hops({ hops }: { hops: Hop[] }) {
           const head =
             order !== undefined ? (
               <tr key={`s${r.ttl}`}>
-                <td colSpan={5} className="bg-muted text-xs font-semibold">
+                <td colSpan={5} className="pt-4 text-xs font-medium text-muted-foreground">
                   {"①②③④⑤⑥"[order]} {STAGES[r.stage]}
                 </td>
               </tr>
@@ -274,7 +275,7 @@ function Changes({ list, onShow }: { list: Change[]; onShow: (ts: number) => voi
 
 function Empty({ children }: { children: React.ReactNode }) {
   return (
-    <div className="mt-3 rounded-lg border border-dashed px-4 py-7 text-center text-[13px] text-muted-foreground">
+    <div className="rounded-lg border border-dashed px-4 py-7 text-center text-[13px] text-muted-foreground">
       {children}
     </div>
   )
@@ -369,60 +370,62 @@ export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; o
   const answered = trace ? trace.hops.filter((h) => h.kind !== "silent").pop() : undefined
   const reach = trace?.reached ? trace.hops[trace.hops.length - 1]?.best : undefined
 
+  // What the trace shown says about itself, beside how often the task runs.
+  const facts = [
+    `每 ${span(task.interval)}`,
+    trace && !trace.error && answered && `${answered.ttl} 跳`,
+    trace && !trace.error && reach !== undefined && `${ms(reach)} ms`,
+    trace && clock(trace.ts),
+  ].filter(Boolean).join(" · ")
+
   return (
-    <div>
-      {tasks.length > 1 && (
-        <div className="flex flex-wrap gap-1">
-          {tasks.map((t) => (
-            <button
-              key={t.id}
-              aria-pressed={t.id === task.id}
-              onClick={() => { setPicked(t.id); setShown(null); setRunError("") }}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs whitespace-nowrap transition-colors",
-                t.id === task.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted",
-              )}
-            >
-              {t.name}
-            </button>
-          ))}
+    <div className="space-y-5">
+      {/* Which task, and what its trace is, on one line. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        {tasks.length > 1 ? (
+          <Segmented
+            options={tasks.map((t) => ({ value: t.id, label: t.name }))}
+            value={task.id}
+            onChange={(id) => { setPicked(id); setShown(null); setRunError("") }}
+          />
+        ) : (
+          <h4 className="text-sm font-medium">{task.name}</h4>
+        )}
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tnum">
+          {shown && <span className="text-foreground">历史记录</span>}
+          <span>{facts}</span>
+          {shown ? (
+            <Button variant="ghost" size="sm" className="h-6 border px-2 text-xs" onClick={() => setShown(null)}>返回最新</Button>
+          ) : runButton}
         </div>
-      )}
-      <div className="mt-1.5 text-right text-xs text-muted-foreground tnum">
-        每 {span(task.interval)}
       </div>
+      {runError && <p className="text-xs text-destructive" role="alert">{runError}</p>}
 
       {!trace ? (
-        <Empty>尚未检测<div className="mt-2.5">{runButton}</div></Empty>
+        <Empty>尚未检测</Empty>
       ) : trace.error ? (
-        <Empty>
-          检测失败：{ERRORS[trace.error] ?? trace.error} · {clock(trace.ts)}
-          <div className="mt-2.5">{runButton}</div>
-        </Empty>
+        <Empty>检测失败：{ERRORS[trace.error] ?? trace.error}</Empty>
       ) : (
         <>
           <Chain steps={trace.chain} />
-          <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground tnum">
-            {[answered && `${answered.ttl} 跳`, reach !== undefined && `${ms(reach)} ms`, clock(trace.ts)].filter(Boolean).join(" · ")}
-            {shown ? (
-              <Button variant="ghost" size="sm" className="h-6 border px-2 text-xs" onClick={() => setShown(null)}>返回最新</Button>
-            ) : runButton}
+          <div>
+            <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <h4 className="font-medium">逐跳详情</h4>
+              {trace.ip2region && (
+                <a href="https://github.com/lionsoul2014/ip2region" target="_blank" rel="noreferrer" className="underline underline-offset-2">
+                  归属地数据由 ip2region 提供
+                </a>
+              )}
+            </div>
+            <Hops hops={trace.hops} />
           </div>
-          <div className="mt-5 mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            <h4 className="font-medium">逐跳详情</h4>
-            {trace.ip2region && (
-              <a href="https://github.com/lionsoul2014/ip2region" target="_blank" rel="noreferrer" className="underline underline-offset-2">
-                归属地数据由 ip2region 提供
-              </a>
-            )}
-          </div>
-          <Hops hops={trace.hops} />
         </>
       )}
-      {runError && <p className="mt-2 text-xs text-destructive" role="alert">{runError}</p>}
 
-      <h4 className="mt-5 mb-2 text-xs font-medium text-muted-foreground">变化记录</h4>
-      <Changes list={task.changes} onShow={show} />
+      <div>
+        <h4 className="mb-1 text-xs font-medium text-muted-foreground">变化记录</h4>
+        <Changes list={task.changes} onShow={show} />
+      </div>
     </div>
   )
 }

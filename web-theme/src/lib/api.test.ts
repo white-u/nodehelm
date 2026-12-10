@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import assert from "node:assert/strict"
-import { api, groupsOf, safeNodes, sample, speedHistory, type Node } from "./api.ts"
+import { api, groupsOf, latencyLevel, latencyRows, safeNodes, sample, speedHistory, STRIP, type Node } from "./api.ts"
 
 const node = { id: 1, metrics: { uptime: 100, cpu: 1, load: [0.1, 0.2, 0.3],
   mem_total: 1024, mem_used: 512, swap_total: 0, swap_used: 0, disk_total: 2048, disk_used: 1024,
@@ -52,4 +52,40 @@ console.log("throughput is kept per group")
   globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => JSON.parse("<html>") }) as unknown as Response
   await assert.rejects(api("/nodes"), { status: 200, message: "收到的不是状态数据，稍后再试" })
   console.log("timeouts are retried and read as network failures")
+}
+
+{
+  const overview = {
+    step: 120, since: 0, until: 7_250,
+    nodes: { "1": {
+      probes: { "5": "电信", "6": "联通", "7": "移动", "8": "海外" },
+      ping: [
+        { task_id: 5, ts: 7_080, latency: 40 }, { task_id: 5, ts: 7_200, latency: null, loss: 100 },
+        { task_id: 6, ts: 3_720, latency: 60 }, { task_id: 6, ts: 7_080, latency: 61 },
+        { task_id: 7, ts: 5_000, latency: 70 }, { task_id: 8, ts: 7_200, latency: 90 },
+      ],
+      loss: { "5": 50 },
+    } },
+  }
+  const rows = latencyRows(overview, 1, "")
+  assert.deepEqual(rows.map((r) => r.name), ["电信", "联通", "移动"])
+  assert.equal(rows[0].blocks.length, STRIP)
+  assert.equal(rows[0].current, null, "the newest bucket timed out")
+  assert.equal(rows[0].loss, 50)
+  assert.equal(rows[1].current, 61, "the bucket in progress has not reported yet")
+  assert.equal(rows[1].blocks[0]?.ts, 3_720, "the oldest block is an hour back")
+  assert.equal(rows[2].current, undefined, "quiet for longer than a bucket")
+  assert.deepEqual(latencyRows(overview, 1, "海外\n不存在, 电信").map((r) => r.name), ["海外", "电信"])
+  assert.deepEqual(latencyRows(overview, 2, ""), [])
+  assert.deepEqual(latencyRows(null, 1, ""), [])
+  console.log("latency strips follow the setting and the hub's clock")
+}
+
+{
+  const at = (latency: number | null, loss?: number) => latencyLevel({ task_id: 1, ts: 0, latency, loss })
+  assert.deepEqual([at(99), at(100), at(199), at(200), at(299), at(300)], [0, 1, 1, 2, 2, 3])
+  assert.equal(at(40, 1), 2, "any loss is at least yellow")
+  assert.equal(at(40, 20), 3)
+  assert.equal(at(null, 100), 3)
+  console.log("latency levels")
 }
