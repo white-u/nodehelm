@@ -1,5 +1,7 @@
-//! Approximate jump locations from ip2region's offline IPv4 and IPv6 XDB
-//! tables. Looking up a trace never sends its addresses to a third party.
+//! Approximate hop locations from ip2region's offline IPv4 XDB table, held
+//! while route tasks exist and refreshed monthly. IPv6 hops, which would need
+//! its 37 MB table, fall back to the address range's registered country from
+//! the ASN table. Looking up a trace never sends its addresses anywhere.
 
 use std::fs::File;
 use std::io::Read;
@@ -12,7 +14,8 @@ use anyhow::{ensure, Result};
 use tokio::sync::Notify;
 use tracing::warn;
 
-use super::{asn, lines::country_name};
+use super::asn;
+use super::lines::{country_name, Hop};
 use crate::{agent_ws::public, Shared};
 
 const DATA: &str = "https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data";
@@ -22,40 +25,35 @@ const MAX_DATABASE: u64 = 64 << 20;
 const HEADER: usize = 256;
 const INDEX_END: usize = HEADER + 65_536 * 8;
 
-#[derive(Clone, Default)]
-pub(super) struct Databases {
-    v4: Option<Arc<Xdb>>,
-    v6: Option<Arc<Xdb>>,
-}
+const FILE: &str = "ip2region_v4.xdb";
+/// One IPv4 segment: first and last address, then the location's length and
+/// offset.
+const SEGMENT: usize = 4 + 4 + 2 + 4;
 
-static DATABASES: RwLock<Databases> = RwLock::new(Databases { v4: None, v6: None });
+static DATABASE: RwLock<Option<Arc<Xdb>>> = RwLock::new(None);
 static WAKE: Notify = Notify::const_new();
 
 pub(super) fn wake() {
     WAKE.notify_one();
 }
 
-pub(super) fn current() -> Databases {
-    DATABASES.read().unwrap_or_else(|e| e.into_inner()).clone()
+fn current() -> Option<Arc<Xdb>> {
+    DATABASE.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-fn install(v6: bool, db: Arc<Xdb>) {
-    let mut tables = DATABASES.write().unwrap_or_else(|e| e.into_inner());
-    if v6 {
-        tables.v6 = Some(db);
-    } else {
-        tables.v4 = Some(db);
-    }
+fn install(database: Option<Xdb>) {
+    *DATABASE.write().unwrap_or_else(|e| e.into_inner()) = database.map(Arc::new);
 }
 
 pub async fn keep_fresh(app: Shared) {
     let Some(dir) = asn::directory() else { return };
-    let (mut failed_v4, mut failed_v6) = (None, None);
+    let path = dir.join(FILE);
+    let mut failed_at: Option<tokio::time::Instant> = None;
     loop {
         if tokio::task::block_in_place(|| super::any_tasks(&app.db)).unwrap_or(false) {
-            tokio::join!(refresh(&dir, false, &mut failed_v4), refresh(&dir, true, &mut failed_v6));
+            refresh(&path, &mut failed_at).await;
         } else {
-            *DATABASES.write().unwrap_or_else(|e| e.into_inner()) = Databases::default();
+            install(None);
         }
         tokio::select! {
             _ = tokio::time::sleep(RETRY) => {}
@@ -64,46 +62,39 @@ pub async fn keep_fresh(app: Shared) {
     }
 }
 
-async fn refresh(dir: &Path, v6: bool, failed_at: &mut Option<tokio::time::Instant>) {
-    let filename = if v6 { "ip2region_v6.xdb" } else { "ip2region_v4.xdb" };
-    let path = dir.join(filename);
-    let loaded = current();
-    let mut has_database = if v6 { loaded.v6.is_some() } else { loaded.v4.is_some() };
-    if !has_database && path.exists() {
-        let file = path.clone();
-        match tokio::task::spawn_blocking(move || Xdb::open(&file, v6)).await {
-            Ok(Ok(database)) => {
-                install(v6, Arc::new(database));
-                has_database = true;
-            }
-            Ok(Err(e)) => warn!("reading route location database {filename} failed: {e:#}"),
-            Err(e) => warn!("reading route location database {filename} failed: {e}"),
+/// Loads the file if it is not held, and downloads it when missing or a month
+/// old, at most once per [`RETRY`] after a failure.
+async fn refresh(path: &Path, failed_at: &mut Option<tokio::time::Instant>) {
+    if current().is_none() && path.exists() {
+        let file = path.to_path_buf();
+        match tokio::task::spawn_blocking(move || Xdb::open(&file)).await {
+            Ok(Ok(database)) => install(Some(database)),
+            Ok(Err(e)) => warn!("reading route location database {FILE} failed: {e:#}"),
+            Err(e) => warn!("reading route location database {FILE} failed: {e}"),
         }
     }
-    if has_database && asn::age(&path).is_some_and(|age| age < REFRESH) {
-        return;
-    }
-    if failed_at.is_some_and(|at| at.elapsed() < RETRY) {
+    let fresh = current().is_some() && asn::age(path).is_some_and(|age| age < REFRESH);
+    if fresh || failed_at.is_some_and(|at| at.elapsed() < RETRY) {
         return;
     }
     let partial = path.with_extension("xdb.part");
     let result = async {
-        asn::download_to(&format!("{DATA}/{filename}"), &partial, MAX_DATABASE).await?;
+        asn::download_to(&format!("{DATA}/{FILE}"), &partial, MAX_DATABASE).await?;
         let copy = partial.clone();
-        let db = tokio::task::spawn_blocking(move || Xdb::open(&copy, v6)).await??;
-        tokio::fs::rename(&partial, &path).await?;
-        Ok::<_, anyhow::Error>(db)
+        let database = tokio::task::spawn_blocking(move || Xdb::open(&copy)).await??;
+        tokio::fs::rename(&partial, path).await?;
+        Ok::<_, anyhow::Error>(database)
     }
     .await;
     match result {
         Ok(database) => {
-            install(v6, Arc::new(database));
+            install(Some(database));
             *failed_at = None;
         }
         Err(e) => {
             let _ = tokio::fs::remove_file(partial).await;
             *failed_at = Some(tokio::time::Instant::now());
-            warn!("refreshing route location database {filename} failed: {e:#}");
+            warn!("refreshing route location database {FILE} failed: {e:#}");
         }
     }
 }
@@ -115,25 +106,23 @@ struct Xdb {
 }
 
 impl Xdb {
-    fn open(path: &Path, v6: bool) -> Result<Self> {
+    fn open(path: &Path) -> Result<Self> {
         let mut bytes = Vec::new();
         File::open(path)?.take(MAX_DATABASE + 1).read_to_end(&mut bytes)?;
         ensure!(bytes.len() as u64 <= MAX_DATABASE, "XDB exceeds the size limit");
-        Self::parse(bytes, v6)
+        Self::parse(bytes)
     }
 
-    fn parse(bytes: Vec<u8>, v6: bool) -> Result<Self> {
+    fn parse(bytes: Vec<u8>) -> Result<Self> {
         // XDB v3 header: version, IP family, and four-byte index pointers.
         ensure!(bytes.len() > INDEX_END && bytes[..2] == 3u16.to_le_bytes(), "not an XDB v3 database");
-        let family = if v6 { 6u16 } else { 4u16 };
         ensure!(
-            bytes[16..18] == family.to_le_bytes() && bytes[18..20] == [4, 0],
+            bytes[16..18] == 4u16.to_le_bytes() && bytes[18..20] == [4, 0],
             "unexpected XDB index format"
         );
         let first = Self::pointer(&bytes, 8).unwrap_or_default();
         let last = Self::pointer(&bytes, 12).unwrap_or_default();
-        let address_size = if v6 { 16 } else { 4 };
-        let size = 2 * address_size + 6;
+        let size = SEGMENT;
         ensure!(
             first >= INDEX_END
                 && last >= first
@@ -159,13 +148,9 @@ impl Xdb {
             );
         }
         ensure!(
-            bytes[first..].chunks_exact(size).all(|segment| Self::location_text(
-                &bytes,
-                first,
-                segment,
-                address_size
-            )
-            .is_some()),
+            bytes[first..]
+                .chunks_exact(size)
+                .all(|segment| Self::location_text(&bytes, first, segment).is_some()),
             "invalid XDB location data"
         );
         Ok(Self { bytes, first, last })
@@ -175,13 +160,8 @@ impl Xdb {
         Some(u32::from_le_bytes(bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?) as usize)
     }
 
-    fn location_text<'a>(
-        bytes: &'a [u8],
-        first: usize,
-        segment: &[u8],
-        address_size: usize,
-    ) -> Option<&'a str> {
-        let len_offset = 2 * address_size;
+    fn location_text<'a>(bytes: &'a [u8], first: usize, segment: &[u8]) -> Option<&'a str> {
+        let len_offset = 8;
         let length = usize::from(u16::from_le_bytes(segment[len_offset..len_offset + 2].try_into().ok()?));
         let data = Self::pointer(segment, len_offset + 2)?;
         let end = data.checked_add(length)?;
@@ -191,12 +171,12 @@ impl Xdb {
         std::str::from_utf8(bytes.get(data..end)?).ok()
     }
 
-    fn search<const N: usize>(&self, bytes: [u8; N]) -> Option<&str> {
+    fn search(&self, bytes: [u8; 4]) -> Option<&str> {
         let prefix = u16::from_be_bytes(bytes[..2].try_into().ok()?);
         let entry = HEADER + usize::from(prefix) * 8;
         let start = Self::pointer(&self.bytes, entry)?;
         let end = Self::pointer(&self.bytes, entry + 4)?;
-        let size = 2 * N + 6;
+        let size = SEGMENT;
         // Vector entries point at the first and last segment, inclusive.
         if start < self.first
             || end > self.last
@@ -211,19 +191,17 @@ impl Xdb {
             let mid = (low + high) / 2;
             let offset = start + mid * size;
             let segment = self.bytes.get(offset..offset + size)?;
-            let mut first: [u8; N] = segment[..N].try_into().ok()?;
-            let mut last: [u8; N] = segment[N..2 * N].try_into().ok()?;
-            // IPv4 segment boundaries are little endian, IPv6 uses network order.
-            if N == 4 {
-                first.reverse();
-                last.reverse();
-            }
+            // Segment boundaries are stored little endian.
+            let mut first: [u8; 4] = segment[..4].try_into().ok()?;
+            let mut last: [u8; 4] = segment[4..8].try_into().ok()?;
+            first.reverse();
+            last.reverse();
             if bytes < first {
                 high = mid;
             } else if bytes > last {
                 low = mid + 1;
             } else {
-                return Self::location_text(&self.bytes, self.first, segment, N);
+                return Self::location_text(&self.bytes, self.first, segment);
             }
         }
         None
@@ -245,14 +223,36 @@ fn location(text: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-pub(super) fn place(tables: &Databases, networks: Option<&asn::Table>, ip: IpAddr) -> Option<(String, bool)> {
+/// Fills each hop's `location` from its addresses, the target hop's from the
+/// address traced. Whether any came from ip2region, which then needs citing.
+pub(super) fn locate(hops: &mut [Hop], target: Option<IpAddr>, networks: Option<&asn::Table>) -> bool {
+    let database = current();
+    let mut cited = false;
+    for hop in hops {
+        let target = target.filter(|_| hop.kind == "target");
+        let ips = if target.is_some() { target.as_slice() } else { &hop.ips[..] };
+        let mut found: Vec<String> = Vec::new();
+        for &ip in ips {
+            if let Some((location, from_ip2region)) = place(database.as_deref(), networks, ip) {
+                cited |= from_ip2region;
+                found.push(location);
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        hop.location = found.join(" / ");
+    }
+    cited
+}
+
+fn place(database: Option<&Xdb>, networks: Option<&asn::Table>, ip: IpAddr) -> Option<(String, bool)> {
     let ip = ip.to_canonical();
     if !public(ip) {
         return None;
     }
     let text = match ip {
-        IpAddr::V4(ip) => tables.v4.as_ref().and_then(|table| table.search(ip.octets())),
-        IpAddr::V6(ip) => tables.v6.as_ref().and_then(|table| table.search(ip.octets())),
+        IpAddr::V4(ip) => database.and_then(|table| table.search(ip.octets())),
+        IpAddr::V6(_) => None,
     };
     if let Some(found) = text.and_then(location) {
         return Some((found, true));
@@ -268,7 +268,7 @@ pub(super) fn place(tables: &Databases, networks: Option<&asn::Table>, ip: IpAdd
 mod tests {
     use super::*;
 
-    fn one_address<const N: usize>(mut address: [u8; N]) -> (Vec<u8>, usize) {
+    fn one_address(mut address: [u8; 4]) -> (Vec<u8>, usize) {
         let entry = HEADER + usize::from(u16::from_be_bytes(address[..2].try_into().unwrap())) * 8;
         let mut data = vec![0; INDEX_END];
         let text = "中国|湖北省|武汉市|联通|CN".as_bytes();
@@ -278,13 +278,11 @@ mod tests {
         data[..2].copy_from_slice(&3u16.to_le_bytes());
         data[8..12].copy_from_slice(&pointer);
         data[12..16].copy_from_slice(&pointer);
-        data[16] = if N == 4 { 4 } else { 6 };
+        data[16] = 4;
         data[18] = 4;
         data[entry..entry + 4].copy_from_slice(&pointer);
         data[entry + 4..entry + 8].copy_from_slice(&pointer);
-        if N == 4 {
-            address.reverse();
-        }
+        address.reverse();
         data.extend(address);
         data.extend(address);
         data.extend((text.len() as u16).to_le_bytes());
@@ -293,26 +291,19 @@ mod tests {
     }
 
     #[test]
-    fn reads_both_families_and_rejects_out_of_bounds_segments() {
+    fn reads_addresses_and_rejects_out_of_bounds_segments() {
         let ip = [220, 202, 13, 197];
         let (data, entry) = one_address(ip);
-        let database = Xdb::parse(data.clone(), false).unwrap();
+        let database = Xdb::parse(data.clone()).unwrap();
         assert_eq!(database.search(ip).and_then(location).as_deref(), Some("中国 · 湖北 · 武汉"));
         assert!(database.search([220, 202, 13, 198]).is_none());
         let mut corrupt = data.clone();
         corrupt[entry + 4..entry + 8].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(Xdb::parse(corrupt, false).is_err());
+        assert!(Xdb::parse(corrupt).is_err());
         let mut corrupt = data;
         let last_pointer = corrupt.len() - 4;
         corrupt[last_pointer..].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(Xdb::parse(corrupt, false).is_err());
-
-        let v6 = "240e:0:a::ca:5d9c".parse::<std::net::Ipv6Addr>().unwrap().octets();
-        let (data, _) = one_address(v6);
-        assert_eq!(
-            Xdb::parse(data, true).unwrap().search(v6).and_then(location).as_deref(),
-            Some("中国 · 湖北 · 武汉")
-        );
+        assert!(Xdb::parse(corrupt).is_err());
     }
 
     #[test]
@@ -331,8 +322,7 @@ mod tests {
             "1.0.0.0\t1.0.0.255\t13335\tAU\tCloudflare\n\
              1.0.1.0\t1.0.1.255\t13335\tSG\tCloudflare\n",
         );
-        let empty = Databases::default();
-        assert_eq!(place(&empty, Some(&table), "1.0.1.1".parse().unwrap()), Some(("新加坡".into(), false)));
-        assert_eq!(place(&empty, Some(&table), "10.1.0.1".parse().unwrap()), None);
+        assert_eq!(place(None, Some(&table), "1.0.1.1".parse().unwrap()), Some(("新加坡".into(), false)));
+        assert_eq!(place(None, Some(&table), "10.1.0.1".parse().unwrap()), None);
     }
 }

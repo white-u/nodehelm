@@ -357,7 +357,7 @@ fn build(app: &App, input: Option<Layout>) -> Result<(Graph, Layout)> {
         (graph, layout, changed)
     };
     for node in changed {
-        crate::agent_ws::push_ping_tasks(app, Some(node));
+        crate::agent_ws::push_tasks(app, Some(node));
     }
     Ok((graph, layout))
 }

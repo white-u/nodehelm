@@ -31,14 +31,13 @@ type Trace = {
   address?: string
   reached: boolean
   error?: string
-  manual: boolean
   ip2region?: boolean
   chain: Step[]
   hops: Hop[]
   line?: Tier & { carrier: string }
 }
-type Summary = { carrier?: string; level?: Tier["level"]; line?: string; via?: string; network?: string }
-type Change = { ts: number; kind: "down" | "up" | "change"; before: Summary; after: Summary; until?: number }
+type Summary = { carrier: string; level: Tier["level"]; line: string; via?: string }
+type Change = { ts: number; kind: "down" | "up"; before: Summary; after: Summary; until?: number }
 type Task = { id: number; name: string; interval: number; latest: Trace | null; changes: Change[] }
 
 const STAGES: Record<number, string> = { 1: "起点", 2: "国际中转", 3: "进入国内", 4: "国内骨干", 5: "目标", 6: "目标网络" }
@@ -237,19 +236,15 @@ function Hops({ hops }: { hops: Hop[] }) {
 }
 
 function Rated({ s }: { s: Summary }) {
-  return s.level && s.line ? <TierBadge level={s.level}>{s.line} {WORD[s.level]}</TierBadge> : <>{s.network || s.via || "其他路径"}</>
+  return <TierBadge level={s.level}>{s.line} {WORD[s.level]}</TierBadge>
 }
 
 function ChangeText({ c }: { c: Change }) {
-  const rated = !!(c.before.level && c.after.level)
-  const via = c.after.via ? ` · 经 ${c.after.via}` : ""
-  if (!rated) return <>路径变化 <Rated s={c.before} /> → <Rated s={c.after} />{via}</>
   return (
     <>
       {c.after.carrier}线路 <Rated s={c.before} /> → <Rated s={c.after} />
-      {c.kind === "down" && <b className="text-xs"> 降级</b>}
-      {c.kind === "up" && <b className="text-xs"> 恢复</b>}
-      {via}
+      <b className="text-xs"> {c.kind === "down" ? "降级" : "恢复"}</b>
+      {c.after.via && ` · 经 ${c.after.via}`}
     </>
   )
 }

@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::hash::BuildHasher;
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Semaphore};
@@ -520,7 +520,7 @@ impl Routes {
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     ticker.tick().await;
-                    if !run(&gate, &tx, &spawned, false).await {
+                    if !run(&gate, &tx, &spawned).await {
                         return;
                     }
                 }
@@ -539,7 +539,7 @@ impl Routes {
         let Some((task, _)) = self.running.iter().find(|(t, _)| t.id == id) else { return };
         let (gate, tx, task) = (self.gate.clone(), self.tx.clone(), task.clone());
         self.manual.push(tokio::spawn(async move {
-            run(&gate, &tx, &task, true).await;
+            run(&gate, &tx, &task).await;
         }));
     }
 }
@@ -553,17 +553,14 @@ impl Drop for Routes {
 }
 
 /// One trace of `task`, sent to the hub. False once the session is gone.
-async fn run(gate: &Semaphore, tx: &mpsc::Sender<Message>, task: &RouteTask, manual: bool) -> bool {
+async fn run(gate: &Semaphore, tx: &mpsc::Sender<Message>, task: &RouteTask) -> bool {
     let Ok(_turn) = gate.acquire().await else { return false };
     let target = task.target.clone();
-    let started = Instant::now();
     let Ok(trace) = tokio::task::spawn_blocking(move || trace(&target)).await else { return true };
     let mut params = serde_json::to_value(&trace).unwrap_or_default();
     if let Some(fields) = params.as_object_mut() {
         fields.insert("task_id".into(), task.id.into());
         fields.insert("revision".into(), task.revision.into());
-        fields.insert("manual".into(), manual.into());
-        fields.insert("took_ms".into(), (started.elapsed().as_millis() as u64).into());
     }
     tx.send(crate::notify("route.result", params)).await.is_ok()
 }

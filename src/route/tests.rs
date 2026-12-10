@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::db::Node;
+use crate::db::{Db, Node};
 
 fn app() -> App {
     App::for_test(Db::open(":memory:").unwrap())
@@ -176,48 +176,44 @@ fn a_change_holds_before_it_counts() {
         )
         .unwrap(),
     };
-    let note = watch::note("SG", "电信", &c).unwrap();
+    let note = watch::note("SG", "电信", &c);
     assert_eq!(note.title, "🟠 SG 路由降级");
     assert_eq!(note.message, "电信：电信线路 CN2 GT（优化） → 163（普通） · 经 PCCW");
     asn::install(None);
 }
 
 #[test]
-fn changing_a_target_hides_old_history_and_rejects_in_flight_results() {
+fn changing_a_target_clears_its_history_and_rejects_in_flight_results() {
     let app = app();
     let node = node(&app, "SG");
     let id = save_task(&app.db, &task(vec![node])).unwrap();
-    let read = |ts| read_record(&app.db.conn(), node, id, ts, "SG").unwrap().map(|r| r.ts);
+    let count = |table: &str| -> i64 {
+        app.db.conn().query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+    };
     let old = || trace(id, hops(&["202.97.1.1"]), false);
     record(&app, node, old(), 100).unwrap();
+    app.db
+        .conn()
+        .execute_batch(&format!(
+            "INSERT INTO route_change (node_id,task_id,ts,kind,before,after) VALUES ({node},{id},100,'change','{{}}','{{}}');
+             INSERT OR IGNORE INTO route_state (node_id,task_id,observations) VALUES ({node},{id},'{{}}');"
+        ))
+        .unwrap();
+
     let mut edited = RouteTask { id, name: "renamed".into(), ..task(vec![node]) };
     save_task(&app.db, &edited).unwrap();
-    assert_eq!(read(None), Some(100));
-    app.db.conn().execute(
-        "INSERT OR IGNORE INTO route_state (node_id,task_id,current,summary) VALUES (?1,?2,'4134#163','{}')",
-        params![node, id],
-    ).unwrap();
-    app.db.conn().execute(
-        "INSERT INTO route_change (node_id,task_id,ts,kind,before,after) VALUES (?1,?2,100,'change','{}','{}')",
-        params![node, id],
-    ).unwrap();
+    assert_eq!((count("route_record"), count("route_change")), (1, 1), "a rename keeps the history");
+
     edited.target = "202.96.209.133:80".into();
     save_task(&app.db, &edited).unwrap();
     assert_eq!(tasks_for(&app.db, node).unwrap()[0]["revision"], 1);
-    assert_eq!(
-        app.db.conn().query_row("SELECT COUNT(*) FROM route_state", [], |r| r.get::<_, i64>(0)).unwrap(),
-        0
-    );
-    assert!(changes(&app.db.conn(), node, id).unwrap().is_empty());
-    assert_eq!(read(Some(100)), None);
+    for table in ["route_record", "route_change", "route_state"] {
+        assert_eq!(count(table), 0, "{table}");
+    }
     record(&app, node, old(), 200).unwrap();
-    assert_eq!(read(None), None);
+    assert_eq!(count("route_record"), 0, "a trace of the old target is turned away");
     record(&app, node, Incoming { revision: 1, ..old() }, 300).unwrap();
-    assert_eq!(read(None), Some(300));
-    assert_eq!(
-        app.db.conn().query_row("SELECT COUNT(*) FROM route_record", [], |r| r.get::<_, i64>(0)).unwrap(),
-        2
-    );
+    assert_eq!(count("route_record"), 1);
 }
 
 #[test]
@@ -225,4 +221,44 @@ fn a_manual_run_waits_a_minute() {
     assert!(admit_run(-1, 1));
     assert!(!admit_run(-1, 1));
     assert!(admit_run(-1, 2));
+}
+
+#[test]
+fn the_first_release_schema_is_brought_up_to_date() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE node (id INTEGER PRIMARY KEY);
+         CREATE TABLE route_task (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+           target TEXT NOT NULL, interval INTEGER NOT NULL DEFAULT 1800,
+           auto_join INTEGER NOT NULL DEFAULT 0, notify INTEGER NOT NULL DEFAULT 1,
+           sort INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE route_state (node_id INTEGER NOT NULL, task_id INTEGER NOT NULL,
+           current TEXT NOT NULL, summary TEXT NOT NULL, pending TEXT NOT NULL DEFAULT '',
+           PRIMARY KEY (node_id, task_id));
+         INSERT INTO route_task (name, target) VALUES ('t', '1.1.1.1:443');
+         INSERT INTO route_state VALUES (1, 1, '1#', '{}', '');
+         CREATE TABLE route_change (node_id INTEGER NOT NULL, task_id INTEGER NOT NULL,
+           ts INTEGER NOT NULL, kind TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL,
+           PRIMARY KEY (node_id, task_id, ts));
+         INSERT INTO route_change VALUES (1, 1, 10, 'change', '{}', '{}'), (1, 1, 20, 'down', '{}', '{}');",
+    )
+    .unwrap();
+    ensure(&conn).unwrap();
+    ensure(&conn).unwrap();
+    let columns = |table: &str| -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')")).unwrap();
+        stmt.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(columns("route_state"), ["node_id", "task_id", "observations"]);
+    assert!(columns("route_task").contains(&"revision".to_owned()));
+    let kept: i64 = conn.query_row("SELECT COUNT(*) FROM route_task", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, 1, "tasks survive; only the derived state is rebuilt");
+    let kinds: Vec<String> = conn
+        .prepare("SELECT kind FROM route_change")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(kinds, ["down"], "path changes are no longer recorded");
 }

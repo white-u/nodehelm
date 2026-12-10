@@ -12,7 +12,7 @@ NodeHelm 后台的 Linux 监控 agent，源自 [monitor-probe/agent](https://git
 - token 走 `Authorization` 头，不进反向代理的 access log
 - 非回环地址拒绝明文 `ws://`
 - 路由任务用无特权 TCP traceroute（`IP_TTL` + `IP_RECVERR`，仅 Linux），不需要 root 或 `CAP_NET_RAW`
-- 路由回执带上任务下发的 `revision`，用于识别切换目标前的在途探测。旧 Agent 可继续运行原目标未改动的路由任务，修改目标后应升级监控 Agent。
+- 路由回执带上任务的 `revision`，hub 据此丢弃改目标前的在途探测
 
 ## 安装
 

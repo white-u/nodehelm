@@ -4,9 +4,12 @@
 //!
 //! The ratings are the community's, not the carriers': CN2 GIA, 9929 and
 //! CMIN2 are premium; CN2 GT and CMI are optimised; 163, 4837 and plain CMNET
-//! are ordinary. A line is decided where the path enters a Chinese carrier,
-//! and for China Telecom by address as much as by network, since CN2's
-//! 59.43/16 is announced by nobody.
+//! are ordinary. A line is only inferred from an overseas node to a target
+//! registered in mainland China. It is the carrier of the first hop registered
+//! there, rated by the backbone or international network that carrier's
+//! portion of the path shows; without one the path has no rating. Networks come
+//! from the ASN table first and, for router addresses it leaves out (CN2's
+//! 59.43/16 is announced by nobody), from [`PREFIXES`].
 
 use std::net::IpAddr;
 
@@ -30,6 +33,15 @@ pub struct Tier {
     /// `premium`, `opt` or `plain`.
     pub level: &'static str,
     pub name: &'static str,
+}
+
+/// A tier level as the pages word it.
+pub(super) fn tier_word(level: &str) -> &'static str {
+    match level {
+        "premium" => "精品",
+        "opt" => "优化",
+        _ => "普通",
+    }
 }
 
 /// The line of a path into China.
@@ -86,23 +98,11 @@ pub struct View {
     /// The transit networks, as the chain names them.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub via: String,
-    /// The public networks crossed, in order, repeats folded: what a change is
-    /// judged on. Empty without an ASN table.
-    #[serde(skip)]
-    pub networks: Vec<u32>,
+    /// Each hop's network, `Some(0)` for an internal hop or the target and
+    /// `None` for a silent or unknown one: what `watch` checks for a backbone
+    /// that went quiet rather than away.
     #[serde(skip)]
     pub evidence_asns: Vec<Option<u32>>,
-}
-
-impl View {
-    /// What a change is judged on, as stored: networks, then the line.
-    pub fn signature(&self) -> String {
-        if self.networks.is_empty() {
-            return String::new();
-        }
-        let path = self.networks.iter().map(u32::to_string).collect::<Vec<_>>().join(">");
-        format!("{path}#{}", self.line.as_ref().map_or("", |l| l.tier.name))
-    }
 }
 
 pub const STAGE_ORIGIN: u8 = 1;
@@ -234,8 +234,8 @@ fn carrier(asn: u32, description: &str) -> Option<Carrier> {
     }
 }
 
-/// Networks a carrier reaches the world through: the whole run of them is the
-/// entry stage. A path entering at a backbone has a one-hop entry.
+/// Networks a carrier reaches the world through. They sit outside the
+/// mainland, so they are transit on the way in, but still rate the line.
 fn international(asn: u32) -> bool {
     matches!(asn, 23764 | 10099 | 58453 | 58807)
 }
@@ -251,6 +251,7 @@ fn backbone(asn: u32) -> Option<&'static str> {
     }
 }
 
+/// Networks whose presence decides a rating; see [`line_of`].
 pub(super) fn rates_line(asn: u32) -> bool {
     backbone(asn).is_some() || matches!(asn, 58453 | 58807)
 }
@@ -381,6 +382,64 @@ fn ms(v: f64) -> String {
     }
 }
 
+/// A public address's network: the table's, else a known router prefix's.
+fn network(table: Option<&Table>, ip: IpAddr) -> Option<u32> {
+    if !public(ip) {
+        return None;
+    }
+    table.and_then(|t| t.lookup(ip)).map(|(asn, _)| asn).or_else(|| by_prefix(ip))
+}
+
+fn description(table: Option<&Table>, asn: u32) -> &str {
+    table.and_then(|t| t.describe(asn)).map_or("", |(_, d)| d)
+}
+
+/// Each hop's network by its first address; an unannounced hop between two of
+/// one network is taken as that network's.
+fn hop_networks(table: Option<&Table>, probes: &[Probe]) -> Vec<Option<u32>> {
+    let mut asns: Vec<Option<u32>> =
+        probes.iter().map(|p| p.ips.first().and_then(|ip| network(table, *ip))).collect();
+    for i in 0..asns.len() {
+        if asns[i].is_none() && probes[i].ips.first().is_some_and(|ip| public(*ip)) {
+            let before = asns[..i].iter().rev().flatten().next().copied();
+            let after = asns[i + 1..].iter().flatten().next().copied();
+            if before.is_some() && before == after {
+                asns[i] = before;
+            }
+        }
+    }
+    asns
+}
+
+/// Where the path enters the mainland and the line it rates as; both `None`
+/// unless an overseas node traces a target registered there.
+fn entry_line(
+    table: Option<&Table>,
+    probes: &[Probe],
+    asns: &[Option<u32>],
+    target: Option<IpAddr>,
+    node_country: &str,
+) -> (Option<usize>, Option<Line>) {
+    let mainland = |ip: IpAddr| table.and_then(|t| t.lookup(ip)).is_some_and(|(_, code)| code == *b"CN");
+    let into_china = !node_country.is_empty() && node_country != "CN" && target.is_some_and(mainland);
+    if !into_china {
+        return (None, None);
+    }
+    let domestic = |asn| (!international(asn)).then(|| carrier(asn, description(table, asn))).flatten();
+    let Some((i, network)) = asns.iter().zip(probes).enumerate().find_map(|(i, (asn, probe))| {
+        mainland(*probe.ips.first()?).then(|| Some((i, domestic((*asn)?)?))).flatten()
+    }) else {
+        return (None, None);
+    };
+    // The entry carrier can hand off to another mainland backbone nearer the
+    // destination. Only its own contiguous portion rates the entry.
+    let end = asns[i + 1..]
+        .iter()
+        .position(|asn| asn.and_then(domestic).is_some_and(|other| other != network))
+        .map_or(asns.len(), |j| i + 1 + j);
+    (Some(i), line_of(network, &asns[..end]))
+}
+
 /// Reads one trace. `node_country` is the node's ISO code, empty when unknown;
 /// `target` the address traced.
 pub fn classify(
@@ -390,52 +449,10 @@ pub fn classify(
     target: Option<IpAddr>,
     node_country: &str,
 ) -> View {
-    let lookup = |ip: IpAddr| -> Option<u32> {
-        if !public(ip) {
-            return None;
-        }
-        table.and_then(|t| t.lookup(ip)).map(|(asn, _)| asn).or_else(|| by_prefix(ip))
-    };
-    let description = |asn: u32| table.and_then(|t| t.describe(asn)).map_or("", |(_, d)| d);
-
-    // Each hop's network by its first address; an unannounced hop between two
-    // of one network is taken as that network's.
-    let mut asns: Vec<Option<u32>> =
-        probes.iter().map(|p| p.ips.first().and_then(|ip| lookup(*ip))).collect();
-    let public_hop = |p: &Probe| p.ips.first().is_some_and(|ip| public(*ip));
-    for i in 0..asns.len() {
-        if asns[i].is_none() && public_hop(&probes[i]) {
-            let before = asns[..i].iter().rev().flatten().next().copied();
-            let after = asns[i + 1..].iter().flatten().next().copied();
-            if before.is_some() && before == after {
-                asns[i] = before;
-            }
-        }
-    }
+    let asns = hop_networks(table, probes);
     let origin = asns.iter().flatten().next().copied();
-    let target_asn = target.and_then(lookup);
-    let into_china = !node_country.is_empty()
-        && node_country != "CN"
-        && target.and_then(|ip| table?.lookup(ip)).is_some_and(|(_, code)| code == *b"CN");
-    let domestic = |asn| (!international(asn)).then(|| carrier(asn, description(asn))).flatten();
-    let entry_carrier = into_china
-        .then(|| {
-            asns.iter().zip(probes).enumerate().find_map(|(i, (asn, probe))| {
-                let (_, code) = table?.lookup(*probe.ips.first()?)?;
-                (code == *b"CN").then(|| Some((i, domestic((*asn)?)?))).flatten()
-            })
-        })
-        .flatten();
-    let entry = entry_carrier.map(|(i, _)| i);
-    let line = entry_carrier.and_then(|(i, network)| {
-        // The entry carrier can hand off to another mainland backbone nearer
-        // the destination. Only its own contiguous portion rates the entry.
-        let end = asns[i + 1..]
-            .iter()
-            .position(|asn| asn.and_then(domestic).is_some_and(|other| other != network))
-            .map_or(asns.len(), |j| i + 1 + j);
-        line_of(network, &asns[..end])
-    });
+    let target_asn = target.and_then(|ip| network(table, ip));
+    let (entry, line) = entry_line(table, probes, &asns, target, node_country);
     let last = probes.len().checked_sub(1);
     let detours = asian(node_country) && entry.is_some();
 
@@ -527,20 +544,6 @@ pub fn classify(
         hops.push(hop);
     }
 
-    let networks = {
-        let mut seen: Vec<u32> = Vec::new();
-        for asn in asns.iter().flatten() {
-            if seen.last() != Some(asn) {
-                seen.push(*asn);
-            }
-        }
-        if table.is_some() {
-            seen
-        } else {
-            Vec::new()
-        }
-    };
-
     // The chain: one step per stage present.
     let mut chain = vec![Step {
         stage: STAGE_ORIGIN,
@@ -624,7 +627,7 @@ pub fn classify(
             _ => *asn,
         })
         .collect();
-    View { chain, hops, line, via, networks, evidence_asns }
+    View { chain, hops, line, via, evidence_asns }
 }
 
 #[cfg(test)]
@@ -693,7 +696,6 @@ mod tests {
         assert_eq!(labels, ["新加坡机房", "Epsilon · PCCW", "163", "电信 163 骨干网", "未回应"]);
         assert_eq!(v.chain[1].warn.as_deref(), Some("绕路"));
         assert!(v.chain[4].dim);
-        assert_eq!(v.signature(), "134677>44356>31713>4134#163");
     }
 
     #[test]
@@ -746,14 +748,12 @@ mod tests {
         let target = "112.64.1.1".parse().ok();
         let v = classify(Some(&t), &unicom, false, target, "HK");
         assert_eq!(v.line.unwrap().tier.name, "4837");
-        assert_eq!(v.networks, [10099, 4837]);
         assert!(classify(Some(&t), &unicom[..1], false, target, "HK").line.is_none());
 
         let mobile = [p(&["223.119.8.1"], Some(1.0)), p(&["221.183.92.121"], Some(20.0))];
         let target = "211.136.12.1".parse().ok();
         let v = classify(Some(&t), &mobile, false, target, "HK");
         assert_eq!(v.line.unwrap().tier.name, "CMIN2");
-        assert_eq!(v.networks, [58807, 9808]);
         let overseas = classify(Some(&t), &mobile, false, "1.1.1.1".parse().ok(), "SG");
         let outbound = classify(Some(&t), &mobile, false, target, "CN");
         for view in [overseas, outbound] {
@@ -805,7 +805,6 @@ mod tests {
         assert_eq!(v.chain[0].label, "机房");
         assert!(v.line.is_none());
         assert_eq!(v.hops[1].sub, "中国联通 · AS4837");
-        assert_eq!(v.signature(), "");
     }
 
     #[test]

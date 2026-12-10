@@ -88,7 +88,8 @@ impl Arrival {
 pub struct Agent {
     /// Distinguishes one session on a node from the next; see [`release`].
     pub session: u64,
-    /// Asks the session to resend the node's probe list; see [`push_ping_tasks`].
+    /// Asks the session to resend the node's task lists and any queued route runs;
+    /// see [`push_tasks`].
     /// Closed, it ends the session.
     pub tx: mpsc::Sender<()>,
     /// The latest report, or `None` between connecting and the first one.
@@ -1366,11 +1367,12 @@ async fn send_tasks(app: &App, node_id: i64, socket: &mut WebSocket, failing: &m
     Ok(())
 }
 
-/// Asks the connected agents' sessions to resend their probe lists, so a panel
+/// Asks the connected agents' sessions to resend their probe and route task
+/// lists, so a panel
 /// edit takes effect without waiting for a reconnect. `only` limits it to one
 /// node, for an edit that changed that node alone. The read happens in each
 /// session, which retries a failed one on its heartbeat.
-pub fn push_ping_tasks(app: &App, only: Option<i64>) {
+pub fn push_tasks(app: &App, only: Option<i64>) {
     let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
     for (_, agent) in agents.iter().filter(|(id, _)| only.is_none_or(|only| only == **id)) {
         // Full means a resend is already queued; closed, a session ending.
@@ -2295,10 +2297,10 @@ mod tests {
         app.agents.write().unwrap().insert(a, Agent::new(1, ta));
         app.agents.write().unwrap().insert(b, Agent::new(2, tb));
 
-        push_ping_tasks(&app, Some(a));
+        push_tasks(&app, Some(a));
         assert!(to_a.try_recv().is_ok());
         assert!(to_b.try_recv().is_err(), "an edit of one node is pushed to that node alone");
-        push_ping_tasks(&app, None);
+        push_tasks(&app, None);
         assert!(to_a.try_recv().is_ok() && to_b.try_recv().is_ok());
 
         let list =
