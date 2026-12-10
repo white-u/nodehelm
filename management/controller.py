@@ -180,7 +180,7 @@ class Controller:
             diagnostic = str(error) if isinstance(error, Rejected) else type(error).__name__
             write(self.root / 'last-error.json', {'id': journal['id'], 'stage': 'restore', 'reason': diagnostic})
             return {'id': journal['id'], 'status': 'recovery_failed',
-                    'message': '恢复未完成，已暂停写入。请在 VPS 检查服务后运行 sudo nodehelm'}
+                    'message': f'恢复未完成，已暂停写入：{diagnostic}。核实后再运行 sudo nodehelm'}
         message = '应用失败，已恢复原配置及服务状态'
         if backup.get('kind') == 'core' and not backup['mutation_started']:
             message = '核心切换前已中止，保留当前配置和运行状态'
@@ -215,7 +215,10 @@ class Controller:
                         # Resource backups already record the affected port, including in older journals.
                         port = journal.get('backup', {}).get('port')
                         self.driver.verify(journal['after'], {'port': port} if port is not None else {})
-                except Exception:
-                    return {'id': journal['id'], 'status': 'recovery_failed', 'message': '已提交状态核实失败，请检查服务'}
+                except Exception as error:
+                    diagnostic = str(error) if isinstance(error, Rejected) else type(error).__name__
+                    write(self.root / 'last-error.json', {'id': journal['id'], 'stage': 'verify', 'reason': diagnostic})
+                    return {'id': journal['id'], 'status': 'recovery_failed',
+                            'message': f'已提交状态核实失败：{diagnostic}。核实后再运行 sudo nodehelm'}
                 return self._commit(journal, receipt, '已核实此前应用成功')
             return self._restore(journal, receipt)

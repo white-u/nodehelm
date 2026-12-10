@@ -254,6 +254,22 @@ class PmBlockTests(unittest.TestCase):
         with patch('pm.entries', side_effect=[tables, foreign]), self.assertRaises(Rejected):
             _blocked(driver)
 
+    def test_ownership_falls_back_to_text_when_json_omits_table_comments(self):
+        # nft 1.0.6 on Debian 12: no "comment" in -j output, present in text output.
+        owner = 'node-manager/pm/' + '0' * 32
+        text = (f'table inet node_manager_pm {{\n\tcomment "{owner}"\n\tchain input {{\n'
+                '\t\ttype filter hook input priority filter + 10; policy accept;\n\t}\n}\n')
+        bare = {'family': 'inet', 'name': 'node_manager_pm'}
+        with patch('pm.nft', return_value=text) as nft:
+            self.assertEqual(pm.table_comment(bare), owner)
+        nft.assert_called_once_with('list', 'table', 'inet', 'node_manager_pm')
+        chain_only = 'table inet node_manager_pm {\n\tchain input {\n\t\tcomment "x"\n\t}\n}\n'
+        with patch('pm.nft', return_value=chain_only):
+            self.assertIsNone(pm.table_comment(bare), 'a chain comment is not the table comment')
+        with patch('pm.nft') as nft:
+            self.assertEqual(pm.table_comment({**bare, 'comment': owner}), owner)
+        nft.assert_not_called()
+
     def test_failed_reality_handshakes_are_read_from_managed_sb_units_only(self):
         log = ('process connection from 203.0.113.9:40000: TLS handshake: REALITY: processed invalid connection\n'
                'process connection from [2001:db8::9]:40001: TLS handshake: REALITY: processed invalid connection\n'

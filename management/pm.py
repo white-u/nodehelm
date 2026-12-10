@@ -322,6 +322,21 @@ def entries(*args):
         raise Rejected('无法识别 nftables 状态', 'pm_nft') from None
 
 
+def table_comment(table):
+    """nft 1.0.6 (Debian 12) leaves table comments out of its JSON; its text output keeps them."""
+    if 'comment' in table:
+        return table['comment']
+    for line in nft('list', 'table', table['family'], table['name']).splitlines()[1:]:
+        line = line.strip()
+        if line.endswith('{') or line == '}':
+            # Only the table's own lines come before its first chain or set.
+            return None
+        match = re.fullmatch(r'comment "(.*)"', line)
+        if match:
+            return match[1]
+    return None
+
+
 def teardown(live):
     # The epoch must still exist in the same atomic transaction.
     return f'delete chain {live["table"]} epoch_{live["epoch"]}\ndelete table {live["table"]}\n'
@@ -406,7 +421,7 @@ class Driver:
             if kind == 'metainfo':
                 continue
             if kind == 'table':
-                owned = bool(self.owner and value.get('comment') == self.owner)
+                owned = bool(self.owner and table_comment(value) == self.owner)
             if kind == 'chain' and re.fullmatch(r'epoch_[0-9a-f]{16}', value['name']):
                 epochs.append(value['name'][6:])
             if kind == 'counter':
@@ -871,7 +886,7 @@ class Driver:
             return None
         found = set()
         for row in entries('list', 'table', family, name):
-            if 'table' in row and not (self.owner and row['table'].get('comment') == self.owner):
+            if 'table' in row and not (self.owner and table_comment(row['table']) == self.owner):
                 raise Rejected('存在同名但不属于 PM 的阻断表，已跳过阻断', 'pm_conflict')
             for item in row.get('set', {}).get('elem', []):
                 value = item.get('elem', {}).get('val', item) if isinstance(item, dict) else item
