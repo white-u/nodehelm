@@ -186,11 +186,11 @@ function LatencyStrips({ rows, step }: { rows: LatencyRow[]; step: number }) {
                 />
               ))}
             </div>
-            <span className={cn("tnum text-right font-medium", row.current === null && "text-lat-3")}>
+            <span className={cn("tnum text-right text-[11px] font-medium", row.current === null && "text-lat-3")}>
               {row.current === undefined ? "—" : row.current === null ? "超时" : `${row.current} ms`}
             </span>
             <span
-              className={cn("tnum min-w-7 text-right", LEVEL_TEXT[row.loss >= 20 ? 3 : 2])}
+              className={cn("tnum min-w-7 text-right text-[11px]", LEVEL_TEXT[row.loss >= 20 ? 3 : 2])}
               title={row.loss > 0 ? "最近一小时丢包" : undefined}
             >
               {row.loss > 0 ? lossText(row.loss) : ""}
