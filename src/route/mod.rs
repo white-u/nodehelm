@@ -8,6 +8,7 @@
 //! change is judged on is fixed when a trace is filed; see [`watch`].
 
 pub mod asn;
+pub mod geo;
 mod lines;
 #[cfg(test)]
 mod tests;
@@ -490,6 +491,8 @@ pub struct RecordView {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub error: String,
     pub manual: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ip2region: bool,
     #[serde(flatten)]
     pub view: View,
 }
@@ -527,8 +530,26 @@ fn read_record(
         })
         .collect();
     let table = asn::current();
-    let view = classify(table.as_deref(), &probes, reached, address.parse().ok(), country);
-    Ok(Some(RecordView { ts, address, reached, error, manual, view }))
+    let target = address.parse().ok();
+    let mut view = classify(table.as_deref(), &probes, reached, target, country);
+    let database = geo::current();
+    let mut ip2region = false;
+    for hop in &mut view.hops {
+        let target_ip = target.filter(|_| hop.kind == "target");
+        let ips = target_ip.as_slice();
+        let ips = if ips.is_empty() { &hop.ips[..] } else { ips };
+        let mut locations = Vec::new();
+        for &ip in ips {
+            if let Some((location, from_ip2region)) = geo::place(&database, table.as_deref(), ip) {
+                ip2region |= from_ip2region;
+                locations.push(location);
+            }
+        }
+        locations.sort_unstable();
+        locations.dedup();
+        hop.location = locations.join(" / ");
+    }
+    Ok(Some(RecordView { ts, address, reached, error, manual, ip2region, view }))
 }
 
 #[derive(Serialize, Debug)]
@@ -621,6 +642,7 @@ async fn save(_: Admin, State(app): State<Shared>, Json(mut task): Json<RouteTas
     match save_task(&app.db, &task) {
         Ok(id) => {
             asn::wake();
+            geo::wake();
             agent_ws::push_ping_tasks(&app, None);
             Json(json!({"id": id})).into_response()
         }
@@ -644,6 +666,7 @@ async fn remove(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Res
     match delete_task(&app.db, id) {
         Ok(()) => {
             asn::wake();
+            geo::wake();
             agent_ws::push_ping_tasks(&app, None);
             ok()
         }

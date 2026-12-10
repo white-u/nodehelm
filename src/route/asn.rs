@@ -32,8 +32,8 @@ const MAX_DOWNLOAD: u64 = 64 << 20;
 const MIN_RANGES: usize = 100_000;
 
 pub struct Table {
-    v4: Vec<(u32, u32, u32, bool)>,
-    v6: Vec<(u128, u128, u32, bool)>,
+    v4: Vec<(u32, u32, u32, [u8; 2])>,
+    v6: Vec<(u128, u128, u32, [u8; 2])>,
     /// `(asn, start, end)` into `text`, sorted by ASN: `CC\tdescription`.
     names: Vec<(u32, u32, u32)>,
     text: String,
@@ -57,12 +57,13 @@ impl Table {
             if asn == 0 {
                 continue;
             }
+            let code = country.as_bytes().try_into().unwrap_or_default();
             match (start.parse::<IpAddr>(), end.parse::<IpAddr>()) {
                 (Ok(IpAddr::V4(s)), Ok(IpAddr::V4(e))) => {
-                    push(&mut table.v4, u32::from(s), u32::from(e), asn, country == "CN")
+                    push(&mut table.v4, u32::from(s), u32::from(e), asn, code)
                 }
                 (Ok(IpAddr::V6(s)), Ok(IpAddr::V6(e))) => {
-                    push(&mut table.v6, u128::from(s), u128::from(e), asn, country == "CN")
+                    push(&mut table.v6, u128::from(s), u128::from(e), asn, code)
                 }
                 _ => continue,
             }
@@ -88,9 +89,9 @@ impl Table {
         self.v4.len() + self.v6.len()
     }
 
-    /// Network and whether this address range is registered in mainland China.
-    pub fn lookup(&self, ip: IpAddr) -> Option<(u32, bool)> {
-        fn find<T: Ord + Copy>(ranges: &[(T, T, u32, bool)], key: T) -> Option<(u32, bool)> {
+    /// Network and registered country of this address range.
+    pub fn lookup(&self, ip: IpAddr) -> Option<(u32, [u8; 2])> {
+        fn find<T: Ord + Copy>(ranges: &[(T, T, u32, [u8; 2])], key: T) -> Option<(u32, [u8; 2])> {
             let i = ranges.partition_point(|r| r.0 <= key).checked_sub(1)?;
             (ranges[i].1 >= key).then_some((ranges[i].2, ranges[i].3))
         }
@@ -114,19 +115,19 @@ impl Table {
 /// Appends a range, extending the last one when it is the same ASN and adjacent,
 /// as the file lists ranges in order.
 fn push<T: Copy + PartialOrd + std::ops::Add<Output = T> + From<u8>>(
-    v: &mut Vec<(T, T, u32, bool)>,
+    v: &mut Vec<(T, T, u32, [u8; 2])>,
     s: T,
     e: T,
     asn: u32,
-    mainland: bool,
+    country: [u8; 2],
 ) {
     if let Some(last) = v.last_mut() {
-        if last.2 == asn && last.3 == mainland && last.1 < s && last.1 + T::from(1) == s {
+        if last.2 == asn && last.3 == country && last.1 < s && last.1 + T::from(1) == s {
             last.1 = e;
             return;
         }
     }
-    v.push((s, e, asn, mainland));
+    v.push((s, e, asn, country));
 }
 
 static TABLE: RwLock<Option<Arc<Table>>> = RwLock::new(None);
@@ -154,6 +155,10 @@ pub fn wake() {
     WAKE.notify_one();
 }
 
+pub(super) fn directory() -> Option<PathBuf> {
+    DIR.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 fn load(path: &Path) -> Result<Table> {
     let file = std::fs::File::open(path)?;
     let table = Table::parse(BufReader::new(flate2::read::GzDecoder::new(file)))?;
@@ -163,7 +168,7 @@ fn load(path: &Path) -> Result<Table> {
     Ok(table)
 }
 
-fn age(path: &Path) -> Option<Duration> {
+pub(super) fn age(path: &Path) -> Option<Duration> {
     let modified = std::fs::metadata(path).ok()?.modified().ok()?;
     Some(SystemTime::now().duration_since(modified).unwrap_or_default())
 }
@@ -171,7 +176,7 @@ fn age(path: &Path) -> Option<Duration> {
 /// Holds the table while route tasks exist: downloads it when missing or a
 /// week old, loads it, and lets it go when the last task is deleted.
 pub async fn keep_fresh(app: Shared) {
-    let Some(dir) = DIR.read().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+    let Some(dir) = directory() else { return };
     let path = dir.join(FILE);
     let mut failed_at: Option<tokio::time::Instant> = None;
     loop {
@@ -215,29 +220,8 @@ pub async fn keep_fresh(app: Shared) {
 /// Fetches the file to a temporary name, checks that it reads as a table, and
 /// moves it into place.
 async fn download(path: &Path) -> Result<()> {
-    // Its own client: the shared one gives up after 15 s, which a slow link
-    // spends on the first megabyte.
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(600)).build()?;
-    let response = client.get(URL).send().await?.error_for_status()?;
-    if response.content_length().is_some_and(|n| n > MAX_DOWNLOAD) {
-        bail!("{} bytes is past the {MAX_DOWNLOAD}-byte ceiling", response.content_length().unwrap_or(0));
-    }
     let partial = path.with_extension("part");
-    let mut file = tokio::fs::File::create(&partial).await.with_context(|| partial.display().to_string())?;
-    let mut stream = response.bytes_stream();
-    let mut total = 0u64;
-    while let Some(chunk) = next(&mut stream).await {
-        let chunk = chunk?;
-        total += chunk.len() as u64;
-        if total > MAX_DOWNLOAD {
-            drop(file);
-            let _ = tokio::fs::remove_file(&partial).await;
-            bail!("past the {MAX_DOWNLOAD}-byte ceiling");
-        }
-        file.write_all(&chunk).await?;
-    }
-    file.sync_all().await?;
-    drop(file);
+    let total = download_to(URL, &partial, MAX_DOWNLOAD).await?;
     let check = partial.clone();
     let checked = tokio::task::spawn_blocking(move || load(&check).map(|t| t.ranges())).await?;
     match checked {
@@ -251,6 +235,31 @@ async fn download(path: &Path) -> Result<()> {
             Err(e.context("the download does not read as a table"))
         }
     }
+}
+
+pub(super) async fn download_to(url: &str, path: &Path, max_size: u64) -> Result<u64> {
+    // Its own client: the shared one gives up after 15 s, which a slow link
+    // spends on the first megabyte.
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(600)).build()?;
+    let response = client.get(url).send().await?.error_for_status()?;
+    if let Some(size) = response.content_length().filter(|&n| n > max_size) {
+        bail!("{size} bytes is past the {max_size}-byte ceiling");
+    }
+    let mut file = tokio::fs::File::create(path).await.with_context(|| path.display().to_string())?;
+    let mut stream = response.bytes_stream();
+    let mut total = 0u64;
+    while let Some(chunk) = next(&mut stream).await {
+        let chunk = chunk?;
+        total += chunk.len() as u64;
+        if total > max_size {
+            drop(file);
+            let _ = tokio::fs::remove_file(path).await;
+            bail!("past the {max_size}-byte ceiling");
+        }
+        file.write_all(&chunk).await?;
+    }
+    file.sync_all().await?;
+    Ok(total)
 }
 
 async fn next<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {

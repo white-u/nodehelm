@@ -22,6 +22,7 @@ type Hop = {
   kind: string
   title: string
   sub: string
+  location?: string
   tier?: Tier
   warn?: string
 }
@@ -31,13 +32,14 @@ type Trace = {
   reached: boolean
   error?: string
   manual: boolean
+  ip2region?: boolean
   chain: Step[]
   hops: Hop[]
   line?: Tier & { carrier: string }
 }
 type Summary = { carrier?: string; level?: Tier["level"]; line?: string; via?: string; network?: string }
 type Change = { ts: number; kind: "down" | "up" | "change"; before: Summary; after: Summary; until?: number }
-type Task = { id: number; name: string; target: string; interval: number; latest: Trace | null; changes: Change[] }
+type Task = { id: number; name: string; interval: number; latest: Trace | null; changes: Change[] }
 
 const STAGES: Record<number, string> = { 1: "起点", 2: "国际中转", 3: "进入国内", 4: "国内骨干", 5: "目标", 6: "目标网络" }
 const WORD = { premium: "精品", opt: "优化", plain: "普通" } as const
@@ -134,7 +136,8 @@ function merge(hops: Hop[]): Row[] {
     const prev = rows[rows.length - 1]
     const same =
       prev && prev.kind !== "target" && h.kind !== "target" && !h.tier && !h.warn && !prev.tier &&
-      prev.stage === h.stage && prev.kind === h.kind && prev.title === h.title && prev.sub === h.sub
+      prev.stage === h.stage && prev.kind === h.kind && prev.title === h.title && prev.sub === h.sub &&
+      prev.location === h.location
     if (!same) {
       rows.push({ ...h, last: h.ttl })
       continue
@@ -204,11 +207,15 @@ function Hops({ hops }: { hops: Hop[] }) {
               </td>
               <td className="min-w-0">
                 <span className={cn("inline-flex flex-wrap items-center gap-1.5", r.kind === "target" && "font-semibold")}>
-                  {r.kind === "internal" ? <Warn>内网</Warn> : r.title}
+                  {r.kind === "internal" ? <Warn>局域网</Warn> : r.title}
                   {r.tier && <TierBadge level={r.tier.level}>{r.tier.name} {WORD[r.tier.level]}</TierBadge>}
                   {r.warn && <Warn>{r.warn}</Warn>}
                 </span>
-                {r.sub && <small className="block text-xs text-muted-foreground">{r.sub}</small>}
+                {(r.sub || r.location) && (
+                  <small className="block wrap-break-word text-xs text-muted-foreground">
+                    {[r.sub, r.location].filter(Boolean).join(" · ")}
+                  </small>
+                )}
                 <small className="block text-xs break-all text-muted-foreground sm:hidden">{ips}</small>
               </td>
               <td className={cn("hidden text-right tnum sm:table-cell", loss > 0 && "text-muted-foreground")}>{loss}%</td>
@@ -387,7 +394,7 @@ export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; o
         </div>
       )}
       <div className="mt-1.5 text-right text-xs text-muted-foreground tnum">
-        {task.target} · 每 {span(task.interval)}
+        每 {span(task.interval)}
       </div>
 
       {!trace ? (
@@ -406,7 +413,14 @@ export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; o
               <Button variant="ghost" size="sm" className="h-6 border px-2 text-xs" onClick={() => setShown(null)}>返回最新</Button>
             ) : runButton}
           </div>
-          <h4 className="mt-5 mb-2 text-xs font-medium text-muted-foreground">逐跳详情</h4>
+          <div className="mt-5 mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <h4 className="font-medium">逐跳详情</h4>
+            {trace.ip2region && (
+              <a href="https://github.com/lionsoul2014/ip2region" target="_blank" rel="noreferrer" className="underline underline-offset-2">
+                归属地数据由 ip2region 提供
+              </a>
+            )}
+          </div>
           <Hops hops={trace.hops} />
         </>
       )}

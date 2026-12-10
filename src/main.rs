@@ -452,6 +452,7 @@ async fn run() -> Result<()> {
     tokio::spawn(notify::deliver(app.clone(), inbox));
     tokio::spawn(notify::watch(app.clone()));
     tokio::spawn(route::asn::keep_fresh(app.clone()));
+    tokio::spawn(route::geo::keep_fresh(app.clone()));
 
     let router = Router::new()
         // Read paths; the public page reaches these unauthenticated.

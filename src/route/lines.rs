@@ -69,6 +69,8 @@ pub struct Hop {
     pub kind: &'static str,
     pub title: String,
     pub sub: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub location: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier: Option<Tier>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -321,7 +323,7 @@ fn name(table: Option<&Table>, asn: u32) -> String {
 }
 
 /// Country codes to the names a chain opens with.
-fn country_name(code: &str) -> Option<&'static str> {
+pub(super) fn country_name(code: &str) -> Option<&'static str> {
     Some(match code.to_ascii_uppercase().as_str() {
         "SG" => "新加坡",
         "HK" => "香港",
@@ -414,13 +416,13 @@ pub fn classify(
     let target_asn = target.and_then(lookup);
     let into_china = !node_country.is_empty()
         && node_country != "CN"
-        && target.and_then(|ip| table?.lookup(ip)).is_some_and(|(_, mainland)| mainland);
+        && target.and_then(|ip| table?.lookup(ip)).is_some_and(|(_, code)| code == *b"CN");
     let domestic = |asn| (!international(asn)).then(|| carrier(asn, description(asn))).flatten();
     let entry_carrier = into_china
         .then(|| {
             asns.iter().zip(probes).enumerate().find_map(|(i, (asn, probe))| {
-                let (_, mainland) = table?.lookup(*probe.ips.first()?)?;
-                mainland.then(|| Some((i, domestic((*asn)?)?))).flatten()
+                let (_, code) = table?.lookup(*probe.ips.first()?)?;
+                (code == *b"CN").then(|| Some((i, domestic((*asn)?)?))).flatten()
             })
         })
         .flatten();
@@ -457,6 +459,7 @@ pub fn classify(
             kind: "unknown",
             title: String::new(),
             sub: String::new(),
+            location: String::new(),
             tier: None,
             warn: None,
         };
