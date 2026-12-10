@@ -217,6 +217,7 @@ impl Db {
             "INSERT INTO ping_node (task_id, node_id) SELECT id, ?1 FROM ping_task WHERE auto_join",
             [id],
         )?;
+        crate::route::join_new_node(&tx, id)?;
         tx.commit()?;
         Ok(id)
     }

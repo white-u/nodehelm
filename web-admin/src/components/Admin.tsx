@@ -1,9 +1,9 @@
 import { Management } from "@/features/services/Management"
-import { ArrowUpCircle, Bell, Database, Network, Palette, Radio, Server, Settings, Shield } from "lucide-react"
+import { ArrowUpCircle, Bell, Database, Network, Palette, Radio, Route, Server, Settings, Shield } from "lucide-react"
 
 import { behind, outdatedAgents, type Node } from "@/lib/api"
 import { Nodes } from "@/features/nodes/Nodes"
-import { Ping } from "@/features/monitoring/Ping"
+import { Ping, ROUTE } from "@/features/monitoring/Ping"
 import { Links } from "@/features/links/Links"
 import { Themes } from "@/features/settings/Themes"
 import { SettingsTab } from "@/features/settings/GeneralSettings"
@@ -16,6 +16,7 @@ const ADMIN_SECTIONS = [
   { path: "/admin/nodes", label: "节点", icon: Server },
   { path: "/admin/manage", label: "服务管理", icon: Server },
   { path: "/admin/ping", label: "延迟", icon: Radio },
+  { path: "/admin/route", label: "路由", icon: Route },
   { path: "/admin/links", label: "链路", icon: Network },
   { path: "/admin/notify", label: "通知", icon: Bell },
   { path: "/admin/data", label: "数据", icon: Database },
@@ -78,7 +79,9 @@ export function Admin({
         {path === "/admin/manage" ? (
           <Management nodes={nodes} registerLeaveGuard={registerLeaveGuard} />
         ) : path === "/admin/ping" ? (
-          <Ping nodes={nodes} />
+          <Ping key="ping" nodes={nodes} />
+        ) : path === "/admin/route" ? (
+          <Ping key="route" nodes={nodes} kind={ROUTE} />
         ) : path === "/admin/links" ? (
           <Links nodes={nodes} registerLeaveGuard={registerLeaveGuard} />
         ) : path === "/admin/notify" ? (

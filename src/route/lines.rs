@@ -1,0 +1,778 @@
+//! What a trace means: each hop's network and role, the stages the path
+//! passes through, and for a path into China, which line it takes and how
+//! that line is rated. Everything a page shows is worded here, once.
+//!
+//! The ratings are the community's, not the carriers': CN2 GIA, 9929 and
+//! CMIN2 are premium; CN2 GT and CMI are optimised; 163, 4837 and plain CMNET
+//! are ordinary. A line is decided where the path enters a Chinese carrier,
+//! and for China Telecom by address as much as by network, since CN2's
+//! 59.43/16 is announced by nobody.
+
+use std::net::IpAddr;
+
+use serde::Serialize;
+
+use super::asn::Table;
+use crate::agent_ws::public;
+
+/// One hop as stored: what answered and how.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Probe {
+    pub ips: Vec<IpAddr>,
+    pub sent: u8,
+    pub recv: u8,
+    pub best: Option<f64>,
+    pub avg: Option<f64>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Tier {
+    /// `premium`, `opt` or `plain`.
+    pub level: &'static str,
+    pub name: &'static str,
+}
+
+/// The line of a path into China.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Line {
+    /// 电信, 联通 or 移动.
+    pub carrier: &'static str,
+    #[serde(flatten)]
+    pub tier: Tier,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Step {
+    pub stage: u8,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warn: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dim: bool,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Hop {
+    pub ttl: u8,
+    pub ips: Vec<IpAddr>,
+    pub sent: u8,
+    pub recv: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg: Option<f64>,
+    pub stage: u8,
+    /// gateway, origin, internal, silent, transit, entry, backbone, province,
+    /// network, unknown or target.
+    pub kind: &'static str,
+    pub title: String,
+    pub sub: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<Tier>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warn: Option<String>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct View {
+    pub chain: Vec<Step>,
+    pub hops: Vec<Hop>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<Line>,
+    /// The transit networks, as the chain names them.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub via: String,
+    /// The public networks crossed, in order, repeats folded: what a change is
+    /// judged on. Empty without an ASN table.
+    #[serde(skip)]
+    pub networks: Vec<u32>,
+}
+
+impl View {
+    /// What a change is judged on, as stored: networks, then the line.
+    pub fn signature(&self) -> String {
+        if self.networks.is_empty() {
+            return String::new();
+        }
+        let path = self.networks.iter().map(u32::to_string).collect::<Vec<_>>().join(">");
+        format!("{path}#{}", self.line.as_ref().map_or("", |l| l.tier.name))
+    }
+}
+
+pub const STAGE_ORIGIN: u8 = 1;
+pub const STAGE_TRANSIT: u8 = 2;
+pub const STAGE_ENTRY: u8 = 3;
+pub const STAGE_BACKBONE: u8 = 4;
+pub const STAGE_TARGET: u8 = 5;
+pub const STAGE_NETWORK: u8 = 6;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Carrier {
+    Telecom,
+    Unicom,
+    Mobile,
+}
+
+impl Carrier {
+    fn word(self) -> &'static str {
+        match self {
+            Carrier::Telecom => "电信",
+            Carrier::Unicom => "联通",
+            Carrier::Mobile => "移动",
+        }
+    }
+}
+
+/// Router addresses the table gets wrong or leaves out, by prefix.
+const PREFIXES: &[(&str, u8, u32)] = &[
+    ("59.43.0.0", 16, 4809),    // CN2 backbone, unannounced
+    ("202.97.0.0", 16, 4134),   // 163 backbone
+    ("219.158.0.0", 16, 4837),  // China169 backbone
+    ("218.105.0.0", 16, 9929),  // CUII (9929)
+    ("223.118.0.0", 15, 58453), // CMI
+    ("223.120.0.0", 15, 58453), // CMI
+    ("221.183.0.0", 16, 9808),  // CMNET backbone
+];
+
+fn by_prefix(ip: IpAddr) -> Option<u32> {
+    let IpAddr::V4(v4) = ip else { return None };
+    let n = u32::from(v4);
+    PREFIXES.iter().find_map(|&(net, len, asn)| {
+        let net = u32::from(net.parse::<std::net::Ipv4Addr>().ok()?);
+        let mask = u32::MAX << (32 - len);
+        (n & mask == net & mask).then_some(asn)
+    })
+}
+
+fn in_prefix(ip: &IpAddr, net: [u8; 2]) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.octets()[..2] == net)
+}
+
+/// Short names for networks whose registered descriptions say little to a
+/// reader, and Chinese names for the Chinese carriers.
+const NAMES: &[(u32, &str)] = &[
+    (4134, "中国电信"),
+    (4809, "中国电信 CN2"),
+    (23764, "中国电信国际 CTG"),
+    (4811, "上海电信"),
+    (4812, "上海电信"),
+    (4837, "中国联通"),
+    (9929, "中国联通 9929"),
+    (10099, "中国联通国际 CUG"),
+    (17621, "上海联通"),
+    (17622, "广州联通"),
+    (17623, "深圳联通"),
+    (4808, "北京联通"),
+    (9808, "中国移动"),
+    (58453, "中国移动国际 CMI"),
+    (58807, "中国移动 CMIN2"),
+    (24400, "上海移动"),
+    (56040, "广东移动"),
+    (56041, "浙江移动"),
+    (56046, "江苏移动"),
+    (4766, "韩国 KT"),
+    (3491, "PCCW"),
+    (31713, "PCCW"),
+    (2914, "NTT"),
+    (6939, "HE"),
+    (174, "Cogent"),
+    (1299, "Arelion"),
+    (3257, "GTT"),
+    (3356, "Lumen"),
+    (6453, "Tata"),
+    (6461, "Zayo"),
+    (6762, "Sparkle"),
+    (9002, "RETN"),
+    (4775, "Globe"),
+    (4637, "Telstra"),
+    (7473, "Singtel"),
+    (9304, "HGC"),
+    (9269, "HKBN"),
+    (4760, "HKT"),
+    (2516, "KDDI"),
+    (2497, "IIJ"),
+    (17676, "SoftBank"),
+    (13335, "Cloudflare"),
+    (15169, "Google"),
+    (16509, "Amazon"),
+    (8075, "Microsoft"),
+    (37963, "阿里云"),
+    (45102, "阿里云"),
+    (45090, "腾讯云"),
+    (132203, "腾讯云"),
+    (20473, "Vultr"),
+    (14061, "DigitalOcean"),
+    (24940, "Hetzner"),
+    (16276, "OVH"),
+    (44356, "Epsilon"),
+];
+
+/// Networks whose routes into China are known to be congested.
+const CONGESTED: &[u32] = &[174, 6939];
+
+/// A carrier's backbone networks, its international ones, and the rest
+/// (provincial) recognised by description.
+fn carrier(asn: u32, description: &str) -> Option<Carrier> {
+    match asn {
+        4134 | 4809 | 23764 | 4811 | 4812 => return Some(Carrier::Telecom),
+        4837 | 9929 | 10099 | 4808 | 17621 | 17622 | 17623 => return Some(Carrier::Unicom),
+        9808 | 58453 | 58807 | 24400 | 56040 | 56041 | 56046 => return Some(Carrier::Mobile),
+        _ => {}
+    }
+    let d = description.to_ascii_uppercase();
+    if d.contains("CHINANET") || d.contains("CHINA TELECOM") {
+        Some(Carrier::Telecom)
+    } else if d.contains("UNICOM") || d.contains("CNCGROUP") || d.contains("CHINA169") {
+        Some(Carrier::Unicom)
+    } else if d.contains("CMNET") || d.contains("CHINA MOBILE") || d.contains("CHINAMOBILE") {
+        Some(Carrier::Mobile)
+    } else {
+        None
+    }
+}
+
+/// Networks a carrier reaches the world through: the whole run of them is the
+/// entry stage. A path entering at a backbone has a one-hop entry.
+fn international(asn: u32) -> bool {
+    matches!(asn, 23764 | 10099 | 58453 | 58807)
+}
+
+fn backbone(asn: u32) -> Option<&'static str> {
+    match asn {
+        4134 => Some("电信 163 骨干网"),
+        4809 => Some("电信 CN2 骨干网"),
+        4837 => Some("联通 169 骨干网"),
+        9929 => Some("联通 9929 骨干网"),
+        9808 => Some("移动骨干网"),
+        _ => None,
+    }
+}
+
+/// The line, from every hop: China Telecom's by its two backbones' addresses,
+/// the others by the networks crossed.
+fn line_of(carrier: Carrier, hops: &[(Option<u32>, &Probe)]) -> Line {
+    let has = |asn: u32| hops.iter().any(|(a, _)| *a == Some(asn));
+    let has_net = |net: [u8; 2]| hops.iter().any(|(_, p)| p.ips.iter().any(|ip| in_prefix(ip, net)));
+    let tier = match carrier {
+        Carrier::Telecom => {
+            let cn2 = has_net([59, 43]) || has(4809);
+            let plain = has_net([202, 97]);
+            match (cn2, plain) {
+                (true, false) => Tier { level: "premium", name: "CN2 GIA" },
+                (true, true) => Tier { level: "opt", name: "CN2 GT" },
+                _ => Tier { level: "plain", name: "163" },
+            }
+        }
+        Carrier::Unicom if has(9929) => Tier { level: "premium", name: "9929" },
+        Carrier::Unicom if has(10099) => Tier { level: "premium", name: "CUG" },
+        Carrier::Unicom => Tier { level: "plain", name: "4837" },
+        Carrier::Mobile if has(58807) => Tier { level: "premium", name: "CMIN2" },
+        Carrier::Mobile if has(58453) => Tier { level: "opt", name: "CMI" },
+        Carrier::Mobile => Tier { level: "plain", name: "CMNET" },
+    };
+    Line { carrier: carrier.word(), tier }
+}
+
+/// A short display name: the table's description less its handle and legal
+/// suffixes, unless [`NAMES`] has one.
+fn name(table: Option<&Table>, asn: u32) -> String {
+    if let Some((_, n)) = NAMES.iter().find(|(a, _)| *a == asn) {
+        return (*n).to_owned();
+    }
+    let Some((_, description)) = table.and_then(|t| t.describe(asn)) else { return format!("AS{asn}") };
+    let org = match description.split_once(" - ") {
+        Some((_, org)) => org,
+        // `HANDLE Name`: the handle is one upper-case word.
+        None => match description.split_once(' ') {
+            Some((handle, org)) if handle.chars().all(|c| !c.is_lowercase()) => org,
+            _ => description,
+        },
+    };
+    let mut org = org.trim().trim_end_matches(['.', ',']).to_owned();
+    for suffix in [
+        " Co., Ltd",
+        " Co.,Ltd",
+        " Pte Ltd",
+        " Pte. Ltd",
+        " Pty Ltd",
+        " Limited",
+        " Ltd",
+        " Inc",
+        " LLC",
+        " GmbH",
+        " B.V",
+        " S.A",
+        " Corporation",
+        " Corp",
+        ",",
+    ] {
+        if let Some(stripped) = org.strip_suffix(suffix) {
+            org = stripped.trim_end_matches(['.', ',', ' ']).to_owned();
+        }
+    }
+    if org.is_empty() {
+        return format!("AS{asn}");
+    }
+    org.chars().take(28).collect()
+}
+
+/// Country codes to the names a chain opens with.
+fn country_name(code: &str) -> Option<&'static str> {
+    Some(match code.to_ascii_uppercase().as_str() {
+        "SG" => "新加坡",
+        "HK" => "香港",
+        "TW" => "台湾",
+        "JP" => "日本",
+        "KR" => "韩国",
+        "CN" => "中国",
+        "MO" => "澳门",
+        "MY" => "马来西亚",
+        "TH" => "泰国",
+        "VN" => "越南",
+        "PH" => "菲律宾",
+        "ID" => "印尼",
+        "IN" => "印度",
+        "US" => "美国",
+        "CA" => "加拿大",
+        "GB" => "英国",
+        "DE" => "德国",
+        "FR" => "法国",
+        "NL" => "荷兰",
+        "RU" => "俄罗斯",
+        "AU" => "澳大利亚",
+        _ => return None,
+    })
+}
+
+/// Asia, where a jump of [`DETOUR`] before China means leaving the region.
+fn asian(code: &str) -> bool {
+    matches!(
+        code.to_ascii_uppercase().as_str(),
+        "SG" | "HK"
+            | "TW"
+            | "JP"
+            | "KR"
+            | "CN"
+            | "MO"
+            | "MY"
+            | "TH"
+            | "VN"
+            | "PH"
+            | "ID"
+            | "KH"
+            | "MM"
+            | "LA"
+    )
+}
+
+const DETOUR: f64 = 100.0;
+
+fn ms(v: f64) -> String {
+    if v < 10.0 {
+        format!("{v:.1} ms")
+    } else {
+        format!("{} ms", v.round() as i64)
+    }
+}
+
+/// Reads one trace. `node_country` is the node's ISO code, empty when unknown;
+/// `target` the address traced.
+pub fn classify(
+    table: Option<&Table>,
+    probes: &[Probe],
+    reached: bool,
+    target: Option<IpAddr>,
+    node_country: &str,
+) -> View {
+    let lookup = |ip: IpAddr| -> Option<u32> {
+        if !public(ip) {
+            return None;
+        }
+        by_prefix(ip).or_else(|| table?.lookup(ip))
+    };
+    let description = |asn: u32| table.and_then(|t| t.describe(asn)).map_or("", |(_, d)| d);
+
+    // Each hop's network by its first address; an unannounced hop between two
+    // of one network is taken as that network's.
+    let mut asns: Vec<Option<u32>> =
+        probes.iter().map(|p| p.ips.first().and_then(|ip| lookup(*ip))).collect();
+    let public_hop = |p: &Probe| p.ips.first().is_some_and(|ip| public(*ip));
+    for i in 0..asns.len() {
+        if asns[i].is_none() && public_hop(&probes[i]) {
+            let before = asns[..i].iter().rev().flatten().next().copied();
+            let after = asns[i + 1..].iter().flatten().next().copied();
+            if before.is_some() && before == after {
+                asns[i] = before;
+            }
+        }
+    }
+    let origin = asns.iter().flatten().next().copied();
+    let target_asn = target.and_then(lookup);
+    let entry = asns.iter().position(|a| a.is_some_and(|a| carrier(a, description(a)).is_some()));
+    let line = entry.map(|i| {
+        let asn = asns[i].unwrap_or_default();
+        let paired: Vec<_> = asns.iter().copied().zip(probes).collect();
+        line_of(carrier(asn, description(asn)).unwrap_or(Carrier::Telecom), &paired)
+    });
+    // The entry stage runs on through the carrier's international network.
+    let entry_end = entry.map(|i| {
+        let asn = asns[i].unwrap_or_default();
+        if !international(asn) {
+            return i;
+        }
+        let mut end = i;
+        for (j, a) in asns.iter().enumerate().skip(i + 1) {
+            match a {
+                Some(a) if *a == asn => end = j,
+                Some(_) => break,
+                None => {}
+            }
+        }
+        end
+    });
+    let last = probes.len().checked_sub(1);
+    let detours = asian(node_country) && entry.is_some();
+
+    let mut hops = Vec::with_capacity(probes.len());
+    let mut stage = STAGE_ORIGIN;
+    let mut previous_best: Option<f64> = None;
+    let mut seen_public = false;
+    let mut detoured = false;
+    for (i, probe) in probes.iter().enumerate() {
+        let asn = asns[i];
+        let first_ip = probe.ips.first().copied();
+        let sub_of = |asn: u32| format!("{} · AS{asn}", name(table, asn));
+        let mut hop = Hop {
+            ttl: (i + 1) as u8,
+            ips: probe.ips.clone(),
+            sent: probe.sent,
+            recv: probe.recv,
+            best: probe.best,
+            avg: probe.avg,
+            stage,
+            kind: "unknown",
+            title: String::new(),
+            sub: String::new(),
+            tier: None,
+            warn: None,
+        };
+        if reached && Some(i) == last {
+            stage = STAGE_TARGET;
+            hop.kind = "target";
+            hop.title = "已到达".into();
+            hop.sub = target_asn.or(asn).map(sub_of).unwrap_or_default();
+        } else if first_ip.is_none() {
+            hop.kind = "silent";
+        } else if first_ip.is_some_and(|ip| !public(ip)) {
+            hop.kind = "internal";
+        } else if let Some(asn) = asn {
+            let in_china = entry.is_some_and(|e| i >= e);
+            if !in_china && (!seen_public || Some(asn) == origin) && stage == STAGE_ORIGIN {
+                hop.kind = if i == 0 { "gateway" } else { "origin" };
+                hop.title = if i == 0 { "机房网关".into() } else { "机房网络".into() };
+                hop.sub = sub_of(asn);
+            } else if !in_china {
+                stage =
+                    if entry.is_none() && Some(asn) == target_asn { STAGE_NETWORK } else { STAGE_TRANSIT };
+                hop.kind = if stage == STAGE_NETWORK { "network" } else { "transit" };
+                hop.title = name(table, asn);
+                hop.sub = format!("AS{asn}");
+                if entry.is_some() && CONGESTED.contains(&asn) {
+                    hop.warn = Some("易拥堵".into());
+                }
+            } else if entry_end.is_some_and(|end| i <= end) {
+                stage = STAGE_ENTRY;
+                hop.kind = "entry";
+                hop.title = name(table, asn);
+                hop.sub = format!("AS{asn}");
+                if Some(i) == entry {
+                    hop.tier = line.as_ref().map(|l| l.tier.clone());
+                }
+            } else {
+                stage = STAGE_BACKBONE;
+                match backbone(asn) {
+                    Some(title) => {
+                        hop.kind = "backbone";
+                        hop.title = title.into();
+                        hop.sub = format!("AS{asn}");
+                    }
+                    None => {
+                        hop.kind = "province";
+                        hop.title = name(table, asn);
+                        hop.sub = format!("省网 · AS{asn}");
+                    }
+                }
+            }
+            seen_public = true;
+        } else {
+            hop.title = "未知网络".into();
+            seen_public = true;
+        }
+        hop.stage = stage;
+        if let Some(best) = probe.best.filter(|_| hop.kind != "internal") {
+            if detours && !detoured && matches!(stage, STAGE_ORIGIN | STAGE_TRANSIT) {
+                if let Some(before) = previous_best.filter(|b| best - b >= DETOUR) {
+                    // A congested network's own tag stays: it is the cause.
+                    hop.warn.get_or_insert_with(|| format!("绕路 +{}", ms(best - before)));
+                    detoured = true;
+                }
+            }
+            previous_best = Some(best);
+        }
+        hops.push(hop);
+    }
+
+    let networks = {
+        let mut seen: Vec<u32> = Vec::new();
+        for asn in asns.iter().flatten() {
+            if seen.last() != Some(asn) {
+                seen.push(*asn);
+            }
+        }
+        if table.is_some() {
+            seen
+        } else {
+            Vec::new()
+        }
+    };
+
+    // The chain: one step per stage present.
+    let mut chain = vec![Step {
+        stage: STAGE_ORIGIN,
+        label: country_name(node_country).map_or_else(|| "机房".to_owned(), |c| format!("{c}机房")),
+        tier: None,
+        warn: None,
+        dim: false,
+    }];
+    let mut transit: Vec<String> = Vec::new();
+    let mut transit_warn: Option<String> = None;
+    for hop in hops.iter().filter(|h| h.kind == "transit") {
+        if !transit.contains(&hop.title) {
+            transit.push(hop.title.clone());
+        }
+    }
+    for hop in hops.iter().filter(|h| matches!(h.stage, STAGE_ORIGIN | STAGE_TRANSIT)) {
+        match hop.warn.as_deref() {
+            Some("易拥堵") => transit_warn = Some("易拥堵".into()),
+            Some(_) if transit_warn.is_none() => transit_warn = Some("绕路".into()),
+            _ => {}
+        }
+    }
+    let via = match transit.len() {
+        0 => String::new(),
+        1 | 2 => transit.join(" · "),
+        _ => format!("{} · {} 等", transit[0], transit[1]),
+    };
+    if !via.is_empty() {
+        chain.push(Step {
+            stage: STAGE_TRANSIT,
+            label: via.clone(),
+            tier: None,
+            warn: transit_warn,
+            dim: false,
+        });
+    } else if let Some(warn) = transit_warn {
+        chain[0].warn = Some(warn);
+    }
+    if let Some(line) = &line {
+        chain.push(Step {
+            stage: STAGE_ENTRY,
+            label: line.tier.name.into(),
+            tier: Some(line.tier.level),
+            warn: None,
+            dim: false,
+        });
+        if let Some(hop) =
+            hops.iter().find(|h| h.stage == STAGE_BACKBONE && h.kind != "silent" && h.kind != "internal")
+        {
+            chain.push(Step {
+                stage: STAGE_BACKBONE,
+                label: hop.title.clone(),
+                tier: None,
+                warn: None,
+                dim: false,
+            });
+        }
+    } else if let Some(asn) = target_asn.filter(|_| hops.iter().any(|h| h.kind == "network")) {
+        chain.push(Step {
+            stage: STAGE_NETWORK,
+            label: name(table, asn),
+            tier: None,
+            warn: None,
+            dim: false,
+        });
+    }
+    let reach = hops.last().filter(|_| reached).and_then(|h| h.best);
+    chain.push(Step {
+        stage: STAGE_TARGET,
+        label: reach.map_or_else(|| "未回应".to_owned(), ms),
+        tier: None,
+        warn: None,
+        dim: reach.is_none(),
+    });
+
+    View { chain, hops, line, via, networks }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::asn::from_text;
+    use super::*;
+
+    fn p(ips: &[&str], best: Option<f64>) -> Probe {
+        Probe {
+            ips: ips.iter().map(|s| s.parse().unwrap()).collect(),
+            sent: 3,
+            recv: if best.is_some() { 3 } else { 0 },
+            best,
+            avg: best,
+        }
+    }
+
+    fn table() -> Table {
+        from_text(
+            "103.99.12.0\t103.99.12.255\t134677\tSG\tIDC-AS-AP - Dromatics Systems Pte Ltd\n\
+             63.218.0.0\t63.223.255.255\t31713\tBE\tGWCOMMS-MPLS Gateway Communications\n\
+             81.173.0.0\t81.173.63.255\t4134\tCN\tCHINANET-BACKBONE - No.31,Jin-rong Street\n\
+             101.95.0.0\t101.95.255.255\t4812\tCN\tCHINANET-SH-AP - China Telecom (Group)\n\
+             112.64.0.0\t112.65.255.255\t17621\tCN\tCNCGROUP-SH - China Unicom Shanghai network\n\
+             112.160.0.0\t112.191.255.255\t4766\tKR\tKIXS-AS-KR-KR - Korea Telecom\n\
+             172.64.0.0\t172.71.255.255\t13335\tUS\tCLOUDFLARENET - Cloudflare, Inc.\n\
+             180.178.64.0\t180.178.95.255\t44356\tGB\tEPSILON Epsilon Telecommunications Ltd\n\
+             184.104.0.0\t184.105.255.255\t6939\tUS\tHURRICANE - Hurricane Electric LLC\n\
+             211.136.0.0\t211.136.127.255\t24400\tCN\tCMNET-V4shanghai-AS-AP - Shanghai Mobile Communications Co.,Ltd.\n\
+             222.68.0.0\t222.68.255.255\t4811\tCN\tCHINANET-SHANGHAI-MAN - China Telecom (Group)\n\
+             1.1.1.0\t1.1.1.255\t13335\tUS\tCLOUDFLARENET - Cloudflare, Inc.\n",
+        )
+    }
+
+    #[test]
+    fn the_measured_telecom_path_is_163_with_a_detour_through_pccw() {
+        let t = table();
+        let probes = vec![
+            p(&["103.99.12.1"], Some(0.2)),
+            p(&["180.178.72.73"], Some(0.3)),
+            p(&["180.178.75.217"], Some(1.8)),
+            p(&["63.222.114.188"], Some(1.5)),
+            p(&["63.218.230.110", "63.218.14.54"], Some(154.6)),
+            p(&["81.173.21.41"], Some(164.4)),
+            p(&["202.97.111.53"], Some(194.2)),
+            p(&[], None),
+        ];
+        let v = classify(Some(&t), &probes, false, "202.96.209.133".parse().ok(), "SG");
+        assert_eq!(v.line, Some(Line { carrier: "电信", tier: Tier { level: "plain", name: "163" } }));
+        assert_eq!(v.hops[0].kind, "gateway");
+        assert_eq!((v.hops[1].kind, v.hops[1].stage, v.hops[1].title.as_str()), ("transit", 2, "Epsilon"));
+        assert_eq!(v.hops[3].title, "PCCW", "AS31713 is named for its owner");
+        assert_eq!(v.hops[4].warn.as_deref(), Some("绕路 +153 ms"));
+        assert_eq!((v.hops[5].kind, v.hops[5].stage), ("entry", 3));
+        assert_eq!(v.hops[5].tier.as_ref().map(|t| t.name), Some("163"));
+        assert_eq!((v.hops[6].kind, v.hops[6].title.as_str()), ("backbone", "电信 163 骨干网"));
+        assert_eq!(v.hops[7].kind, "silent");
+        let labels: Vec<_> = v.chain.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, ["新加坡机房", "Epsilon · PCCW", "163", "电信 163 骨干网", "未回应"]);
+        assert_eq!(v.chain[1].warn.as_deref(), Some("绕路"));
+        assert!(v.chain[4].dim);
+        assert_eq!(v.signature(), "134677>44356>31713>4134#163");
+    }
+
+    #[test]
+    fn cn2_is_told_apart_by_its_addresses() {
+        let t = table();
+        let gia = vec![
+            p(&["103.99.12.1"], Some(0.2)),
+            p(&["59.43.248.13"], Some(2.0)),
+            p(&["101.95.207.226"], Some(30.0)),
+        ];
+        let v = classify(Some(&t), &gia, false, None, "SG");
+        assert_eq!(v.line.as_ref().map(|l| (l.tier.name, l.tier.level)), Some(("CN2 GIA", "premium")));
+        assert_eq!(
+            (v.hops[2].kind, v.hops[2].title.as_str(), v.hops[2].sub.as_str()),
+            ("province", "上海电信", "省网 · AS4812")
+        );
+        let gt = vec![
+            p(&["103.99.12.1"], Some(0.2)),
+            p(&["202.97.81.73"], Some(50.0)),
+            p(&["59.43.46.81"], Some(55.0)),
+        ];
+        let v = classify(Some(&t), &gt, false, None, "SG");
+        assert_eq!(v.line.map(|l| l.tier.name), Some("CN2 GT"));
+    }
+
+    #[test]
+    fn cmi_runs_through_the_entry_stage_and_internal_hops_say_so() {
+        let t = table();
+        let probes = vec![
+            p(&["103.99.12.1"], Some(0.2)),
+            p(&["100.64.0.0"], Some(0.5)),
+            p(&["112.174.87.137"], Some(60.1)),
+            p(&["223.120.2.189"], Some(78.0)),
+            p(&[], None),
+            p(&["223.120.12.218"], Some(80.0)),
+            p(&["221.183.89.170"], Some(89.1)),
+        ];
+        let v = classify(Some(&t), &probes, false, None, "SG");
+        assert_eq!((v.hops[1].kind, v.hops[1].stage), ("internal", 1));
+        assert_eq!(v.hops[2].warn, None, "60 ms is under the detour threshold");
+        assert_eq!(v.hops.iter().map(|h| h.stage).collect::<Vec<_>>(), [1, 1, 2, 3, 3, 3, 4]);
+        assert_eq!(v.line.as_ref().map(|l| l.tier.name), Some("CMI"));
+        assert_eq!(v.hops[6].title, "移动骨干网");
+    }
+
+    #[test]
+    fn a_path_outside_china_ends_in_the_target_network_and_is_unrated() {
+        let t = table();
+        let probes = vec![
+            p(&["103.99.12.1"], Some(0.2)),
+            p(&["180.178.72.73"], Some(0.3)),
+            p(&["103.16.102.93"], Some(1.0)),
+            p(&["172.69.117.39"], Some(0.9)),
+            p(&["1.1.1.1"], Some(1.4)),
+        ];
+        let v = classify(Some(&t), &probes, true, "1.1.1.1".parse().ok(), "SG");
+        assert_eq!(v.line, None);
+        assert_eq!(v.hops[2].title, "未知网络", "an IX address announced by nobody");
+        assert_eq!((v.hops[3].kind, v.hops[3].stage), ("network", 6));
+        assert_eq!((v.hops[4].kind, v.hops[4].title.as_str()), ("target", "已到达"));
+        let labels: Vec<_> = v.chain.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, ["新加坡机房", "Epsilon", "Cloudflare", "1.4 ms"]);
+    }
+
+    #[test]
+    fn detours_are_judged_only_from_asia_and_congestion_only_toward_china() {
+        let t = table();
+        let probes = vec![
+            p(&["103.99.12.1"], Some(0.2)),
+            p(&["184.105.65.21"], Some(150.0)),
+            p(&["221.183.25.201"], Some(300.0)),
+        ];
+        let us = classify(Some(&t), &probes, false, None, "US");
+        assert_eq!(us.hops[1].warn.as_deref(), Some("易拥堵"));
+        let sg = classify(Some(&t), &probes, false, None, "SG");
+        assert_eq!(sg.hops[1].warn.as_deref(), Some("易拥堵"), "congestion outranks the detour on one hop");
+        let abroad = classify(Some(&t), &probes[..2], false, None, "SG");
+        assert_eq!(abroad.hops[1].warn, None);
+    }
+
+    #[test]
+    fn without_a_table_only_the_prefixes_are_known_and_nothing_is_judged() {
+        let probes = vec![p(&["103.99.12.1"], Some(0.2)), p(&["219.158.40.85"], Some(92.9))];
+        let v = classify(None, &probes, false, None, "");
+        assert_eq!(v.chain[0].label, "机房");
+        assert_eq!(v.line.as_ref().map(|l| l.tier.name), Some("4837"));
+        assert_eq!(v.signature(), "");
+    }
+
+    #[test]
+    fn names_drop_handles_and_legal_suffixes() {
+        let t = from_text(
+            "1.0.0.0\t1.0.0.255\t64500\tSG\tIDC-AS-AP - Dromatics Systems Pte Ltd\n\
+             1.0.1.0\t1.0.1.255\t64501\tUS\tEXAMPLE Example Networks, Inc.\n",
+        );
+        assert_eq!(name(Some(&t), 64500), "Dromatics Systems");
+        assert_eq!(name(Some(&t), 64501), "Example Networks");
+        assert_eq!(name(Some(&t), 64502), "AS64502");
+    }
+}

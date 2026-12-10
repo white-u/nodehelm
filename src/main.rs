@@ -33,6 +33,7 @@ mod latency;
 mod management;
 mod notify;
 mod recurring;
+mod route;
 mod traffic_period;
 mod zone;
 
@@ -380,6 +381,7 @@ async fn run() -> Result<()> {
         warn!("SQLite keeps its temporary files in its default directory: {e:#}");
     }
     let (notes, inbox) = tokio::sync::mpsc::channel(notify::QUEUE);
+    route::asn::init(&args.database);
     let app = Arc::new(App::new(Db::open(&args.database)?, args.site.clone(), args.themes, notes));
     let url = advertised_url(&args.site, args.listen);
     first_run(&app, &url)?;
@@ -449,6 +451,7 @@ async fn run() -> Result<()> {
     tokio::spawn(commit_batches(app.clone()));
     tokio::spawn(notify::deliver(app.clone(), inbox));
     tokio::spawn(notify::watch(app.clone()));
+    tokio::spawn(route::asn::keep_fresh(app.clone()));
 
     let router = Router::new()
         // Read paths; the public page reaches these unauthenticated.
@@ -492,6 +495,7 @@ async fn run() -> Result<()> {
         .route("/api/db/backup", get(api::db_backup))
         .route("/api/db/vacuum", post(api::db_vacuum))
         .merge(management::admin_routes())
+        .merge(route::admin_routes())
         .fallback(frontend::serve)
         // Every body above is a JSON form of a few KiB at most. The ceiling also
         // bounds a theme's saved settings, which anonymous callers read back.
@@ -850,6 +854,9 @@ async fn housekeeping(app: Shared) {
         }
         if let Err(e) = management::prune_operations(&app.db, Utc::now().timestamp()) {
             warn!("pruning management operations failed: {e:#}");
+        }
+        if let Err(e) = tokio::task::block_in_place(|| route::prune(&app.db, Utc::now().timestamp())) {
+            warn!("pruning route traces failed: {e:#}");
         }
         // After the roll-over, so the digest lists dates as they now stand.
         match notify::expiry_digest(&app, Utc::now()) {

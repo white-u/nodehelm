@@ -13,11 +13,45 @@ import { api, inGroup, type Node, type PingTask } from "@/lib/api"
 import { useDragOrder, DragHandle, Picker, Field, OptionRow, ConfirmDialog } from "@/features/shared/controls"
 import { searchNodes, useGroupFilter, GroupFilter, NodeSearch, NodePicker, nameText } from "@/features/nodes/NodeControls"
 
+// Latency probes and route tasks are managed alike: a target, an interval and
+// the nodes that run it. A route task also says whether its changes notify.
+type Task = PingTask & { notify?: boolean }
+
+export type Kind = {
+  path: "ping-tasks" | "route-tasks"
+  noun: string
+  title: string
+  // The interval is stored in seconds and entered in `scale` seconds.
+  scale: number
+  unit: string
+  min: number
+  max: number
+  fallback: number
+  notify: boolean
+  empty: string
+  deleted: string
+}
+
+export const PING: Kind = {
+  path: "ping-tasks", noun: "监控", title: "延迟监控", scale: 1, unit: "s", min: 5, max: 3600, fallback: 60,
+  notify: false, empty: "还没有延迟监控。每个节点独立 TCP 连接目标端口并上报耗时。",
+  deleted: "该监控及其历史延迟记录一并删除，不可恢复。",
+}
+
+export const ROUTE: Kind = {
+  path: "route-tasks", noun: "任务", title: "路由任务", scale: 60, unit: " 分钟", min: 10, max: 1440, fallback: 1800,
+  notify: true, empty: "还没有路由任务。节点按间隔对目标做 TCP 路由追踪，结果在节点详情的「路由」中查看。",
+  deleted: "该任务及其 7 天内的路由记录一并删除，不可恢复。",
+}
+
+const every = (k: Kind, t: { interval: number }) => `${t.interval / k.scale}${k.unit}`
+
 // One probe per row, with the target and interval that tell two of a name apart.
-function ProbePicker({ tasks, chosen, onPick }: {
-  tasks: PingTask[]
+function ProbePicker({ kind, tasks, chosen, onPick }: {
+  kind: Kind
+  tasks: Task[]
   chosen: Set<number>
-  onPick: (list: PingTask[], on: boolean) => void
+  onPick: (list: Task[], on: boolean) => void
 }) {
   const [query, setQuery] = useState("")
   const needle = query.trim().toLowerCase()
@@ -26,29 +60,30 @@ function ProbePicker({ tasks, chosen, onPick }: {
       visible={needle ? tasks.filter((t) => `${t.name} ${t.target}`.toLowerCase().includes(needle)) : tasks}
       chosen={chosen}
       onPick={onPick}
-      toolbar={<NodeSearch className="min-w-0 flex-1 basis-32" value={query} onChange={setQuery} placeholder="名称/目标" label="搜索监控" />}
-      empty={tasks.length ? "没有匹配的监控" : "还没有延迟监控，先点「添加监控」"}
+      toolbar={<NodeSearch className="min-w-0 flex-1 basis-32" value={query} onChange={setQuery} placeholder="名称/目标" label={`搜索${kind.noun}`} />}
+      empty={tasks.length ? `没有匹配的${kind.noun}` : `还没有${kind.title}，先点「添加${kind.noun}」`}
       listClass="grid-cols-1"
       title={(t) => `${t.name} · ${t.target}`}
     >
       {(t) => <>
         <span className="min-w-0 flex-1 truncate">{t.name}</span>
         <span className="tnum max-w-[45%] shrink-0 truncate text-xs text-muted-foreground">{t.target}</span>
-        <span className="tnum w-12 shrink-0 text-right text-xs text-muted-foreground">{t.interval}s</span>
+        <span className="tnum w-14 shrink-0 text-right text-xs text-muted-foreground">{every(kind, t)}</span>
       </>}
     </Picker>
   )
 }
 
-function PingForm({ task, nodes, onClose, onSaved }: {
-  task: Partial<PingTask>
+function PingForm({ kind, task, nodes, onClose, onSaved }: {
+  kind: Kind
+  task: Partial<Task>
   nodes: Node[]
   onClose: () => void
   onSaved: () => void
 }) {
   const [form, setForm] = useState(task)
   // Text until saved, so the box can be emptied and retyped.
-  const [every, setEvery] = useState(String(task.interval ?? 60))
+  const [every, setEvery] = useState(String((task.interval ?? kind.fallback) / kind.scale))
   const [saving, setSaving] = useState(false)
   // The assignments as the hub holds them, as far as this dialog can tell: those
   // loaded, plus any node that registers while it is open, which an auto_join
@@ -79,14 +114,16 @@ function PingForm({ task, nodes, onClose, onSaved }: {
 
   async function save() {
     if (!form.name?.trim() || !form.target?.trim()) return toast.error("请填写名称和目标")
-    const interval = Number(every)
-    if (!Number.isInteger(interval) || interval < 5 || interval > 3600) return toast.error("间隔要填 5–3600 之间的整数秒")
+    const entered = Number(every)
+    if (!Number.isInteger(entered) || entered < kind.min || entered > kind.max)
+      return toast.error(`间隔要填 ${kind.min}–${kind.max} 之间的整数${kind.scale === 1 ? "秒" : "分钟"}`)
+    const interval = entered * kind.scale
     setSaving(true)
     try {
       // `base` limits the save to what was ticked or unticked here; a node that
       // joined through auto_join while the dialog was open keeps its assignment.
       const body = { ...form, interval, ...(task.id ? { base: base.current } : {}) }
-      await api("/ping-tasks", { method: "POST", body: JSON.stringify(body) })
+      await api(`/${kind.path}`, { method: "POST", body: JSON.stringify(body) })
       toast.success("已保存，正在下发")
       onClose()
       onSaved()
@@ -101,7 +138,7 @@ function PingForm({ task, nodes, onClose, onSaved }: {
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{task.id ? "编辑监控" : "添加监控"}</DialogTitle>
+          <DialogTitle>{task.id ? `编辑${kind.noun}` : `添加${kind.noun}`}</DialogTitle>
         </DialogHeader>
         <form noValidate className="contents" onSubmit={(e) => { e.preventDefault(); save() }}>
           <div className="space-y-6">
@@ -116,8 +153,8 @@ function PingForm({ task, nodes, onClose, onSaved }: {
               <Field label="目标地址" hint="host:port，每个节点各自 TCP 连接">
                 <Input value={form.target ?? ""} onChange={(e) => setForm({ ...form, target: e.target.value })} placeholder="1.1.1.1:443" />
               </Field>
-              <Field label="间隔（秒）" hint="5–3600">
-                <Input type="number" min="5" max="3600" value={every} onChange={(e) => setEvery(e.target.value)} />
+              <Field label={kind.scale === 1 ? "间隔（秒）" : "间隔（分钟）"} hint={`${kind.min}–${kind.max}`}>
+                <Input type="number" min={kind.min} max={kind.max} value={every} onChange={(e) => setEvery(e.target.value)} />
               </Field>
             </section>
             <section className="space-y-3 border-t pt-5">
@@ -126,9 +163,14 @@ function PingForm({ task, nodes, onClose, onSaved }: {
                 <span className="tnum text-xs text-muted-foreground">已选 {chosenCount} / {nodes.length}</span>
               </div>
               <NodePicker nodes={nodes} chosen={chosen} onPick={pick} />
-              <OptionRow title="新节点自动加入" hint="以后添加的节点自动运行此监控" toggle>
+              <OptionRow title="新节点自动加入" hint={`以后添加的节点自动运行此${kind.noun}`} toggle>
                 <Switch checked={!!form.auto_join} onCheckedChange={(v) => setForm({ ...form, auto_join: v })} />
               </OptionRow>
+              {kind.notify && (
+                <OptionRow title="变化通知" hint="线路降级或恢复时发送通知" toggle>
+                  <Switch checked={!!form.notify} onCheckedChange={(v) => setForm({ ...form, notify: v })} />
+                </OptionRow>
+              )}
             </section>
           </div>
           <DialogFooter>
@@ -143,9 +185,10 @@ function PingForm({ task, nodes, onClose, onSaved }: {
 
 // One node's probes, ticked from the node's side. Saves only what changed from
 // the list it opened with, as PingForm does for a probe's nodes.
-function NodeProbesForm({ node, tasks, onClose, onSaved }: {
+function NodeProbesForm({ kind, node, tasks, onClose, onSaved }: {
+  kind: Kind
   node: Node
-  tasks: PingTask[]
+  tasks: Task[]
   onClose: () => void
   onSaved: () => void
 }) {
@@ -156,7 +199,7 @@ function NodeProbesForm({ node, tasks, onClose, onSaved }: {
   // dialog opened, which the list no longer shows to untick.
   const ticked = tasks.filter((t) => chosen.has(t.id)).map((t) => t.id)
 
-  const pick = (list: PingTask[], on: boolean) =>
+  const pick = (list: Task[], on: boolean) =>
     setChosen((c) => {
       const next = new Set(c)
       for (const t of list) {
@@ -169,7 +212,7 @@ function NodeProbesForm({ node, tasks, onClose, onSaved }: {
   async function save() {
     setSaving(true)
     try {
-      await api(`/nodes/${node.id}/ping-tasks`, { method: "PUT", body: JSON.stringify({ tasks: ticked, base }) })
+      await api(`/nodes/${node.id}/${kind.path}`, { method: "PUT", body: JSON.stringify({ tasks: ticked, base }) })
       toast.success("已保存，正在下发")
       onClose()
       onSaved()
@@ -184,17 +227,17 @@ function NodeProbesForm({ node, tasks, onClose, onSaved }: {
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle className="break-all">「{node.name}」的延迟监控</DialogTitle>
+          <DialogTitle className="break-all">「{node.name}」的{kind.title}</DialogTitle>
         </DialogHeader>
         <form noValidate className="contents" onSubmit={(e) => { e.preventDefault(); save() }}>
           {/* min-w-0: as a grid item the list would otherwise grow to its
               widest target and push the dialog past a phone's edge. */}
           <section className="min-w-0 space-y-3">
             <div className="flex items-baseline justify-between gap-2">
-              <h3 className="text-sm font-medium">运行的监控</h3>
+              <h3 className="text-sm font-medium">运行的{kind.noun}</h3>
               <span className="tnum text-xs text-muted-foreground">已选 {ticked.length} / {tasks.length}</span>
             </div>
-            <ProbePicker tasks={tasks} chosen={chosen} onPick={pick} />
+            <ProbePicker kind={kind} tasks={tasks} chosen={chosen} onPick={pick} />
           </section>
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={onClose}>取消</Button>
@@ -208,12 +251,12 @@ function NodeProbesForm({ node, tasks, onClose, onSaved }: {
 
 // The probes seen from the nodes: one row per node, so a machine's whole set is
 // read and edited in one place.
-function PingByNode({ nodes, tasks, reload }: { nodes: Node[]; tasks: PingTask[]; reload: () => void }) {
+function PingByNode({ kind, nodes, tasks, reload }: { kind: Kind; nodes: Node[]; tasks: Task[]; reload: () => void }) {
   const [query, setQuery] = useState("")
   const [group, setGroup] = useGroupFilter(nodes)
   const [editing, setEditing] = useState<Node | null>(null)
   const visible = inGroup(searchNodes(nodes, query), group)
-  const owned = new Map(nodes.map((n) => [n.id, [] as PingTask[]]))
+  const owned = new Map(nodes.map((n) => [n.id, [] as Task[]]))
   for (const t of tasks) for (const id of t.nodes) owned.get(id)?.push(t)
 
   return (
@@ -227,7 +270,7 @@ function PingByNode({ nodes, tasks, reload }: { nodes: Node[]; tasks: PingTask[]
           <TableHeader>
             <TableRow>
               <TableHead className="w-[30%]">节点</TableHead>
-              <TableHead>监控</TableHead>
+              <TableHead>{kind.noun}</TableHead>
               <TableHead className="w-0 text-right">操作</TableHead>
             </TableRow>
           </TableHeader>
@@ -254,7 +297,7 @@ function PingByNode({ nodes, tasks, reload }: { nodes: Node[]; tasks: PingTask[]
                     )}
                   </TableCell>
                   <TableCell className="text-right">
-                    <Button variant="ghost" size="icon" onClick={() => setEditing(n)} title="选择监控" aria-label="选择监控"><Pencil /></Button>
+                    <Button variant="ghost" size="icon" onClick={() => setEditing(n)} title={`选择${kind.noun}`} aria-label={`选择${kind.noun}`}><Pencil /></Button>
                   </TableCell>
                 </TableRow>
               )
@@ -269,22 +312,22 @@ function PingByNode({ nodes, tasks, reload }: { nodes: Node[]; tasks: PingTask[]
           </TableBody>
         </Table>
       </Card>
-      {editing && <NodeProbesForm node={editing} tasks={tasks} onClose={() => setEditing(null)} onSaved={reload} />}
+      {editing && <NodeProbesForm kind={kind} node={editing} tasks={tasks} onClose={() => setEditing(null)} onSaved={reload} />}
     </>
   )
 }
 
-export function Ping({ nodes }: { nodes: Node[] }) {
+export function Ping({ nodes, kind = PING }: { nodes: Node[]; kind?: Kind }) {
   // null until loaded, so the empty state does not flash before the list.
-  const [tasks, setTasks] = useState<PingTask[] | null>(null)
-  const [editing, setEditing] = useState<Partial<PingTask> | null>(null)
-  const [deleting, setDeleting] = useState<PingTask | null>(null)
+  const [tasks, setTasks] = useState<Task[] | null>(null)
+  const [editing, setEditing] = useState<Partial<Task> | null>(null)
+  const [deleting, setDeleting] = useState<Task | null>(null)
   const [removing, setRemoving] = useState(false)
   const [view, setView] = useState<"task" | "node">("task")
 
   // A failed first load draws the page empty, keeping 添加监控 in reach.
   const load = () =>
-    api<{ tasks: PingTask[] }>("/ping-tasks")
+    api<{ tasks: Task[] }>(`/${kind.path}`)
       .then((d) => setTasks(d.tasks))
       .catch((e: Error) => {
         toast.error(e.message)
@@ -292,16 +335,16 @@ export function Ping({ nodes }: { nodes: Node[] }) {
       })
   // A node added or removed changes assignments on the hub: auto_join adds, a
   // deletion cascades.
-  useEffect(() => { load() }, [nodes.length])
+  useEffect(() => { load() }, [nodes.length, kind])
   // Unfiltered, so the handles are never disabled.
-  const drag = useDragOrder(tasks ?? [], "ping-tasks", load)
+  const drag = useDragOrder(tasks ?? [], kind.path, load)
 
   async function remove() {
     if (!deleting) return
     setRemoving(true)
     try {
-      await api(`/ping-tasks/${deleting.id}`, { method: "DELETE" })
-      toast.success("监控已删除")
+      await api(`/${kind.path}/${deleting.id}`, { method: "DELETE" })
+      toast.success(`${kind.noun}已删除`)
       setDeleting(null)
       load()
     } catch (e) {
@@ -323,16 +366,16 @@ export function Ping({ nodes }: { nodes: Node[] }) {
               onClick={() => setView(v)}
               className={`rounded-md px-3 py-1 text-sm transition-colors ${view === v ? "bg-card font-medium shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
             >
-              {v === "task" ? "按监控" : "按节点"}
+              {v === "task" ? `按${kind.noun}` : "按节点"}
             </button>
           ))}
         </div>
-        <Button onClick={() => setEditing({ name: "", target: "", interval: 60, nodes: nodes.map((n) => n.id), auto_join: true })}>
-          <Plus /> 添加监控
+        <Button onClick={() => setEditing({ name: "", target: "", interval: kind.fallback, nodes: nodes.map((n) => n.id), auto_join: true, notify: kind.notify })}>
+          <Plus /> 添加{kind.noun}
         </Button>
       </div>
 
-      {view === "node" ? <PingByNode nodes={nodes} tasks={tasks} reload={load} /> : <Card className="overflow-x-auto p-0">
+      {view === "node" ? <PingByNode kind={kind} nodes={nodes} tasks={tasks} reload={load} /> : <Card className="overflow-x-auto p-0">
         <Table>
           <TableHeader>
             <TableRow>
@@ -353,14 +396,15 @@ export function Ping({ nodes }: { nodes: Node[] }) {
                   </div>
                 </TableCell>
                 <TableCell className="tnum text-sm">{t.target}</TableCell>
-                <TableCell className="tnum text-sm">{t.interval}s</TableCell>
+                <TableCell className="tnum text-sm whitespace-nowrap">{every(kind, t)}</TableCell>
                 <TableCell className="text-sm whitespace-nowrap text-muted-foreground">
                   {t.nodes.length > 0 && t.nodes.length === nodes.length ? "全部" : `${t.nodes.length} 个`}
                   {t.auto_join && <Badge variant="outline" className="ml-2 font-normal">自动加入</Badge>}
+                  {kind.notify && t.notify && <Badge variant="outline" className="ml-2 font-normal">通知</Badge>}
                 </TableCell>
                 <TableCell className="text-right whitespace-nowrap">
-                  <Button variant="ghost" size="icon" onClick={() => setEditing(t)} title="编辑监控" aria-label="编辑监控"><Pencil /></Button>
-                  <Button variant="ghost" size="icon" onClick={() => setDeleting(t)} title="删除监控" aria-label="删除监控">
+                  <Button variant="ghost" size="icon" onClick={() => setEditing(t)} title={`编辑${kind.noun}`} aria-label={`编辑${kind.noun}`}><Pencil /></Button>
+                  <Button variant="ghost" size="icon" onClick={() => setDeleting(t)} title={`删除${kind.noun}`} aria-label={`删除${kind.noun}`}>
                     <Trash2 className="text-destructive" />
                   </Button>
                 </TableCell>
@@ -369,7 +413,7 @@ export function Ping({ nodes }: { nodes: Node[] }) {
             {tasks.length === 0 && (
               <TableRow>
                 <TableCell colSpan={5} className="py-10 text-center text-sm text-muted-foreground">
-                  还没有延迟监控。每个节点独立 TCP 连接目标端口并上报耗时。
+                  {kind.empty}
                 </TableCell>
               </TableRow>
             )}
@@ -377,12 +421,12 @@ export function Ping({ nodes }: { nodes: Node[] }) {
         </Table>
       </Card>}
 
-      {editing && <PingForm task={editing} nodes={nodes} onClose={() => setEditing(null)} onSaved={load} />}
+      {editing && <PingForm kind={kind} task={editing} nodes={nodes} onClose={() => setEditing(null)} onSaved={load} />}
       {deleting && (
         <ConfirmDialog
-          title={`删除监控「${deleting.name}」？`}
-          description="该监控及其历史延迟记录一并删除，不可恢复。"
-          confirmLabel="删除监控"
+          title={`删除${kind.noun}「${deleting.name}」？`}
+          description={kind.deleted}
+          confirmLabel={`删除${kind.noun}`}
           busy={removing}
           onClose={() => setDeleting(null)}
           onConfirm={remove}

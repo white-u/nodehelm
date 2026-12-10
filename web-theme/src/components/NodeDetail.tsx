@@ -7,6 +7,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Country, Status } from "@/components/NodeCard"
+import { Routes } from "@/components/Routes"
 import { api, type Node } from "@/lib/api"
 import {
   axisBytes, axisTop, baseOf, bytes, clockFor, cycle, despike, quarters, cpuName, FOREVER, money, osName, rate, RATE_FLOOR,
@@ -211,7 +212,13 @@ function Fact({ label, value }: { label: string; value?: string | number | null 
   )
 }
 
-export function NodeDetail({ node, historyDays }: { node: Node; historyDays: number }) {
+export function NodeDetail({ node, historyDays, authed = false, onSessionExpired }: {
+  node: Node
+  historyDays: number
+  /** Signed in: the route tab is shown, its data answering signed-in callers only. */
+  authed?: boolean
+  onSessionExpired?: () => void
+}) {
   const m = node.metrics
   return (
     <div className="space-y-4">
@@ -263,7 +270,15 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
         <p className="rounded-md bg-muted px-3 py-2 text-sm whitespace-pre-wrap">{node.remark}</p>
       )}
 
-      <NodeHistory nodeId={node.id} historyDays={historyDays} memTotal={node.mem_total} diskTotal={node.disk_total} />
+      <NodeHistory
+        nodeId={node.id}
+        historyDays={historyDays}
+        memTotal={node.mem_total}
+        diskTotal={node.disk_total}
+        routes={authed}
+        online={node.online}
+        onSessionExpired={onSessionExpired}
+      />
     </div>
   )
 }
@@ -281,14 +296,20 @@ export function NodeDetail({ node, historyDays }: { node: Node; historyDays: num
  * point is a bucket -- its median, the range its answers spanned and the share
  * lost -- which over a month shows a route's evening pattern a day cannot.
  */
-const NodeHistory = memo(function NodeHistory({ nodeId, historyDays, memTotal, diskTotal }: {
+const NodeHistory = memo(function NodeHistory({ nodeId, historyDays, memTotal, diskTotal, routes, online, onSessionExpired }: {
   nodeId: number
   historyDays: number
   memTotal: number
   diskTotal: number
+  routes: boolean
+  online: boolean
+  onSessionExpired?: () => void
 }) {
   const ranges = useMemo(() => windows(historyDays), [historyDays])
   const [tab, setTab] = useState<(typeof TABS)[number]["key"]>("resources")
+  // The route tab stands apart from the two charts: it has no window to pick.
+  const [routeTab, setRouteTab] = useState(false)
+  const onRoutes = routes && routeTab
   // Each tab keeps its own range: a 7-day trend and a 1-hour trace answer
   // different questions.
   const [picked, setPicked] = useState({ resources: 6, latency: 6 })
@@ -502,12 +523,17 @@ const NodeHistory = memo(function NodeHistory({ nodeId, historyDays, memTotal, d
       <div className="space-y-2 border-t pt-4">
         <div className="flex gap-1">
           {TABS.map((t) => (
-            <Tab key={t.key} active={tab === t.key} onClick={() => setTab(t.key)}>
+            <Tab key={t.key} active={!onRoutes && tab === t.key} onClick={() => { setTab(t.key); setRouteTab(false) }}>
               {t.label}
             </Tab>
           ))}
+          {routes && (
+            <Tab active={onRoutes} onClick={() => setRouteTab(true)}>
+              路由
+            </Tab>
+          )}
         </div>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className={cn("flex flex-wrap items-center gap-x-4 gap-y-2", onRoutes && "hidden")}>
           {/* Wraps on a screen narrower than the seven windows of a year. */}
           <div className="flex flex-wrap gap-1">
             {ranges.map((r) => (
@@ -535,7 +561,9 @@ const NodeHistory = memo(function NodeHistory({ nodeId, historyDays, memTotal, d
         </div>
       </div>
 
-      {!data ? (
+      {onRoutes ? (
+        <Routes nodeId={nodeId} online={online} onSessionExpired={onSessionExpired} />
+      ) : !data ? (
         <Skeleton className="h-40 w-full" />
       ) : failed ? (
         <p className="py-8 text-center text-sm text-destructive" role="alert">

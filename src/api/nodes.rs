@@ -515,7 +515,7 @@ fn group_error(group: &mut String) -> Option<&'static str> {
 
 /// Node and probe names, as a panel row, a theme card and a chart legend show
 /// them. Refused rather than truncated, as a group name is.
-pub(super) const MAX_NAME: usize = 64;
+pub(crate) const MAX_NAME: usize = 64;
 
 /// Trims a node name, or refuses it.
 fn name_error(name: &mut String) -> Option<&'static str> {

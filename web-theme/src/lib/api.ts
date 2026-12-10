@@ -143,6 +143,18 @@ export async function api<T>(path: string): Promise<T> {
   }
 }
 
+/** A write, sent once: unlike a GET it is never repeated after a timeout. */
+export async function post<T>(path: string): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(`/api${path}`, { method: "POST", signal: AbortSignal.timeout(TIMEOUT) })
+  } catch {
+    throw new ApiError(0, "网络连接失败，稍后再试")
+  }
+  if (!res.ok) throw await failure(res)
+  return res.json()
+}
+
 /**
  * Throughput, one sample per push, as a series for every node (null) and one per
  * group ("" for the ungrouped), so the summary above a group tab draws that

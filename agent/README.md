@@ -11,6 +11,7 @@ NodeHelm 后台的 Linux 监控 agent，源自 [monitor-probe/agent](https://git
 - 无状态：不写文件，不保存跨重启的数据，流量累加由 hub 负责
 - token 走 `Authorization` 头，不进反向代理的 access log
 - 非回环地址拒绝明文 `ws://`
+- 路由任务用无特权 TCP traceroute（`IP_TTL` + `IP_RECVERR`，仅 Linux），不需要 root 或 `CAP_NET_RAW`
 
 ## 安装
 

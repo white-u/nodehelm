@@ -1,6 +1,7 @@
 //! monitor-agent: reports one Linux host to a monitor hub over WebSocket.
 
 mod collect;
+mod route;
 
 use std::time::Duration;
 
@@ -406,6 +407,8 @@ async fn session(
 
     let (result_tx, mut result_rx) = mpsc::channel::<Message>(64);
     let mut ping_tasks: Vec<(PingTask, tokio::task::JoinHandle<()>)> = Vec::new();
+    // Dropped with the session, which stops its loops.
+    let mut routes = route::Routes::new(result_tx.clone());
     let mut sticky = Sticky::default();
     // The baseline is taken a second before the first report, which then
     // measures CPU and network over that second rather than over nothing --
@@ -456,6 +459,14 @@ async fn session(
                             if rpc.method == "ping.tasks" {
                                 if let Ok(tasks) = serde_json::from_value::<Vec<PingTask>>(rpc.params) {
                                     respawn_ping_tasks(&mut ping_tasks, tasks, &result_tx);
+                                }
+                            } else if rpc.method == "route.tasks" {
+                                if let Ok(tasks) = serde_json::from_value::<Vec<route::RouteTask>>(rpc.params) {
+                                    routes.replace(tasks);
+                                }
+                            } else if rpc.method == "route.run" {
+                                if let Some(id) = rpc.params.get("task_id").and_then(|v| v.as_i64()) {
+                                    routes.run_now(id);
                                 }
                             } else if rpc.method == "capabilities" {
                                 if let Ok(caps) = serde_json::from_value::<Capabilities>(rpc.params) {

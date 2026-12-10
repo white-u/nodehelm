@@ -1,0 +1,419 @@
+import { useCallback, useEffect, useRef, useState } from "react"
+
+import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
+import { api, ApiError, post } from "@/lib/api"
+import { cn } from "@/lib/utils"
+
+// ---- what /api/nodes/{id}/routes returns ----
+// Signed-in callers only. Every word shown is the hub's: it reads each trace
+// against its network table and names the hops, stages and line.
+
+type Tier = { level: "premium" | "opt" | "plain"; name: string }
+type Step = { stage: number; label: string; tier?: Tier["level"]; warn?: string; dim?: boolean }
+type Hop = {
+  ttl: number
+  ips: string[]
+  sent: number
+  recv: number
+  best?: number
+  avg?: number
+  stage: number
+  kind: string
+  title: string
+  sub: string
+  tier?: Tier
+  warn?: string
+}
+type Trace = {
+  ts: number
+  address?: string
+  reached: boolean
+  error?: string
+  manual: boolean
+  chain: Step[]
+  hops: Hop[]
+  line?: Tier & { carrier: string }
+}
+type Summary = { carrier?: string; level?: Tier["level"]; line?: string; via?: string; network?: string }
+type Change = { ts: number; kind: "down" | "up" | "change"; before: Summary; after: Summary; until?: number }
+type Task = { id: number; name: string; target: string; interval: number; latest: Trace | null; changes: Change[] }
+
+const STAGES: Record<number, string> = { 1: "起点", 2: "国际中转", 3: "进入国内", 4: "国内骨干", 5: "目标", 6: "目标网络" }
+const WORD = { premium: "精品", opt: "优化", plain: "普通" } as const
+const ERRORS: Record<string, string> = { resolve: "目标无法解析", socket: "无法发出探测", unsupported: "节点系统不支持" }
+
+function clock(ts: number) {
+  const d = new Date(ts * 1000)
+  const pad = (n: number) => String(n).padStart(2, "0")
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  return d.toDateString() === new Date().toDateString() ? time : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`
+}
+
+function span(seconds: number) {
+  const m = Math.max(1, Math.round(seconds / 60))
+  const [d, h, min] = [Math.floor(m / 1440), Math.floor((m % 1440) / 60), m % 60]
+  if (d) return h ? `${d} 天 ${h} 小时` : `${d} 天`
+  if (h) return min ? `${h} 小时 ${min} 分` : `${h} 小时`
+  return `${min} 分`
+}
+
+const ms = (v: number) => (v < 10 ? v.toFixed(1) : String(Math.round(v)))
+
+// Weight of fill rather than hue: the theme is monochrome.
+function TierBadge({ level, children }: { level: Tier["level"]; children: React.ReactNode }) {
+  return (
+    <span
+      className={cn(
+        "inline-block rounded px-1.5 text-[11px] leading-[18px] whitespace-nowrap",
+        level === "premium" && "bg-primary text-primary-foreground",
+        level === "opt" && "border border-foreground",
+        level === "plain" && "border border-border bg-muted text-muted-foreground",
+      )}
+    >
+      {children}
+    </span>
+  )
+}
+
+function Warn({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="inline-block rounded border border-dashed border-muted-foreground px-1.5 text-[11px] leading-[18px] whitespace-nowrap text-muted-foreground">
+      {children}
+    </span>
+  )
+}
+
+// The stages the path passes through, one dot each: a row on a desktop, a
+// column on a phone.
+function Chain({ steps }: { steps: Step[] }) {
+  return (
+    <ol className="mt-3 flex flex-col sm:flex-row">
+      {steps.map((s, i) => {
+        const last = i === steps.length - 1
+        return (
+          <li
+            key={i}
+            className={cn(
+              "grid min-w-0 grid-cols-[10px_1fr] gap-x-2.5 pb-2.5 sm:block sm:pb-0",
+              last ? "sm:flex-none" : "sm:flex-1 sm:pr-2",
+              s.dim && "text-muted-foreground",
+            )}
+          >
+            <div className="col-start-2 text-[11px] text-muted-foreground">{STAGES[s.stage]}</div>
+            <div className="relative col-start-1 row-span-2 row-start-1 sm:my-1.5 sm:h-2.5">
+              {!last && (
+                <span className="absolute top-1.5 -bottom-2.5 left-[4.5px] w-px bg-border sm:top-[4.5px] sm:-right-2 sm:bottom-auto sm:left-1.5 sm:h-px sm:w-auto" />
+              )}
+              <span
+                className={cn(
+                  "relative z-[1] mt-1 block size-2.5 rounded-full sm:mt-0",
+                  s.dim ? "border border-dashed border-muted-foreground bg-card" : "bg-foreground",
+                )}
+              />
+            </div>
+            <div className="col-start-2 flex min-w-0 items-center gap-1.5 text-[13px] whitespace-nowrap">
+              <span className="truncate">{s.label}</span>
+              {s.tier && <TierBadge level={s.tier}>{WORD[s.tier]}</TierBadge>}
+              {s.warn && <Warn>{s.warn}</Warn>}
+            </div>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+type Row = Hop & { last: number }
+
+// Runs of hops that say the same thing are one row, "4–5": a carrier's
+// backbone is several routers that tell a reader nothing apart.
+function merge(hops: Hop[]): Row[] {
+  const rows: Row[] = []
+  for (const h of hops) {
+    const prev = rows[rows.length - 1]
+    const same =
+      prev && prev.kind !== "target" && h.kind !== "target" && !h.tier && !h.warn && !prev.tier &&
+      prev.stage === h.stage && prev.kind === h.kind && prev.title === h.title && prev.sub === h.sub
+    if (!same) {
+      rows.push({ ...h, last: h.ttl })
+      continue
+    }
+    prev.last = h.ttl
+    prev.ips = [...new Set([...prev.ips, ...h.ips])]
+    prev.sent += h.sent
+    prev.recv += h.recv
+    if (h.best !== undefined) prev.best = prev.best === undefined ? h.best : Math.min(prev.best, h.best)
+    if (h.avg !== undefined) prev.avg = h.avg
+  }
+  return rows
+}
+
+function Hops({ hops }: { hops: Hop[] }) {
+  const rows = merge(hops)
+  const slowest = Math.max(1, ...rows.map((r) => r.best ?? 0))
+  // Each row opening a stage carries that stage's heading, numbered in order.
+  const opens = new Map<number, number>()
+  rows.forEach((r, i) => {
+    if (i === 0 || rows[i - 1].stage !== r.stage) opens.set(i, opens.size)
+  })
+  return (
+    <table className="w-full border-collapse text-[13px] sm:table-fixed">
+      <thead>
+        <tr className="border-b text-left text-xs text-muted-foreground [&>th]:px-1 [&>th]:py-1.5 [&>th]:font-medium sm:[&>th]:px-2">
+          <th className="w-11 sm:w-14">#</th>
+          <th className="hidden w-[24%] sm:table-cell">IP</th>
+          <th>说明</th>
+          <th className="hidden w-16 text-right sm:table-cell">丢包</th>
+          <th className="w-28 text-right sm:w-44">最好 / 平均</th>
+        </tr>
+      </thead>
+      <tbody className="[&>tr>td]:border-b [&>tr>td]:px-1 [&>tr>td]:py-1.5 [&>tr>td]:align-top sm:[&>tr>td]:px-2">
+        {rows.map((r, i) => {
+          const order = opens.get(i)
+          const head =
+            order !== undefined ? (
+              <tr key={`s${r.ttl}`}>
+                <td colSpan={5} className="bg-muted text-xs font-semibold">
+                  {"①②③④⑤⑥"[order]} {STAGES[r.stage]}
+                </td>
+              </tr>
+            ) : null
+          const num = <td className="whitespace-nowrap tnum">{r.last > r.ttl ? `${r.ttl}–${r.last}` : r.ttl}</td>
+          if (r.kind === "silent") {
+            return [
+              head,
+              <tr key={r.ttl} className="text-xs text-muted-foreground">
+                {num}
+                <td className="hidden sm:table-cell">*</td>
+                <td colSpan={3}>无响应</td>
+              </tr>,
+            ]
+          }
+          const loss = r.sent ? Math.round(((r.sent - r.recv) / r.sent) * 100) : 0
+          const ips = r.ips.join(", ")
+          return [
+            head,
+            <tr key={r.ttl}>
+              {num}
+              <td className={cn("hidden truncate tnum sm:table-cell", r.kind === "internal" && "text-muted-foreground")} title={ips}>
+                {r.ips[0] ?? "*"}
+                {r.ips.slice(1).map((ip) => (
+                  <span key={ip} className="block truncate text-xs text-muted-foreground">{ip}</span>
+                ))}
+              </td>
+              <td className="min-w-0">
+                <span className={cn("inline-flex flex-wrap items-center gap-1.5", r.kind === "target" && "font-semibold")}>
+                  {r.kind === "internal" ? <Warn>内网</Warn> : r.title}
+                  {r.tier && <TierBadge level={r.tier.level}>{r.tier.name} {WORD[r.tier.level]}</TierBadge>}
+                  {r.warn && <Warn>{r.warn}</Warn>}
+                </span>
+                {r.sub && <small className="block text-xs text-muted-foreground">{r.sub}</small>}
+                <small className="block text-xs break-all text-muted-foreground sm:hidden">{ips}</small>
+              </td>
+              <td className={cn("hidden text-right tnum sm:table-cell", loss > 0 && "text-muted-foreground")}>{loss}%</td>
+              <td className="text-right whitespace-nowrap tnum">
+                {r.best !== undefined && r.best >= 5 && (
+                  <span
+                    className="mr-1.5 hidden h-1.5 rounded-full bg-muted-foreground/70 align-middle sm:inline-block"
+                    style={{ width: Math.max(4, Math.round((r.best / slowest) * 56)) }}
+                  />
+                )}
+                {r.best !== undefined ? `${r.best.toFixed(1)} / ${(r.avg ?? r.best).toFixed(1)}` : "—"}
+              </td>
+            </tr>,
+          ]
+        })}
+      </tbody>
+    </table>
+  )
+}
+
+function Rated({ s }: { s: Summary }) {
+  return s.level && s.line ? <TierBadge level={s.level}>{s.line} {WORD[s.level]}</TierBadge> : <>{s.network || s.via || "其他路径"}</>
+}
+
+function ChangeText({ c }: { c: Change }) {
+  const rated = !!(c.before.level && c.after.level)
+  const via = c.after.via ? ` · 经 ${c.after.via}` : ""
+  if (!rated) return <>路径变化 <Rated s={c.before} /> → <Rated s={c.after} />{via}</>
+  return (
+    <>
+      {c.after.carrier}线路 <Rated s={c.before} /> → <Rated s={c.after} />
+      {c.kind === "down" && <b className="text-xs"> 降级</b>}
+      {c.kind === "up" && <b className="text-xs"> 恢复</b>}
+      {via}
+    </>
+  )
+}
+
+function Changes({ list, onShow }: { list: Change[]; onShow: (ts: number) => void }) {
+  if (!list.length) return <p className="mt-1.5 text-[13px] text-muted-foreground">近 7 天未变化</p>
+  return (
+    <ul className="mt-1.5">
+      {list.map((c) => (
+        <li
+          key={c.ts}
+          className="grid items-center gap-0.5 border-t py-1.5 text-[13px] first:border-t-0 sm:grid-cols-[110px_1fr_auto] sm:gap-2.5"
+        >
+          <span className="text-muted-foreground tnum">{clock(c.ts)}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            <ChangeText c={c} />
+            <span className="text-xs text-muted-foreground"> · {c.until ? span(c.until - c.ts) : "至今"}</span>
+          </span>
+          <Button variant="ghost" size="sm" className="h-6 border justify-self-start px-2 text-xs" onClick={() => onShow(c.ts)}>
+            查看
+          </Button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function Empty({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="mt-3 rounded-lg border border-dashed px-4 py-7 text-center text-[13px] text-muted-foreground">
+      {children}
+    </div>
+  )
+}
+
+/** How long a manual run is waited for before giving up on it. */
+const RUN_WAIT = 90_000
+
+export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; online: boolean; onSessionExpired?: () => void }) {
+  const [tasks, setTasks] = useState<Task[] | null>(null)
+  const [error, setError] = useState("")
+  const [picked, setPicked] = useState<number | null>(null)
+  // A past trace opened from the change list, shown in place of the latest.
+  const [shown, setShown] = useState<Trace | null>(null)
+  // Task ids with a manual run awaited, and the trace each was on when asked.
+  const [running, setRunning] = useState<Map<number, number>>(new Map())
+  const [runError, setRunError] = useState("")
+  const live = useRef(true)
+
+  const load = useCallback(async () => {
+    try {
+      const next = await api<{ tasks: Task[] }>(`/nodes/${nodeId}/routes`)
+      if (!live.current) return
+      setTasks(next.tasks)
+      setError("")
+      setRunning((r) => {
+        const left = new Map([...r].filter(([id, ts]) => (next.tasks.find((t) => t.id === id)?.latest?.ts ?? -1) === ts))
+        return left.size === r.size ? r : left
+      })
+    } catch (e) {
+      if (!live.current) return
+      if (e instanceof ApiError && e.status === 401) onSessionExpired?.()
+      setError((e as Error).message)
+    }
+  }, [nodeId, onSessionExpired])
+
+  useEffect(() => {
+    live.current = true
+    void load()
+    const timer = setInterval(load, 60_000)
+    return () => { live.current = false; clearInterval(timer) }
+  }, [load])
+
+  // Faster while a manual run is awaited, and only until it is overdue.
+  useEffect(() => {
+    if (!running.size) return
+    const started = Date.now()
+    const timer = setInterval(() => {
+      if (Date.now() - started > RUN_WAIT) {
+        setRunning(new Map())
+        setRunError("检测没有按时返回，稍后刷新再看")
+        return
+      }
+      void load()
+    }, 3_000)
+    return () => clearInterval(timer)
+  }, [running.size, load])
+
+  if (!tasks) return error ? <p className="py-8 text-center text-sm text-destructive">{error}</p> : <Skeleton className="h-40 w-full" />
+  if (!tasks.length) return <p className="py-8 text-center text-sm text-muted-foreground">这个节点没有路由任务，可在后台「路由」中添加</p>
+
+  const task = tasks.find((t) => t.id === picked) ?? tasks[0]
+  const trace = shown ?? task.latest
+  const busy = running.has(task.id)
+
+  async function run() {
+    setRunError("")
+    setShown(null)
+    try {
+      await post(`/nodes/${nodeId}/routes/${task.id}/run`)
+      setRunning((r) => new Map(r).set(task.id, task.latest?.ts ?? -1))
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) onSessionExpired?.()
+      setRunError((e as Error).message)
+    }
+  }
+
+  async function show(ts: number) {
+    try {
+      setShown(await api<Trace>(`/nodes/${nodeId}/routes/${task.id}?ts=${ts}`))
+      setRunError("")
+    } catch (e) {
+      setRunError((e as Error).message)
+    }
+  }
+
+  const runButton = (
+    <Button variant="ghost" size="sm" className="h-6 border px-2 text-xs" disabled={busy || !online} onClick={run} title={online ? undefined : "节点离线"}>
+      {busy ? "检测中…" : "立即检测"}
+    </Button>
+  )
+  const answered = trace ? trace.hops.filter((h) => h.kind !== "silent").pop() : undefined
+  const reach = trace?.reached ? trace.hops[trace.hops.length - 1]?.best : undefined
+
+  return (
+    <div>
+      {tasks.length > 1 && (
+        <div className="flex flex-wrap gap-1">
+          {tasks.map((t) => (
+            <button
+              key={t.id}
+              aria-pressed={t.id === task.id}
+              onClick={() => { setPicked(t.id); setShown(null); setRunError("") }}
+              className={cn(
+                "rounded-md px-2.5 py-1 text-xs whitespace-nowrap transition-colors",
+                t.id === task.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted",
+              )}
+            >
+              {t.name}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="mt-1.5 text-right text-xs text-muted-foreground tnum">
+        {task.target} · 每 {span(task.interval)}
+      </div>
+
+      {!trace ? (
+        <Empty>尚未检测<div className="mt-2.5">{runButton}</div></Empty>
+      ) : trace.error ? (
+        <Empty>
+          检测失败：{ERRORS[trace.error] ?? trace.error} · {clock(trace.ts)}
+          <div className="mt-2.5">{runButton}</div>
+        </Empty>
+      ) : (
+        <>
+          <Chain steps={trace.chain} />
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground tnum">
+            {[answered && `${answered.ttl} 跳`, reach !== undefined && `${ms(reach)} ms`, clock(trace.ts)].filter(Boolean).join(" · ")}
+            {shown ? (
+              <Button variant="ghost" size="sm" className="h-6 border px-2 text-xs" onClick={() => setShown(null)}>返回最新</Button>
+            ) : runButton}
+          </div>
+          <h4 className="mt-5 mb-2 text-xs font-medium text-muted-foreground">逐跳详情</h4>
+          <Hops hops={trace.hops} />
+        </>
+      )}
+      {runError && <p className="mt-2 text-xs text-destructive" role="alert">{runError}</p>}
+
+      <h4 className="mt-5 mb-2 text-xs font-medium text-muted-foreground">变化记录</h4>
+      <Changes list={task.changes} onShow={show} />
+    </div>
+  )
+}

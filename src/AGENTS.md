@@ -24,6 +24,7 @@
 | [management/links/](management/links/mod.rs) | 链路拓扑：由 realm 转发规则推导链路，合并手动添加的外部节点与连线，由测量节点的监控 Agent 以负数任务编号执行 TCP 握手（`link_probe`／`link_record`，保留 7 天），状态接口与链路通知；布局 `ignored` 中的转发与起点连线不显示、不探测、不告警；目标地址先归属网卡或手动固定该地址的节点，再归属仅从连接来源看到它的节点；布局 `starts` 勾选的延迟监控作为链路起点，连到运行它的入口，`start_hops` 手动连到其他节点并指定运行该监控的测量节点（代测），状态读 `ping_record`，窗口取 5 分钟与 5 个采样间隔的较长者。`mod.rs` 布局保存与校验、构建（与探测同一事务）和接口；`graph.rs` 读管理快照，推导转发链路、手动连线与起点；`watch.rs` 探测同步、结果入库、状态与基线、链路通知；`tests.rs` 测试 |
 | [management/pm.rs](management/pm.rs) | 后台的端口流量统计逻辑：受管端口小时流量（由相邻两次上报算出增量，保留 7 天，删除规则时清除），读取失败时保留上次读数供下次比较，以及上报引起的到期、配额阈值和 IP 告警事件 |
 | [notify.rs](notify.rs) | 通知模板、队列及 Telegram／Webhook 发送 |
+| [route/](route/mod.rs) | 路由监控：路由任务（与延迟监控同样按节点分配，每节点最多 16 个，间隔 10–1440 分钟），监控 Agent 无特权 TCP traceroute 回传 `route.result`，每次保留 7 天（`route_path` 去重地址、`route_record` 存统计）。`mod.rs` 表、任务、入库与接口；`asn.rs` iptoasn 离线 ASN 表（有任务时每周下载到数据库目录并载入内存）；`lines.rs` 读取时逐跳命名、分段与线路评级（CN2 GIA／9929／CMIN2 精品，CN2 GT／CMI 优化，163／4837／CMNET 普通）；`watch.rs` 按 ASN 路径签名判断变化（连续 2 次，距上次变化 1 小时内 3 次；未到达且为前缀的视为不完整）并发出降级／恢复通知；`tests.rs` 测试 |
 | [latency.rs](latency.rs) | 延迟通知：按所选节点的探测对比自身基线（近 7 天中位数与同时段取高），持续高延迟或丢包过半时提醒并配对恢复 |
 | [frontend.rs](frontend.rs) | 管理静态资源及其安全头（CSP、禁止嵌入）、公开主题、主题包与图标 |
 | [testdata/](testdata/) | 旧数据库 schema 和分时流量回归材料 |
@@ -39,6 +40,7 @@
 | 分时流量 | `agent_ws.rs` → `db/metrics.rs` → `traffic_period.rs` → `api/metrics.rs` → [TrafficHistory.tsx](../web-admin/src/components/TrafficHistory.tsx) |
 | 服务配置 | [Management.tsx](../web-admin/src/features/services/Management.tsx) → `management/tasks.rs`／`management/models.rs` → [agent.py](../management/agent.py) |
 | 节点卸载 | `management/lifecycle.rs` ↔ [lifecycle.py](../management/lifecycle.py) |
+| 路由监控 | [Ping.tsx](../web-admin/src/features/monitoring/Ping.tsx)（`ROUTE`）→ `route/` → `agent_ws.rs`（`route.tasks`／`route.run`／`route.result`）→ 公开主题节点详情「路由」 |
 | 链路拓扑 | 管理快照／手动布局 → `management/links/` → `agent_ws.rs`（`ping.tasks` 负数编号）→ [Links.tsx](../web-admin/src/features/links/Links.tsx)、公开主题 `/links` |
 
 模块字段、动作、状态和错误提示的定义分布在 Rust、Python 模型和管理页面；修改协议时从这三处共同定位。

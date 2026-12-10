@@ -300,6 +300,7 @@ impl Db {
             }
         }
         traffic_period::ensure(&candidate)?;
+        crate::route::ensure(&candidate)?;
         crate::management::reset_after_restore(&candidate)?;
         // A restored session must never become live even if the request is cancelled
         // between copying the candidate and issuing the caller a fresh session.

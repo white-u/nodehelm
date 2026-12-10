@@ -350,6 +350,7 @@ impl Db {
         migrate(&conn, if fresh { SCHEMA_VERSION } else { version })?;
         traffic_period::ensure(&conn)?;
         crate::management::ensure(&conn)?;
+        crate::route::ensure(&conn)?;
         // A file from a release that kept no high marks gets them now, from its
         // rows. Otherwise deleting the newest node or probe before the next one
         // is created would lose its id, and `next_id` would issue it again.

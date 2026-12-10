@@ -463,7 +463,7 @@ pub async fn reorder_ping_tasks(_: Admin, State(app): State<Shared>, Json(order)
 /// The agent's `lookup_host` errors on each, `tcp_ping` returns -1, and the chart
 /// draws a probe at 100% loss indefinitely with nothing in any log identifying
 /// the target as the cause.
-pub(super) fn valid_target(target: &str) -> bool {
+pub(crate) fn valid_target(target: &str) -> bool {
     let (host, port) = match target.strip_prefix('[') {
         Some(rest) => match rest.split_once("]:") {
             Some(pair) => pair,

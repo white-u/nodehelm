@@ -48,6 +48,11 @@ const HELLO_SPACING: Duration = Duration::from_secs(30);
 const RESULT_WINDOW: Duration = Duration::from_secs(Db::MIN_PROBE_INTERVAL as u64);
 const RESULTS_PER_WINDOW: u32 = 2 * Db::MAX_PROBES_PER_NODE as u32;
 
+/// Route traces admitted per window: every task at the shortest interval
+/// twice over, as above, and the manual runs the panel allows besides.
+const ROUTE_WINDOW: Duration = Duration::from_secs(600);
+const ROUTES_PER_WINDOW: u32 = 2 * crate::route::MAX_PER_NODE as u32 + 20;
+
 /// Distinguishes one agent session on a node from the next. A connection can
 /// remain nominally open for up to SILENCE, long enough for the agent to have
 /// given up and reconnected; without this tag a late teardown would remove the
@@ -105,6 +110,8 @@ pub struct Agent {
     /// When this session's first and latest reports arrived, and how many came
     /// after the first. See [`Agent::interval`].
     reports: Option<(Instant, Instant, u32)>,
+    /// Route tasks to trace now, sent with the next wake of [`Agent::tx`].
+    pub route_runs: Vec<i64>,
 }
 
 impl Agent {
@@ -123,6 +130,7 @@ impl Agent {
             mark: None,
             minute: Minute::default(),
             reports: None,
+            route_runs: Vec::new(),
         }
     }
 
@@ -436,6 +444,8 @@ struct Session {
     last_report: Option<Instant>,
     /// Start of the current result window and the results admitted in it.
     window: Option<(Instant, u32)>,
+    /// The same for route traces.
+    route_window: Option<(Instant, u32)>,
     /// Whether a dropped or unusable frame has been logged; see [`Session::complain`].
     complained: bool,
     /// Probe results as `(task_id, ts, latency)`, filed a minute at a time
@@ -481,6 +491,15 @@ impl Session {
         }
         *admitted += 1;
         *admitted <= RESULTS_PER_WINDOW
+    }
+
+    fn admit_route(&mut self, tick: Instant) -> bool {
+        let (start, admitted) = self.route_window.get_or_insert((tick, 0));
+        if tick.saturating_duration_since(*start) >= ROUTE_WINDOW {
+            (*start, *admitted) = (tick, 0);
+        }
+        *admitted += 1;
+        *admitted <= ROUTES_PER_WINDOW
     }
 
     /// Logs the first dropped or unusable frame of a session as a warning and
@@ -881,6 +900,14 @@ fn dispatch(
             if let (Some(task_id), Some(latency)) = (task_id, latency) {
                 session.results.push((task_id, arrival.at.timestamp(), latency));
             }
+        }
+        "route.result" if !session.admit_route(arrival.tick) => session.complain(
+            node_id,
+            format_args!("more than {ROUTES_PER_WINDOW} route traces within {ROUTE_WINDOW:?} were dropped"),
+        ),
+        "route.result" => {
+            let trace: crate::route::Incoming = serde_json::from_str(params)?;
+            blocking(|| crate::route::record(app, node_id, trace, arrival.at.timestamp()))?;
         }
         // Quoted, so that a method name holding a line break cannot forge a
         // log line.
@@ -1314,6 +1341,26 @@ async fn send_tasks(app: &App, node_id: i64, socket: &mut WebSocket, failing: &m
     // Off the worker, like every other read here: a restore or vacuum holds the
     // connection for seconds.
     if let Some(text) = tokio::task::block_in_place(|| tasks_frame(app, node_id, failing)) {
+        socket.send(Message::Text(text.into())).await?;
+    }
+    // Route tasks apart from the probes: an unreadable list leaves the agent
+    // tracing the last one it was sent.
+    match tokio::task::block_in_place(|| crate::route::tasks_for(&app.db, node_id)) {
+        Ok(tasks) => {
+            let text = json!({"method": "route.tasks", "params": tasks}).to_string();
+            socket.send(Message::Text(text.into())).await?;
+        }
+        Err(e) => warn!("node {node_id}: reading its route tasks failed: {e:#}"),
+    }
+    let runs = app
+        .agents
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(&node_id)
+        .map(|agent| std::mem::take(&mut agent.route_runs))
+        .unwrap_or_default();
+    for task in runs {
+        let text = json!({"method": "route.run", "params": {"task_id": task}}).to_string();
         socket.send(Message::Text(text.into())).await?;
     }
     Ok(())
