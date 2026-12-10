@@ -4,7 +4,7 @@
 
 NodeHelm 内置的公开状态页主题，同时是第三方主题的参考实现。派生自
 [monitor-probe/monitor-theme-default](https://github.com/monitor-probe/monitor-theme-default) v1.4.2（MIT），
-现随 NodeHelm 维护与发布，不再跟随上游。React + Vite + shadcn/ui，黑白配色。
+现随 NodeHelm 维护与发布，不再跟随上游。React + Vite + shadcn/ui，黑白配色，颜色只用来标示延迟分级、丢包与将满的用量。
 
 后台编译时嵌入本目录的 `theme.json`、`preview.png` 与构建产物 `dist/`（见 `src/frontend.rs`），默认主题随后台版本更新；
 `theme.json` 的 `url` 留空，面板因此不对它提供「从 GitHub 更新」。已安装的 `short` 为 `default` 的主题仍会顶替内置这份。
@@ -27,7 +27,7 @@ MONITOR_HUB=https://hub.example.com npm run dev
 
 构建产物位于 `dist/`，后台编译前须先构建。提交前运行 `npm run build && npm run lint && npm test`。
 
-`npm test` 校验数字格式化、坐标轴与时间刻度，以及实时指标的输入边界。没有测试框架，Node 自己剥掉
+`npm test` 校验数字格式化、坐标轴与时间刻度、实时指标的输入边界，以及卡片延迟条的取格与分级。没有测试框架，Node 自己剥掉
 类型，失败时退出码非零。
 
 ## 主题包
@@ -93,6 +93,8 @@ MONITOR_HUB=https://hub.example.com npm run dev
 匿名访问 `GET /api/nodes` 仅返回 `public=1` 的节点，响应中不含 `ip`、`hostname`、`remark`。字段定义以 hub 的 `src/api/nodes.rs` 为准。
 
 未知路径回落到主题的 `dist/index.html`，客户端路由可用。`/admin/*` 由 hub 内置后台接管，不属于主题契约。
+
+列表卡片底部是延迟条：每个探测一行，20 格各 3 分钟，按延迟与丢包分深绿、浅绿、黄、红四级。主题设置里可关闭，或按行填写要显示的探测名称（留空取前三个）。详情页分资源、网络延迟、路由三个标签，路由仅登录后可见。
 
 本主题用 `/node/{id}` 作为详情页，`/links` 作为链路页（登录后顶栏出现入口）。hub 的回落对它们够用，但**hub 前面若有按路径做正向白名单的反代
 或 WAF，得把这两个路径放行**：从列表点进去只是 pushState，边缘看不见，刷新时才会真的请求

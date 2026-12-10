@@ -394,7 +394,9 @@ export function useLatency(enabled: boolean): LatencyOverview | null {
       at = Date.now()
       api<LatencyOverview>("/latency")
         .then((d) => { if (alive) setData(d) })
-        .catch(() => { if (alive) setData(null) })
+        // A missed refresh keeps the last strips for a few minutes rather than
+        // blanking every card; past that they would mislead, so they go.
+        .catch(() => { if (alive) setData((d) => (d && Date.now() / 1000 - d.until < 300 ? d : null)) })
     }
     load()
     const timer = setInterval(load, 60_000)
