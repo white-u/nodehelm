@@ -87,6 +87,9 @@ pub struct Hop {
     pub tier: Option<Tier>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warn: Option<String>,
+    /// 电信, 联通 or 移动 when the hop is theirs.
+    #[serde(skip)]
+    pub carrier: Option<&'static str>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -453,7 +456,10 @@ pub fn classify(
     node_country: &str,
 ) -> View {
     let asns = hop_networks(table, probes);
-    let origin = asns.iter().flatten().next().copied();
+    // The site's network is the first public hop's; a network named only
+    // after hops no table knows may already be past the site.
+    let origin =
+        probes.iter().position(|p| p.ips.first().is_some_and(|ip| public(*ip))).and_then(|i| asns[i]);
     let target_asn = target.and_then(|ip| network(table, ip));
     let (entry, line) = entry_line(table, probes, &asns, target, node_country);
     let last = probes.len().checked_sub(1);
@@ -482,6 +488,7 @@ pub fn classify(
             location: String::new(),
             tier: None,
             warn: None,
+            carrier: asn.and_then(|asn| carrier(asn, description(table, asn))).map(Carrier::word),
         };
         if reached && Some(i) == last {
             stage = STAGE_TARGET;
@@ -634,12 +641,24 @@ fn transit(hops: &[Hop], chain: &mut Vec<Step>) -> String {
     via
 }
 
-/// Names the transit again once [`geo`](super::geo) has named hops the
-/// tables could not.
-pub(super) fn renew_transit(view: &mut View) {
+/// Finishes the chain for a page once [`geo`](super::geo) has named the hops
+/// the tables could not: the transit again, and a line marked 直连 when every
+/// network before the entry is the entry carrier's. Shown only, never rated.
+pub(super) fn finish_chain(view: &mut View) {
     view.chain.retain(|s| s.stage != STAGE_TRANSIT);
     view.chain[0].warn = None;
     view.via = transit(&view.hops, &mut view.chain);
+    let Some(line) = &view.line else { return };
+    let direct = view
+        .hops
+        .iter()
+        .filter(|h| {
+            matches!(h.stage, STAGE_ORIGIN | STAGE_TRANSIT) && matches!(h.kind, "transit" | "unknown")
+        })
+        .all(|h| h.carrier == Some(line.carrier));
+    if let Some(step) = view.chain.iter_mut().find(|s| s.stage == STAGE_ENTRY).filter(|_| direct) {
+        step.label.push_str(" 直连");
+    }
 }
 
 #[cfg(test)]
@@ -816,7 +835,7 @@ mod tests {
         let v = classify(None, &probes, false, None, "");
         assert_eq!(v.chain[0].label, "机房");
         assert!(v.line.is_none());
-        assert_eq!(v.hops[1].sub, "中国联通 · AS4837");
+        assert_eq!((v.hops[1].title.as_str(), v.hops[1].sub.as_str()), ("中国联通", "AS4837"));
     }
 
     #[test]

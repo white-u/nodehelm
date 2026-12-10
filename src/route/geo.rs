@@ -18,7 +18,7 @@ use tokio::sync::Notify;
 use tracing::warn;
 
 use super::asn;
-use super::lines::{country_name, renew_transit, Hop, View, STAGE_ORIGIN, STAGE_TRANSIT};
+use super::lines::{country_name, finish_chain, Hop, View, STAGE_ORIGIN, STAGE_TRANSIT};
 use crate::{agent_ws::public, Shared};
 
 const DATA: &str = "https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data";
@@ -346,10 +346,12 @@ fn annotate(
         hop.location = found.join(" / ");
 
         if hop.kind == "unknown" {
-            match places.iter().find_map(|p| p.carrier.map(|c| (c, p))) {
-                // A Chinese carrier's router at the node's site or outside the
-                // mainland is its international network.
-                Some((carrier, p)) if at_site || p.region != "CN" => {
+            let named = places.iter().find_map(|p| p.carrier.map(|c| (c, p)));
+            hop.carrier = named.map(|(c, _)| c);
+            match named {
+                // A Chinese carrier's router outside the mainland, or at an
+                // overseas node's site, is its international network.
+                Some((carrier, p)) if p.region != "CN" || (at_site && home != "CN") => {
                     hop.kind = "transit";
                     hop.title = format!("中国{carrier}国际");
                     left_origin = true;
@@ -366,7 +368,7 @@ fn annotate(
             hop.stage = STAGE_TRANSIT;
         }
     }
-    renew_transit(view);
+    finish_chain(view);
     cited
 }
 
@@ -438,7 +440,8 @@ mod tests {
         use super::super::lines::{classify, Probe, UNNAMED};
         let table = asn::from_text(
             "219.158.27.0\t219.158.47.255\t4837\tCN\tCHINA169-Backbone - CHINA UNICOM China169 Backbone\n\
-             220.202.0.0\t220.202.63.255\t4837\tCN\tCHINA169-Backbone - CHINA UNICOM China169 Backbone\n",
+             220.202.0.0\t220.202.63.255\t4837\tCN\tCHINA169-Backbone - CHINA UNICOM China169 Backbone\n\
+             184.104.0.0\t184.105.255.255\t6939\tUS\tHURRICANE - Hurricane Electric LLC\n",
         );
         let hop = |ip: &str, best: Option<f64>| Probe {
             ips: if ip.is_empty() { vec![] } else { vec![ip.parse().unwrap()] },
@@ -492,6 +495,13 @@ mod tests {
         );
         assert_eq!(view.via, "中国联通国际");
         assert_eq!(view.chain[1].label, "中国联通国际");
+        assert_eq!(view.chain[2].label, "4837 直连", "no network but Unicom's before the entry");
+
+        let mut through_he = probes.clone();
+        through_he[4] = hop("184.104.0.1", Some(137.0));
+        let mut view = classify(Some(&table), &through_he, true, target, "US");
+        annotate(&mut view, target, "US", lookup);
+        assert_eq!(view.chain[2].label, "4837", "a third network on the way in");
         assert_eq!(view.line.as_ref().map(|l| l.tier.name), Some("4837"), "naming does not rate");
     }
 
