@@ -1938,7 +1938,7 @@ fn the_latency_overview_follows_the_audience_and_is_reused() {
         |full, at| -> Value { serde_json::from_slice(&latency_overview(&app, full, at).unwrap()).unwrap() };
 
     let public = read(false, now);
-    assert_eq!(public["step"], 120);
+    assert_eq!(public["step"], 180);
     let nodes = public["nodes"].as_object().unwrap();
     assert_eq!(nodes.keys().collect::<Vec<_>>(), vec![&shown.to_string()]);
     let entry = &nodes[&shown.to_string()];

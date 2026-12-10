@@ -177,12 +177,12 @@ function LatencyStrips({ rows, step }: { rows: LatencyRow[]; step: number }) {
         return (
           <Fragment key={row.id}>
             <span className="max-w-20 truncate text-muted-foreground" title={row.name}>{row.name}</span>
-            <div className="flex h-3 gap-px">
+            <div className="flex h-3.5 gap-[2px]">
               {row.blocks.map((b, i) => (
                 <span
                   key={i}
                   title={blockTitle(b, step)}
-                  className={cn("min-w-0 flex-1 rounded-[1px]", b ? LEVEL[latencyLevel(b)] : "bg-muted")}
+                  className={cn("min-w-0 flex-1 rounded-[2px]", b ? LEVEL[latencyLevel(b)] : "bg-muted")}
                 />
               ))}
             </div>

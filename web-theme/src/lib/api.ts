@@ -409,7 +409,7 @@ export function useLatency(enabled: boolean): LatencyOverview | null {
 }
 
 /** Blocks in a card's latency strip, the newest last. */
-export const STRIP = 30
+export const STRIP = 20
 
 export type LatencyRow = {
   id: number

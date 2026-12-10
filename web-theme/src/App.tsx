@@ -234,7 +234,7 @@ export default function App() {
             </p>
           )
         ) : !nodes || !config ? (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
             {[0, 1, 2].map((i) => (
               <Skeleton key={i} className="h-72" />
             ))}
@@ -314,7 +314,7 @@ function NodeList({ nodes, group, summary, latency, probes, onGroup, onOpen }: {
         // now rather than as each card last showed while it was off screen.
         // Prefixed like the tabs: a group named "*" would otherwise share the
         // 全部 tab's key and keep its cards.
-        <div key={current === null ? "*" : `=${current}`} className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div key={current === null ? "*" : `=${current}`} className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
           {shown.map((n) => (
             <NodeCard key={n.id} node={n} latency={latency} probes={probes} onOpen={onOpen} />
           ))}

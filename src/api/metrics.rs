@@ -143,8 +143,8 @@ pub async fn metrics(
 }
 
 /// Seconds each block of a card's latency strip covers, and the hour it spans:
-/// thirty blocks, as many as a card row can show.
-const LATENCY_STEP: i64 = 120;
+/// twenty blocks, wide enough to read on a card.
+const LATENCY_STEP: i64 = 180;
 const LATENCY_WINDOW: i64 = 3_600;
 /// How long one built overview is reused. Probes report about once a minute,
 /// so a rebuild sooner would mostly repeat the last one.

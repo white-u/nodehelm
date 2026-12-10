@@ -56,12 +56,12 @@ console.log("throughput is kept per group")
 
 {
   const overview = {
-    step: 120, since: 0, until: 7_250,
+    step: 180, since: 0, until: 7_250,
     nodes: { "1": {
       probes: { "5": "电信", "6": "联通", "7": "移动", "8": "海外" },
       ping: [
-        { task_id: 5, ts: 7_080, latency: 40 }, { task_id: 5, ts: 7_200, latency: null, loss: 100 },
-        { task_id: 6, ts: 3_720, latency: 60 }, { task_id: 6, ts: 7_080, latency: 61 },
+        { task_id: 5, ts: 7_020, latency: 40 }, { task_id: 5, ts: 7_200, latency: null, loss: 100 },
+        { task_id: 6, ts: 3_780, latency: 60 }, { task_id: 6, ts: 7_020, latency: 61 },
         { task_id: 7, ts: 5_000, latency: 70 }, { task_id: 8, ts: 7_200, latency: 90 },
       ],
       loss: { "5": 50 },
@@ -73,7 +73,7 @@ console.log("throughput is kept per group")
   assert.equal(rows[0].current, null, "the newest bucket timed out")
   assert.equal(rows[0].loss, 50)
   assert.equal(rows[1].current, 61, "the bucket in progress has not reported yet")
-  assert.equal(rows[1].blocks[0]?.ts, 3_720, "the oldest block is an hour back")
+  assert.equal(rows[1].blocks[0]?.ts, 3_780, "the oldest block is an hour back")
   assert.equal(rows[2].current, undefined, "quiet for longer than a bucket")
   assert.deepEqual(latencyRows(overview, 1, "海外\n不存在, 电信").map((r) => r.name), ["海外", "电信"])
   assert.deepEqual(latencyRows(overview, 2, ""), [])
