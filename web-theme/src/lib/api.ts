@@ -119,10 +119,11 @@ const TIMEOUT = 20_000
  */
 const RETRIES = 6
 
-export async function api<T>(path: string): Promise<T> {
+export async function api<T>(path: string, signal?: AbortSignal): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
-      const res = await fetch(`/api${path}`, { signal: AbortSignal.timeout(TIMEOUT) })
+      const timeout = AbortSignal.timeout(TIMEOUT)
+      const res = await fetch(`/api${path}`, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
       if (!res.ok) throw await failure(res)
       if (res.status === 204) return undefined as T
       // A 200 carrying HTML is a proxy's page, not the hub's JSON.
@@ -130,11 +131,11 @@ export async function api<T>(path: string): Promise<T> {
         throw e instanceof SyntaxError ? new ApiError(res.status, "收到的不是状态数据，稍后再试") : e
       })
     } catch (e) {
+      signal?.throwIfAborted()
       if (e instanceof ApiError) throw e
       // Anything else failed on the network, the body's read included, where
       // the timeout also applies. Chrome names a timeout before the response
-      // TimeoutError and one during the body's read AbortError; nothing else
-      // here aborts a request.
+      // TimeoutError and one during the body's read AbortError.
       const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")
       if (!timedOut || attempt === RETRIES) {
         throw new ApiError(0, "网络连接失败，稍后再试")
@@ -369,7 +370,7 @@ export function useNodes() {
  */
 export type PingPoint = { task_id: number; ts: number; latency: number | null; band?: [number, number]; loss?: number }
 
-/** `/api/latency`: the last hour of every visible node's probes, in `step`-second buckets from `since` to `until`. */
+/** `/api/latency`: the most recent 20 buckets of every visible node's probes, including the one in progress. */
 export type LatencyOverview = {
   step: number
   since: number
@@ -416,11 +417,11 @@ export const STRIP = 20
 export type LatencyRow = {
   id: number
   name: string
-  /** One per bucket of the last hour, oldest first; null where nothing reported. */
+  /** One per bucket, oldest first; null where nothing reported. */
   blocks: (PingPoint | null)[]
   /** The newest median, null for a timeout, undefined once the probe has gone quiet. */
   current: number | null | undefined
-  /** Percent lost over the whole hour, as the hub counts it. */
+  /** Percent lost across the displayed buckets, as the hub counts it. */
   loss: number
 }
 

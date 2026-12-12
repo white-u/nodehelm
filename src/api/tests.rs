@@ -1952,3 +1952,29 @@ fn the_latency_overview_follows_the_audience_and_is_reused() {
     assert_eq!(read(false, now + 29), public);
     assert_ne!(read(false, now + 30)["nodes"], public["nodes"]);
 }
+
+#[tokio::test]
+async fn latency_tracks_visible_buckets_and_access_changes_within_the_cache_lifetime() {
+    let app = std::sync::Arc::new(app());
+    let id = node(&app, "shown", true);
+    let probe = task(&app, vec![id]);
+    let now = 7_250;
+    // The final timeout arrived in the next bucket while the overview was waiting for the reader.
+    app.db
+        .insert_pings(id, &[(probe, 3_660, -1), (probe, 3_780, 25), (probe, 7_230, 30), (probe, 7_380, -1)])
+        .unwrap();
+    let read =
+        |full| -> Value { serde_json::from_slice(&latency_overview(&app, full, now).unwrap()).unwrap() };
+    let key = id.to_string();
+    let public = read(false);
+    assert_eq!(public["since"], 3_780);
+    assert_eq!(public["nodes"][&key]["ping"].as_array().unwrap().len(), 2);
+    assert_eq!(public["nodes"][&key]["loss"], json!({}));
+    let patch = serde_json::from_value(json!({"public": false})).unwrap();
+    let state = || axum::extract::State(app.clone());
+    assert_eq!(update_node(Admin, state(), Path(id), Ok(Json(patch))).await.status(), StatusCode::OK);
+    assert_eq!(read(false)["nodes"], json!({}));
+    assert!(read(true)["nodes"][&key].is_object());
+    assert_eq!(delete_ping_task(Admin, state(), Path(probe)).await.status(), StatusCode::OK);
+    assert_eq!(read(true)["nodes"], json!({}));
+}

@@ -275,6 +275,7 @@ pub async fn db_restore(
             app.agents.write().unwrap_or_else(|e| e.into_inner()).clear();
             // Held readings belong to the database just replaced.
             app.readings.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            invalidate_latency(&app);
             invalidate_snapshot(&app);
             with_cookies(Json(json!({"ok": true})), [session_cookie(&app, &headers, &token)])
         }

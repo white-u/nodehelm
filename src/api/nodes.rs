@@ -898,6 +898,9 @@ pub async fn update_node(
     };
     match changed {
         Ok(true) => {
+            if node.public.is_some() {
+                invalidate_latency(&app);
+            }
             invalidate_snapshot(&app);
             Json(json!({"ok": true})).into_response()
         }
@@ -982,6 +985,7 @@ pub async fn delete_node(_: Admin, State(app): State<Shared>, Path(id): Path<i64
     app.agents.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
     // Its held reading as well, which no node would book.
     app.readings.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    invalidate_latency(&app);
     invalidate_snapshot(&app);
     Json(json!({"ok": true})).into_response()
 }

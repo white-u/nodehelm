@@ -166,8 +166,8 @@ function blockTitle(p: PingPoint | null, step: number) {
 const lossText = (loss: number) => `${loss < 10 ? loss.toFixed(1) : loss.toFixed(0)}%`
 
 /**
- * The last hour of each chosen probe: name, a block per bucket, the newest
- * median and the hour's loss. The columns are shared, so the strips line up.
+ * The most recent 20 buckets of each chosen probe, with its newest median
+ * and loss across the displayed buckets. The columns are shared across probes.
  */
 function LatencyStrips({ rows, step }: { rows: LatencyRow[]; step: number }) {
   if (rows.length === 0) return null
@@ -191,7 +191,7 @@ function LatencyStrips({ rows, step }: { rows: LatencyRow[]; step: number }) {
             </span>
             <span
               className={cn("tnum min-w-7 text-right text-[11px]", LEVEL_TEXT[row.loss >= 20 ? 3 : 2])}
-              title={row.loss > 0 ? "最近一小时丢包" : undefined}
+              title={row.loss > 0 ? "图示时段丢包率" : undefined}
             >
               {row.loss > 0 ? lossText(row.loss) : ""}
             </span>

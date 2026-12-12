@@ -150,7 +150,7 @@ const LATENCY_WINDOW: i64 = 3_600;
 /// so a rebuild sooner would mostly repeat the last one.
 const LATENCY_TTL: i64 = 30;
 
-/// The last hour of probe results for every node the caller may see, for the
+/// The latest twenty buckets (including the current one) for each visible node, for the
 /// latency strips on the list's cards. Each node carries what
 /// `/api/nodes/{id}/metrics?series=ping` would for the same window -- `ping`,
 /// `probes`, `loss` -- so the figures match the node's own chart.
@@ -181,11 +181,13 @@ pub(super) fn latency_overview(app: &App, full: bool, now: i64) -> anyhow::Resul
     if (0..LATENCY_TTL).contains(&now.saturating_sub(slot.0)) {
         return Ok(slot.1.clone());
     }
-    let since = (now - LATENCY_WINDOW).div_euclid(LATENCY_STEP) * LATENCY_STEP;
+    // Count the in-progress bucket as the twentieth. An extra leading
+    // bucket would affect loss without appearing anywhere on the card.
+    let since = now.div_euclid(LATENCY_STEP) * LATENCY_STEP - LATENCY_WINDOW + LATENCY_STEP;
     let span = db::Span { since, step: LATENCY_STEP, hourly: false };
     let mut nodes = serde_json::Map::new();
     for node in app.db.nodes()?.iter().filter(|n| full || n.public) {
-        let (ping, loss) = app.db.ping_records(node.id, span)?;
+        let (ping, loss) = app.db.ping_records_through(node.id, span, now)?;
         if ping.is_empty() {
             continue;
         }
@@ -354,6 +356,12 @@ pub(super) fn live_gzip(app: &App) -> axum::body::Bytes {
     })
 }
 
+/// A visibility or probe edit must take effect before the next overview,
+/// even if the ordinary sample cache still has time left.
+pub(super) fn invalidate_latency(app: &App) {
+    *db::lock(&app.latency) = Default::default();
+}
+
 /// Drops the cached frames so the next push rebuilds. Without it a node just
 /// added in the panel would disappear from the list until the frame expires.
 pub(super) fn invalidate_snapshot(app: &App) {
@@ -508,7 +516,10 @@ pub async fn ping_tasks(_: Admin, State(app): State<Shared>) -> Response {
 /// id order, see `ping_tasks_for`.
 pub async fn reorder_ping_tasks(_: Admin, State(app): State<Shared>, Json(order): Json<Order>) -> Response {
     match app.db.reorder_ping_tasks(&order.ids) {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Ok(()) => {
+            invalidate_latency(&app);
+            Json(json!({"ok": true})).into_response()
+        }
         Err(e) => fail(e),
     }
 }
@@ -568,6 +579,7 @@ pub async fn save_ping_task(_: Admin, State(app): State<Shared>, Json(mut task):
     }
     match app.db.save_ping_task(&task) {
         Ok(id) => {
+            invalidate_latency(&app);
             agent_ws::push_tasks(&app, None);
             Json(json!({"id": id})).into_response()
         }
@@ -592,6 +604,7 @@ pub async fn set_node_ping_tasks(
     let Ok(Json(probes)) = body else { return bad("监控列表格式不对") };
     match app.db.set_node_ping_tasks(id, &probes.tasks, &probes.base) {
         Ok(true) => {
+            invalidate_latency(&app);
             agent_ws::push_tasks(&app, Some(id));
             Json(json!({"ok": true})).into_response()
         }
@@ -603,6 +616,7 @@ pub async fn set_node_ping_tasks(
 pub async fn delete_ping_task(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
     match app.db.delete_ping_task(id) {
         Ok(()) => {
+            invalidate_latency(&app);
             agent_ws::push_tasks(&app, None);
             Json(json!({"ok": true})).into_response()
         }

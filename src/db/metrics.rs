@@ -1301,6 +1301,18 @@ impl Db {
         node_id: i64,
         span: Span,
     ) -> Result<(Vec<serde_json::Value>, serde_json::Value)> {
+        self.ping_records_through(node_id, span, i64::MAX)
+    }
+
+    /// Freeze the last visible bucket across all the nodes in one overview.
+    /// A read delayed across a boundary must not count the next bucket's loss.
+    pub fn ping_records_through(
+        &self,
+        node_id: i64,
+        span: Span,
+        until: i64,
+    ) -> Result<(Vec<serde_json::Value>, serde_json::Value)> {
+        let last_bucket = until.div_euclid(span.step);
         let mut reader = self.reader();
         // One snapshot for every statement below, as in `metrics`.
         let conn = reader.transaction()?;
@@ -1314,6 +1326,9 @@ impl Db {
         let mut totals: HashMap<i64, (i64, i64)> = HashMap::new();
         let mut bucket = 0;
         let mut feed = |b: i64, task: i64, sample: Sample| {
+            if b > last_bucket {
+                return;
+            }
             if b != bucket {
                 close_bucket(&mut out, &mut open, bucket * step);
                 bucket = b;

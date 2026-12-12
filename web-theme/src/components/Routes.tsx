@@ -284,81 +284,130 @@ function Empty({ children }: { children: React.ReactNode }) {
 /** How long a manual run is waited for before giving up on it. */
 const RUN_WAIT = 90_000
 
+type Run = { ts: number; deadline: number | null }
+type TaskError = { taskId: number; message: string }
+
 export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; online: boolean; onSessionExpired?: () => void }) {
   const [tasks, setTasks] = useState<Task[] | null>(null)
   const [error, setError] = useState("")
   const [picked, setPicked] = useState<number | null>(null)
   // A past trace opened from the change list, shown in place of the latest.
-  const [shown, setShown] = useState<Trace | null>(null)
-  // Task ids with a manual run awaited, and the trace each was on when asked.
-  const [running, setRunning] = useState<Map<number, number>>(new Map())
-  const [runError, setRunError] = useState("")
-  const live = useRef(true)
+  const [shown, setShown] = useState<{ taskId: number; trace: Trace } | null>(null)
+  const [running, setRunning] = useState<Map<number, Run>>(new Map())
+  const [runError, setRunError] = useState<TaskError | null>(null)
+  const lifetime = useRef<{ signal: AbortSignal; loading: boolean } | null>(null)
+  const historyRequest = useRef<AbortController | null>(null)
 
   const load = useCallback(async () => {
+    const page = lifetime.current
+    // A slow status read can outlast several ticks while waiting for a trace.
+    if (!page || page.signal.aborted || page.loading) return
+    page.loading = true
     try {
-      const next = await api<{ tasks: Task[] }>(`/nodes/${nodeId}/routes`)
-      if (!live.current) return
+      const next = await api<{ tasks: Task[] }>(`/nodes/${nodeId}/routes`, page.signal)
+      if (page.signal.aborted) return
       setTasks(next.tasks)
       setError("")
       setRunning((r) => {
-        const left = new Map([...r].filter(([id, ts]) => (next.tasks.find((t) => t.id === id)?.latest?.ts ?? -1) === ts))
+        const left = new Map([...r].filter(([id, run]) => {
+          const nextTask = next.tasks.find((t) => t.id === id)
+          return run.deadline === null || (nextTask && (nextTask.latest?.ts ?? -1) === run.ts)
+        }))
         return left.size === r.size ? r : left
       })
     } catch (e) {
-      if (!live.current) return
+      if (page.signal.aborted) return
       if (e instanceof ApiError && e.status === 401) onSessionExpired?.()
       setError((e as Error).message)
+    } finally {
+      page.loading = false
     }
   }, [nodeId, onSessionExpired])
 
   useEffect(() => {
-    live.current = true
-    void load()
-    const timer = setInterval(load, 60_000)
-    return () => { live.current = false; clearInterval(timer) }
+    const page = new AbortController()
+    lifetime.current = { signal: page.signal, loading: false }
+    const initial = setTimeout(load, 0)
+    return () => {
+      clearTimeout(initial)
+      page.abort()
+      historyRequest.current?.abort()
+    }
   }, [load])
 
-  // Faster while a manual run is awaited, and only until it is overdue.
+  const task = tasks?.find((t) => t.id === picked) ?? tasks?.[0]
+  const taskId = task?.id
+  // Only an accepted run has a deadline. A status refresh that just replaces
+  // the task objects must not reschedule either timer.
+  const nextDeadline = Math.min(...Array.from(running.values(), (run) => run.deadline ?? Infinity))
+  const waiting = Number.isFinite(nextDeadline)
   useEffect(() => {
-    if (!running.size) return
-    const started = Date.now()
-    const timer = setInterval(() => {
-      if (Date.now() - started > RUN_WAIT) {
-        setRunning(new Map())
-        setRunError("检测没有按时返回，稍后刷新再看")
-        return
-      }
-      void load()
-    }, 3_000)
+    const timer = setInterval(load, waiting ? 3_000 : 60_000)
     return () => clearInterval(timer)
-  }, [running.size, load])
+  }, [waiting, load])
+
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setTimeout(() => {
+      const now = Date.now()
+      const expired = (run?: Run) => (run?.deadline ?? Infinity) <= now
+      setRunning((r) => new Map([...r].filter(([, run]) => !expired(run))))
+      if (taskId !== undefined && expired(running.get(taskId))) {
+        setRunError({ taskId, message: "检测没有按时返回，稍后刷新再看" })
+      }
+    }, nextDeadline - Date.now())
+    return () => clearTimeout(timer)
+  }, [waiting, nextDeadline, running, taskId])
 
   if (!tasks) return error ? <p className="py-8 text-center text-sm text-destructive">{error}</p> : <Skeleton className="h-40 w-full" />
-  if (!tasks.length) return <p className="py-8 text-center text-sm text-muted-foreground">这个节点没有路由任务，可在后台「路由」中添加</p>
+  if (!task) return <p className="py-8 text-center text-sm text-muted-foreground">这个节点没有路由任务，可在后台「路由」中添加</p>
 
-  const task = tasks.find((t) => t.id === picked) ?? tasks[0]
-  const trace = shown ?? task.latest
+  const historical = shown?.taskId === task.id ? shown.trace : null
+  const trace = historical ?? task.latest
   const busy = running.has(task.id)
 
-  async function run() {
-    setRunError("")
+  function clearHistory() {
+    historyRequest.current?.abort()
     setShown(null)
+  }
+
+  async function run() {
+    const page = lifetime.current
+    if (!task || busy || !page || page.signal.aborted) return
+    const { id, latest } = task
+    const ts = latest?.ts ?? -1
+    setRunError(null)
+    clearHistory()
+    setRunning((r) => new Map(r).set(id, { ts, deadline: null }))
     try {
-      await post(`/nodes/${nodeId}/routes/${task.id}/run`)
-      setRunning((r) => new Map(r).set(task.id, task.latest?.ts ?? -1))
+      await post(`/nodes/${nodeId}/routes/${id}/run`)
+      if (page.signal.aborted) return
+      const deadline = Date.now() + RUN_WAIT
+      setRunning((r) => new Map(r).set(id, { ts, deadline }))
     } catch (e) {
+      if (page.signal.aborted) return
       if (e instanceof ApiError && e.status === 401) onSessionExpired?.()
-      setRunError((e as Error).message)
+      setRunning((r) => new Map([...r].filter(([taskId]) => taskId !== id)))
+      setRunError({ taskId: id, message: (e as Error).message })
     }
   }
 
   async function show(ts: number) {
+    if (!task) return
+    historyRequest.current?.abort()
+    const request = new AbortController()
+    historyRequest.current = request
     try {
-      setShown(await api<Trace>(`/nodes/${nodeId}/routes/${task.id}?ts=${ts}`))
-      setRunError("")
+      const trace = await api<Trace>(`/nodes/${nodeId}/routes/${task.id}?ts=${ts}`, request.signal)
+      if (request.signal.aborted) return
+      setShown({ taskId: task.id, trace })
+      setRunError(null)
     } catch (e) {
-      setRunError((e as Error).message)
+      if (request.signal.aborted) return
+      if (e instanceof ApiError && e.status === 401) onSessionExpired?.()
+      setRunError({ taskId: task.id, message: (e as Error).message })
+    } finally {
+      if (historyRequest.current === request) historyRequest.current = null
     }
   }
 
@@ -386,20 +435,25 @@ export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; o
           <Segmented
             options={tasks.map((t) => ({ value: t.id, label: t.name }))}
             value={task.id}
-            onChange={(id) => { setPicked(id); setShown(null); setRunError("") }}
+            onChange={(id) => {
+              if (id === task.id) return
+              setPicked(id)
+              clearHistory()
+              setRunError(null)
+            }}
           />
         ) : (
           <h4 className="text-sm font-medium">{task.name}</h4>
         )}
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tnum">
-          {shown && <span className="text-foreground">历史记录</span>}
+          {historical && <span className="text-foreground">历史记录</span>}
           <span>{facts}</span>
-          {shown ? (
-            <Button variant="ghost" size="sm" className="h-6 border px-2 text-xs" onClick={() => setShown(null)}>返回最新</Button>
+          {historical ? (
+            <Button variant="ghost" size="sm" className="h-6 border px-2 text-xs" onClick={clearHistory}>返回最新</Button>
           ) : runButton}
         </div>
       </div>
-      {runError && <p className="text-xs text-destructive" role="alert">{runError}</p>}
+      {runError?.taskId === task.id && <p className="text-xs text-destructive" role="alert">{runError.message}</p>}
 
       {!trace ? (
         <Empty>尚未检测</Empty>

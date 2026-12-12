@@ -54,6 +54,20 @@ console.log("throughput is kept per group")
   console.log("timeouts are retried and read as network failures")
 }
 
+// Leaving a view cancels a GET without consuming its timeout retries.
+{
+  const controller = new AbortController()
+  let calls = 0
+  globalThis.fetch = async (_input, options) => {
+    calls++
+    controller.abort()
+    options?.signal?.throwIfAborted()
+    throw new Error("the request must receive the caller's cancellation")
+  }
+  await assert.rejects(api("/nodes/1/routes", controller.signal), { name: "AbortError" })
+  assert.equal(calls, 1)
+}
+
 {
   const overview = {
     step: 180, since: 0, until: 7_250,

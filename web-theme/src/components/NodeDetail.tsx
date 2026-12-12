@@ -363,7 +363,7 @@ export function NodeDetail({ node, historyDays, authed = false, onSessionExpired
           <LatencyHistory nodeId={node.id} hours={latencyHours} smooth={smooth} />
         ) : (
           <Section>
-            <Routes nodeId={node.id} online={node.online} onSessionExpired={onSessionExpired} />
+            <Routes key={node.id} nodeId={node.id} online={node.online} onSessionExpired={onSessionExpired} />
           </Section>
         )}
       </div>
