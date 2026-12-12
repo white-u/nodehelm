@@ -172,6 +172,14 @@ try {
     const labels = leaders.locator("li > span:first-child")
     assert.deepEqual(await labels.allTextContents(), [names[3], names[1], names[2]])
     assert(await labels.evaluateAll(items => items.every(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)), `leader names fit at ${width}px`)
+    if (width >= 1024) {
+      const rows = await leaders.getByRole("listitem").evaluateAll(items => items.map(item => {
+        const [name, speed] = item.children
+        return [item.children.length, name.getBoundingClientRect().left, speed.getBoundingClientRect().right]
+      }))
+      assert(rows.every(([count, left, right]) => count === 2 && left === rows[0][1] && right === rows[0][2]),
+        `only aligned names and speeds at ${width}px`)
+    }
   }
   await page.setViewportSize({ width: 1280, height: 780 })
   await page.getByText("丢包率", { exact: true }).waitFor()

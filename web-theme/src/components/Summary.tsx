@@ -47,7 +47,7 @@ export function Summary({ nodes }: { nodes: Node[] }) {
   const { top, rx, tx } = throughput(nodes)
 
   return (
-    <div className="tnum grid grid-cols-2 rounded-xl border bg-card lg:grid-cols-[1fr_0.7fr_1.2fr_1fr_1fr] lg:py-5">
+    <div className="tnum grid grid-cols-2 rounded-xl border bg-card lg:grid-cols-[1fr_0.7fr_1fr_1fr_1fr] lg:py-5">
       <Tile icon={Server} label="在线节点">
         <div className="text-xl font-semibold leading-tight sm:text-2xl">
           {online} <span className="text-base font-normal text-muted-foreground">/ {nodes.length}</span>
@@ -60,16 +60,13 @@ export function Summary({ nodes }: { nodes: Node[] }) {
       </Tile>
       <div className="col-span-2 min-w-0 self-center px-2 pb-3 lg:col-span-1 lg:pr-6 lg:pb-0">
         {top.length ? (
-          <ol aria-label="实时网速前三名，按上下行合计" className="flex rounded-md bg-muted py-1.5 text-xs max-lg:divide-x lg:grid lg:grid-cols-[minmax(0,max-content)_minmax(2rem,1fr)_max-content] lg:gap-2 lg:bg-transparent lg:py-0">
+          <ol aria-label="实时网速前三名，按上下行合计" className="flex rounded-md bg-muted py-1.5 text-xs max-lg:divide-x lg:grid lg:grid-cols-[minmax(0,1fr)_max-content] lg:gap-x-3 lg:gap-y-2 lg:bg-transparent lg:py-0">
             {top.map(({ id, name, speed }) => (
-              <li key={id} title={name} className="flex min-w-0 flex-1 items-center justify-center gap-1 px-1 max-md:flex-col max-md:justify-end max-md:gap-0 lg:col-span-full lg:grid lg:grid-cols-subgrid lg:px-0 lg:gap-2">
+              <li key={id} title={name} className="flex min-w-0 flex-1 items-center justify-center gap-1 px-1 max-md:flex-col max-md:justify-end max-md:gap-0 lg:col-span-full lg:grid lg:grid-cols-subgrid lg:px-0 lg:gap-3">
                 <span className="min-w-0 text-center text-balance wrap-anywhere text-muted-foreground lg:text-left">
                   {name}
                 </span>
-                <div className="hidden h-1 overflow-hidden rounded-full bg-muted lg:block">
-                  <div className="h-full rounded-full bg-muted-foreground" style={{ width: `${top[0].speed ? speed / top[0].speed * 100 : 0}%` }} />
-                </div>
-                <span className="whitespace-nowrap font-medium">{rate(speed)}</span>
+                <span className="whitespace-nowrap font-medium lg:text-right">{rate(speed)}</span>
               </li>
             ))}
           </ol>
