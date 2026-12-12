@@ -48,6 +48,6 @@
 
 ## 相关项目
 
-监控部分同步自 `monitor-probe/monitor` v1.6.0（MIT）。[监控 Agent](agent/README.md) 采用 `monitor-probe/agent` v1.3.0 源码，[默认主题](web-theme/README.md) 同步至 `monitor-probe/monitor-theme-default` v1.5.0（MIT）。Agent 和默认主题均随后台发布并嵌入后台，主题接口见其 README。
+基础探针与监控后台同步自 `monitor-probe/monitor` v1.6.0（MIT）。[监控 Agent](agent/README.md) 与[默认主题](web-theme/README.md) 分别源自 `monitor-probe/agent` 和 `monitor-probe/monitor-theme-default`（MIT），均嵌入后台并随 NodeHelm 发布。流量历史、服务管理、链路、路由及默认主题改动由本项目维护。当前版本见 [Hub 包配置](Cargo.toml)、[Agent 包配置](agent/Cargo.toml) 和[主题清单](web-theme/theme.json)。
 
 新增或移动文件时维护对应模块索引；本页维护导航，使用说明放在上表对应文档中。

@@ -77,7 +77,7 @@ IPv4：NAT 的公网地址不在网卡上，hub 只有看到一条 IPv4 连接�
 
 ## 构建
 
-需要 Rust stable。
+在 `agent/` 目录使用 Rust stable。完整测试请在 Linux 上运行，主机采集测试会读取 `/proc` 和 `/sys`，并调用 `free`、`df`、`systemd-detect-virt`。TCP 回退测试也依赖 Linux 的监听队列行为。
 
 ```bash
 cargo build --release

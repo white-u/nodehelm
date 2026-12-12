@@ -14,7 +14,7 @@
 | [hub_health.py](hub_health.py) | 后台实际进程、监听与 HTTP 健康状态辅助 |
 | [package-release.py](package-release.py) | 将后台二进制、安装维护工具、[服务管理与恢复说明](../NODE_MANAGEMENT_DEPLOY.md)与内部摘要打为离线包 |
 | [e2e.sh](e2e.sh) | Hub 与 `agent/` 监控 Agent 的端到端联调入口 |
-| [quick-deploy.sh](quick-deploy.sh)、[quick-deploy-hub.py](quick-deploy-hub.py) | 发布前测试：检查并构建最新提交，经 SSH 替换已安装后台，后台侧保留恢复点（原程序与数据库副本），更新后检查失败自动换回；可换回原程序或连同数据换回；默认沿用该后台的监控 Agent，版本号不变；流程见 [DEVELOPMENT.md](../DEVELOPMENT.md#发行与供应链) |
+| [quick-deploy.sh](quick-deploy.sh)、[quick-deploy-hub.py](quick-deploy-hub.py) | 发布前测试：检查并构建最新提交，经 SSH 替换已安装后台，通过已安装的维护工具保留程序、数据库和配套密钥，更新后检查失败时尝试换回程序。支持连同数据恢复，默认沿用目标后台的监控 Agent 和实际版本；流程见 [DEVELOPMENT.md](../DEVELOPMENT.md#发行与供应链) |
 
 ## 相关入口
 

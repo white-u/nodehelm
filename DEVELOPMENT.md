@@ -35,7 +35,7 @@ npm run dev
 
 ## 检查与测试
 
-以下顺序与 [CI](.github/workflows/ci.yml) 一致，前提是两个前端的依赖已安装：
+以下按 [CI](.github/workflows/ci.yml) 的顺序列出检查命令。先安装两个前端的依赖。完整流程使用 Linux，尤其是 nftables 集成测试、[监控 Agent 的主机与网络测试](agent/README.md#构建)及端到端联调。
 
 ```sh
 (cd web-admin && npm run lint && npm test && npm run build)
@@ -50,13 +50,19 @@ shellcheck -S warning install.sh install-hub.sh update-hub.sh nodehelm.sh script
 cargo build
 python3 management/tests/integration_http.py target/debug/monitor-hub
 for t in management management-ux management-recovery management-lifecycle admin; do node web-admin/tests/$t.browser.mjs target/debug/monitor-hub; done
+node web-theme/tests/routes.browser.mjs
 (cd agent && cargo build --release --locked)
 scripts/e2e.sh target/debug/monitor-hub agent/target/release/monitor-agent
 ```
 
-`integration_http.py` 用真实后台和管理组件走一遍登录、绑定、上报与回执；五个 `*.browser.mjs` 用 Playwright 在临时后台上走管理界面流程（Playwright 由 `PLAYWRIGHT_PACKAGE` 指向其 `package.json`，CI 在临时目录安装，不进入 `web-admin` 依赖；修改服务页面或管理接口时必跑）；`e2e.sh` 用后台与监控 agent 在回环上核对节点上报和公开字段。
+`integration_http.py` 用真实后台和管理组件走一遍登录、绑定、上报与回执；管理界面的五个 `*.browser.mjs` 用 Playwright 在临时后台上走管理界面流程（Playwright 由 `PLAYWRIGHT_PACKAGE` 指向其 `package.json`，CI 在临时目录安装，不进入 `web-admin` 依赖；修改服务页面或管理接口时必跑）。默认主题的路由测试复用 Playwright，用构建产物和模拟接口验证异步交互。`e2e.sh` 用后台与监控 agent 在回环上核对节点上报和公开字段。
 
-`web-admin` 的 `npm test` 使用 Node 直接运行 `api.test.ts` 和服务表单 `model.test.ts`，`web-theme` 的运行格式化与实时指标测试，应使用 CI 同代的 Node（22.18 以下不能直接运行 `.ts`）。它验证请求和辅助数据逻辑，并非浏览器端到端覆盖。Rust 用例主要放在各模块内，分时流量数据库测试通过 `db/mod.rs` 引入 `src/testdata/traffic-period.rs`。
+前端 `npm test` 使用 Node 直接运行 TypeScript，建议与 CI 一样使用 Node 24。浏览器流程需单独运行。
+
+- [管理界面](web-admin/package.json)覆盖请求、服务表单、链路展示和拓扑布局，还会核对两个前端的 `LinkCanvas.tsx` 和 `linkLayout.ts` 是否一致。
+- [默认主题](web-theme/package.json)覆盖格式化、实时指标、请求重试和延迟条。
+
+Rust 用例主要放在各模块内，分时流量数据库测试通过 `db/mod.rs` 引入 `src/testdata/traffic-period.rs`。
 
 | 修改范围 | 必要关联检查 |
 | --- | --- |
@@ -117,9 +123,14 @@ scripts/quick-deploy.sh --finish root@后台 …                          # 正�
 
 只部署已提交的内容：脚本在缓存目录维护一份最新提交的干净检出（未提交的修改不会带上），先运行 CI 的检查（前端 lint、单元测试与构建，cargo fmt、clippy、test，管理组件测试与接口集成测试；浏览器流程不在其中，界面流程有改动时另行运行），再在本机交叉编译（需要 npm、zig 和 `cargo-zigbuild`）。
 
-后台侧由 [quick-deploy-hub.py](scripts/quick-deploy-hub.py) 经 SSH 执行，不安装任何文件。第一次快速更新前，它在 `/var/lib/node-manager-hub-quick` 保留恢复点：当时运行的程序和数据库的一致副本；之后的快速更新沿用同一个恢复点，直到后台换成其他程序（如正式更新）时重新保留。切换用后台已安装的 `hub-lifecycle.py`：先备份，切换后检查健康，失败自动回退；切换后再检查接口、管理页、公开页和 Agent 下载，不通过就换回恢复点的程序。`--revert` 只换程序，测试期间的数据保留（数据库结构变更都是增量的，原程序可以读）；新版本写入的数据原程序读不了时用 `--revert --data`，测试期间的数据会丢失。换回成功后恢复点删除；正式发布并更新后台后运行 `--finish` 删除它。
+[quick-deploy-hub.py](scripts/quick-deploy-hub.py) 经 SSH 调用已安装的 `hub-lifecycle.py`，使用相同的维护锁和恢复日志。首次更新前在 `/var/lib/node-manager-hub-quick` 保存程序、数据库一致副本和配套管理密钥（如有）。连续测试沿用首次恢复点，正式更新后再测试会重新建立恢复点。完成切换后检查 API、管理页、公开页及两种架构的 Agent 下载。检查失败时尝试换回程序，如出现未完成任务等阻塞，以工具报告的实际结果为准。
 
-版本号不变，「更新」页仍显示原版本。改了节点上的组件文件时，在节点上执行 `sudo nodehelm upgrade`：它按文件内容比较，版本号相同也会更新。首次运行约两分半，之后约一分半。确认无误后再按下面的步骤改版本号发布。
+- `--revert` 只换程序，保留测试期间写入的数据。
+- **`--revert --data` 会丢弃恢复点之后的数据**，并恢复配套密钥。当前库和恢复点都必须没有待处理的管理任务。旧恢复点含加密数据却缺少配套密钥时会拒绝恢复。
+- 操作中断且存在维护日志时，先在后台运行 `sudo nodehelm-hub` 继续恢复，再从操作机运行 `--status`。如果数据恢复已进入最终确认，工具会禁止重复覆盖。核实程序和数据后再用 `--finish` 清除恢复点。
+- 成功换回时工具自动删除恢复点。正式发布并更新后台后可用 `--finish` 删除不再需要的恢复点。
+
+快速部署不会修改源码中的版本号。改了节点上的组件文件时，在节点上执行 `sudo nodehelm upgrade`：它按文件内容比较，版本号相同也会更新。首次运行约两分半，之后约一分半。确认无误后再按下面的步骤改版本号发布。
 
 发布新版本：
 
@@ -127,6 +138,6 @@ scripts/quick-deploy.sh --finish root@后台 …                          # 正�
 2. 等该提交的 ci 通过后，在同一提交上推送标签：`git push origin "$(git rev-parse HEAD):refs/tags/vx.y.z"`。
 3. 发布页出现 `sha256sums.txt` 即完成；随后在后台主机运行 `sudo nodehelm-hub update`，节点运行 `sudo nodehelm upgrade`。
 
-已发布的标签不移动、不复用，有问题发布下一个版本。本地交叉编译的后台只用于测试。`quick-deploy.sh` 默认把目标后台正在提供的 agent 原样嵌入，节点看到的 agent 不变；改了 `agent/` 时加 `--agent` 在本机构建，这样的 agent 与正式发布的字节不同，节点执行 `sudo nodehelm upgrade` 会换成它，换回正式版本后再重装一次。
+已发布的标签不移动、不复用，有问题发布下一个版本。本地交叉编译的后台只用于测试。`quick-deploy.sh` 默认把目标后台正在提供的 agent 原样嵌入，从两种架构的帮助文本中读取并核对实际版本，无法识别或版本不同会停止。改了 `agent/` 时加 `--agent` 在本机构建，这样的 agent 与正式发布的字节不同，节点执行 `sudo nodehelm upgrade` 会换成它，换回正式版本后再重装一次。
 
 [audit.yml](.github/workflows/audit.yml) 检查依赖漏洞，并在定时/手动运行时核对最新发行版。修改默认主题时升高 `web-theme/theme.json` 的版本，CI 核对它与 `package.json`、`package-lock.json` 一致；默认主题只调用其 README 列出的主题契约接口。文档修改只需回读、检查本地链接与差异，无需为此下载所有依赖或发布版本。
