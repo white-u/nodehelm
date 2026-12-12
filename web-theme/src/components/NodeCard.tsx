@@ -156,11 +156,11 @@ function Expiry({ node }: { node: Node }) {
 const LEVEL = ["bg-lat-0", "bg-lat-1", "bg-lat-2", "bg-lat-3"] as const
 const LEVEL_TEXT = ["", "", "text-lat-2-ink", "text-lat-3"] as const
 
-function blockTitle(p: PingPoint | null, step: number) {
+const blockTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+
+function blockTitle(p: PingPoint | null) {
   if (!p) return "无数据"
-  const at = new Date(p.ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-  const ms = p.latency === null ? "超时" : `${p.latency} ms`
-  return `${at} 起 ${step / 60} 分钟 · ${ms}${p.loss ? ` · 丢包 ${p.loss}%` : ""}`
+  return `${blockTime.format(p.ts * 1000)} · ${p.latency === null ? "超时" : `${p.latency} ms`}`
 }
 
 export function lossText(loss: number) {
@@ -197,14 +197,14 @@ function LatencyStrips({ rows, step }: { rows: LatencyRow[]; step: number }) {
               {row.blocks.map((b, i) => (
                 <span
                   key={i}
-                  title={blockTitle(b, step)}
+                  title={blockTitle(b)}
                   className={cn("min-w-0 flex-1 rounded-[2px]", b ? LEVEL[latencyLevel(b)] : "bg-muted")}
                 />
               ))}
             </div>
             <span
               className={cn("flex items-center justify-end gap-0.5 font-medium", !previous && "text-foreground", row.current === null && "text-lat-3")}
-              title={previous ? `当前时段暂无数据，上一时段 ${blockTitle(previous, step)}` : undefined}
+              title={previous ? `当前时段暂无数据，上一时段 ${blockTitle(previous)}` : undefined}
             >
               {previous && <Clock3 className="size-2.5" aria-label="上一时段" />}
               {latencyText(row.current)}

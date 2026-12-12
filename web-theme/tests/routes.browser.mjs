@@ -159,7 +159,7 @@ try {
   await page.route("**/api/latency", (route) => route.fulfill({ json: {
     step: 180, until: 7200, nodes: { 1: {
       probes: { 1: "电信", 2: "联通" }, loss: { 2: 100 },
-      ping: [{ task_id: 1, ts: 7020, latency: 45 }, { task_id: 2, ts: 7200, latency: null }],
+      ping: [{ task_id: 1, ts: 7020, latency: 45, loss: 3 }, { task_id: 2, ts: 7200, latency: null }],
     } },
   } }))
   await page.goto(base)
@@ -185,6 +185,9 @@ try {
   await page.getByText("丢包率", { exact: true }).waitFor()
   assert.deepEqual(await page.getByTitle("图示时段丢包率").allTextContents(), ["0%", "100%"])
   await page.getByText("954 MiB", { exact: true }).waitFor()
+  await page.getByTitle(/^\d{2}:\d{2} · 45 ms$/).waitFor()
+  await page.getByTitle(/^\d{2}:\d{2} · 超时$/).waitFor()
+  await page.getByTitle("无数据", { exact: true }).first().waitFor()
   await page.getByTitle(/当前时段暂无数据，上一时段/).getByLabel("上一时段").waitFor()
   assert.equal(await page.getByLabel("上一时段").count(), 1)
   await page.setViewportSize({ width: 320, height: 780 })

@@ -10,7 +10,7 @@ function Tile({ icon: Icon, label, children, className }: {
   icon: typeof Server; label: string; children: React.ReactNode; className?: string
 }) {
   return (
-    <div className={cn("min-w-0 px-3 py-3 sm:px-5 lg:py-0", className)}>
+    <div className={cn("flex min-w-0 flex-col items-center justify-center px-3 py-3 sm:px-5 lg:py-0", className)}>
       <div className="mb-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
         <Icon className="size-3.5" />
         {label}
@@ -47,7 +47,7 @@ export function Summary({ nodes }: { nodes: Node[] }) {
   const { top, rx, tx } = throughput(nodes)
 
   return (
-    <div className="tnum grid grid-cols-2 rounded-xl border bg-card lg:grid-cols-[1fr_0.7fr_1fr_1fr_1fr] lg:py-5">
+    <div className="tnum grid grid-cols-2 rounded-xl border bg-card lg:grid-cols-[1fr_1.7fr_1fr_1fr] lg:py-5">
       <Tile icon={Server} label="在线节点">
         <div className="text-xl font-semibold leading-tight sm:text-2xl">
           {online} <span className="text-base font-normal text-muted-foreground">/ {nodes.length}</span>
@@ -55,24 +55,26 @@ export function Summary({ nodes }: { nodes: Node[] }) {
         <div className="mt-1 text-xs text-muted-foreground">{fleetParts(nodes).join(" · ")}</div>
       </Tile>
 
-      <Tile icon={Gauge} label="实时网速" className="border-l lg:pr-2">
-        <Flow down={top.length ? rate(rx) : "—"} up={top.length ? rate(tx) : "—"} />
-      </Tile>
-      <div className="col-span-2 min-w-0 self-center px-2 pb-3 lg:col-span-1 lg:pr-6 lg:pb-0">
-        {top.length ? (
-          <ol aria-label="实时网速前三名，按上下行合计" className="flex rounded-md bg-muted py-1.5 text-xs max-lg:divide-x lg:grid lg:grid-cols-[minmax(0,1fr)_max-content] lg:gap-x-3 lg:gap-y-2 lg:bg-transparent lg:py-0">
-            {top.map(({ id, name, speed }) => (
-              <li key={id} title={name} className="flex min-w-0 flex-1 items-center justify-center gap-1 px-1 max-md:flex-col max-md:justify-end max-md:gap-0 lg:col-span-full lg:grid lg:grid-cols-subgrid lg:px-0 lg:gap-3">
-                <span className="min-w-0 text-center text-balance wrap-anywhere text-muted-foreground lg:text-left">
-                  {name}
-                </span>
-                <span className="whitespace-nowrap font-medium lg:text-right">{rate(speed)}</span>
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <div className="text-center text-xs text-muted-foreground">{online ? "暂无网速数据" : "暂无在线节点"}</div>
-        )}
+      <div className="contents lg:flex lg:min-w-0 lg:justify-center lg:gap-6 lg:border-l lg:px-4 xl:gap-10">
+        <Tile icon={Gauge} label="实时网速" className="shrink-0 max-lg:border-l lg:px-0">
+          <Flow down={top.length ? rate(rx) : "—"} up={top.length ? rate(tx) : "—"} />
+        </Tile>
+        <div className="col-span-2 min-w-0 self-center px-2 pb-3 lg:max-w-52 lg:p-0">
+          {top.length ? (
+            <ol aria-label="实时网速前三名，按上下行合计" className="flex rounded-md bg-muted py-1.5 text-xs max-lg:divide-x lg:grid lg:grid-cols-[minmax(0,1fr)_max-content] lg:gap-x-5 lg:gap-y-2 lg:bg-transparent lg:py-0">
+              {top.map(({ id, name, speed }) => (
+                <li key={id} title={name} className="flex min-w-0 flex-1 items-center justify-center gap-1 px-1 max-md:flex-col max-md:justify-end max-md:gap-0 lg:col-span-full lg:grid lg:grid-cols-subgrid lg:px-0 lg:gap-5">
+                  <span className="min-w-0 text-center text-balance wrap-anywhere text-muted-foreground lg:text-left">
+                    {name}
+                  </span>
+                  <span className="whitespace-nowrap font-medium lg:text-right">{rate(speed)}</span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <div className="text-center text-xs text-muted-foreground">{online ? "暂无网速数据" : "暂无在线节点"}</div>
+          )}
+        </div>
       </div>
 
       <Tile icon={ArrowDownUp} label="今日流量" className="max-lg:border-t lg:border-l">
