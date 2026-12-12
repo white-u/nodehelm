@@ -196,15 +196,17 @@ fn text(value: &str, max: usize) -> bool {
 }
 
 impl Layout {
-    /// Hides already saved hops whose endpoints or measuring node were removed.
+    /// Hides saved hops whose endpoints or measurement assignments were removed.
     /// Submitted hops must instead pass validation before a layout is saved.
-    fn prune(&mut self, nodes: &HashSet<i64>, tasks: &HashSet<i64>) {
+    fn prune(&mut self, nodes: &HashSet<i64>, runs: &HashMap<i64, HashSet<i64>>) {
         let externals: HashSet<&str> = self.externals.iter().map(|x| x.id.as_str()).collect();
         let exists = |key: &str| card_exists(key, nodes, &externals);
         self.edges.retain(|e| exists(&e.from) && exists(&e.to) && nodes.contains(&e.measurer));
-        self.starts.retain(|id| tasks.contains(id));
-        self.start_hops
-            .retain(|h| tasks.contains(&h.task) && nodes.contains(&h.node) && nodes.contains(&h.measurer));
+        self.starts.retain(|id| runs.contains_key(id));
+        self.start_hops.retain(|h| {
+            nodes.contains(&h.node)
+                && runs.get(&h.task).is_some_and(|assigned| assigned.contains(&h.measurer))
+        });
     }
 
     fn same_content(&self, other: &Self) -> bool {
@@ -306,10 +308,9 @@ fn build(app: &App, input: Option<Layout>) -> Result<(Graph, Layout)> {
         let mut saved = layout(&tx)?;
         let node_ids = nodes.iter().map(|n| n.id).collect();
         let probes = latency_probes(&tx)?;
-        let task_ids = probes.iter().map(|p| p.task).collect();
         let runs: HashMap<i64, HashSet<i64>> =
             probes.iter().map(|p| (p.task, p.nodes.iter().copied().collect())).collect();
-        saved.prune(&node_ids, &task_ids);
+        saved.prune(&node_ids, &runs);
         let (mut layout, previous) = match input {
             Some(layout) => {
                 // A submitted hop must survive the save. Only previously persisted

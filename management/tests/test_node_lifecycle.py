@@ -812,24 +812,41 @@ class AbandonedJobTests(unittest.TestCase):
                 'binding': {'server': 'https://panel.example.com', 'credential': 'c' * 64}, **fields}
 
     def test_finish_ends_quietly_once_the_hub_dropped_the_job(self):
-        with patch.object(install, 'request', side_effect=self.revoked()):
+        error = self.revoked()
+        with patch.object(install, 'request', side_effect=error):
             lifecycle.finish_request(self.state(), 'cleaned')
+        self.assertTrue(error.fp.closed)
 
     def test_finish_keeps_retrying_on_any_other_refusal(self):
         for code, headers in ((401, {}), (400, {}), (502, {'X-Node-Manager-Binding': 'revoked'})):
             error = HTTPError('https://panel.example.com', code, 'no', headers, io.BytesIO())
-            with patch.object(install, 'request', side_effect=error), self.assertRaises(HTTPError):
+            with patch.object(install, 'request', side_effect=error), self.assertRaises(HTTPError) as caught:
                 lifecycle.finish_request(self.state(), 'cleaned')
+            self.assertIs(caught.exception, error)
+            self.assertTrue(error.fp.closed)
 
     def test_removed_node_lets_a_paused_helper_complete_the_uninstall(self):
         opener = MagicMock()
-        opener.open.side_effect = self.revoked()
+        error = self.revoked()
+        opener.open.side_effect = error
         with tempfile.TemporaryDirectory() as directory, patch.object(lifecycle, 'RECOVERY', pathlib.Path(directory)), \
                 patch('urllib.request.build_opener', return_value=opener):
             state = self.state(phase='paused', resume_phase='purging', cleaning_attempt=1)
             self.assertTrue(lifecycle.report_state(state, 'paused'))
             self.assertEqual((state['phase'], state['cleaning_attempt']), ('purging', 2))
             self.assertEqual(install.read_json(pathlib.Path(directory) / 'state.json')['phase'], 'purging')
+        self.assertTrue(error.fp.closed)
+
+    def test_report_keeps_retrying_on_any_other_refusal(self):
+        opener = MagicMock()
+        error = HTTPError('https://panel.example.com', 503, 'unavailable', {}, io.BytesIO())
+        opener.open.side_effect = error
+        state = self.state(phase='paused', resume_phase='purging', cleaning_attempt=1)
+        with patch('urllib.request.build_opener', return_value=opener), self.assertRaises(HTTPError) as caught:
+            lifecycle.report_state(state, 'paused')
+        self.assertIs(caught.exception, error)
+        self.assertEqual((state['phase'], state['cleaning_attempt']), ('paused', 1))
+        self.assertTrue(error.fp.closed)
 
 
 

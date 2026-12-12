@@ -361,6 +361,8 @@ def finish_request(state, phase):
         response = json.loads(install.request(state['binding']['server'], '/api/management-agent/v1/lifecycle/finish',
                                              {'id': state['id'], 'phase': phase}, state['cleanup_token']))
     except urllib.error.HTTPError as error:
+        # An error response never enters the opener's success context manager.
+        error.close()
         # The Hub gave up on this job while the node was away. The purge already ran, so finish locally.
         if revoked(error):
             return
@@ -394,6 +396,7 @@ def report_state(state, status):
         with build_opener(ProxyHandler({}), install.NoRedirect()).open(request, timeout=25) as response:
             reply = json.loads(response.read(256 * 1024))
     except urllib.error.HTTPError as error:
+        error.close()
         if not revoked(error):
             raise
         # The node was removed from the Hub; nobody can resume this, so complete what was asked.

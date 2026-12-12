@@ -82,6 +82,36 @@ fn periods_follow_the_hub_zone() {
 }
 
 #[test]
+fn repeated_wall_hour_uses_one_period_and_a_calendar_retention_window() {
+    let (db, node) = setup();
+    let zone = Zone::parse("America/Los_Angeles").unwrap();
+    let utc = |day, hour| Utc.with_ymd_and_hms(2025, 11, day, hour, 30, 0).unwrap();
+    let first = zone.local(utc(2, 8));
+    let second = zone.local(utc(2, 9));
+    assert_eq!(first.naive_local(), second.naive_local());
+    assert_ne!(first.offset(), second.offset());
+    let boundary = Utc.with_ymd_and_hms(2025, 11, 2, 16, 0, 0).unwrap();
+    assert_eq!(traffic_period::next_boundary(first, &zone), boundary);
+    assert_eq!(traffic_period::next_boundary(second, &zone), boundary);
+
+    let mut conn = db.conn();
+    let booking = conn.transaction().unwrap();
+    traffic_period::record(&booking, node, zone.local(utc(2, 6)), (5, 6)).unwrap();
+    traffic_period::record(&booking, node, first, (10, 20)).unwrap();
+    traffic_period::record(&booking, node, second, (30, 40)).unwrap();
+    assert_eq!(
+        traffic_period::prune(&booking, node, traffic_period::since(second.date_naive(), 1)).unwrap(),
+        1
+    );
+    booking.commit().unwrap();
+    let shown = serde_json::to_value(traffic_period::read(&conn, node, 2, 2, second).unwrap()).unwrap();
+    assert_eq!(shown["rows"][0]["periods"][0]["rx"], 40.0);
+    assert_eq!(shown["rows"][0]["periods"][0]["tx"], 60.0);
+    assert_eq!(shown["summary"]["total"], 100.0);
+    assert!(shown["rows"][1]["total"].is_null());
+}
+
+#[test]
 fn delayed_old_reading_does_not_become_todays_future_period() {
     let (db, node) = setup();
     let today = crate::zone::sgt_now().date_naive();

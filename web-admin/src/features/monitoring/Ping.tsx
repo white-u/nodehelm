@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Pencil, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -326,16 +326,24 @@ export function Ping({ nodes, kind = PING }: { nodes: Node[]; kind?: Kind }) {
   const [view, setView] = useState<"task" | "node">("task")
 
   // A failed first load draws the page empty, keeping 添加监控 in reach.
-  const load = () =>
-    api<{ tasks: Task[] }>(`/${kind.path}`)
-      .then((d) => setTasks(d.tasks))
+  const request = useRef<symbol | null>(null)
+  const load = useCallback(() => {
+    const id = Symbol()
+    request.current = id
+    return api<{ tasks: Task[] }>(`/${kind.path}`)
+      .then((d) => { if (id === request.current) setTasks(d.tasks) })
       .catch((e: Error) => {
+        if (id !== request.current) return
         toast.error(e.message)
         setTasks((tasks) => tasks ?? [])
       })
+  }, [kind.path])
   // A node added or removed changes assignments on the hub: auto_join adds, a
   // deletion cascades.
-  useEffect(() => { load() }, [nodes.length, kind])
+  useEffect(() => {
+    void load()
+    return () => { request.current = null }
+  }, [nodes.length, load])
   // Unfiltered, so the handles are never disabled.
   const drag = useDragOrder(tasks ?? [], kind.path, load)
 

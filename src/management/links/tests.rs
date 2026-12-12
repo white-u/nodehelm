@@ -796,6 +796,65 @@ fn a_hop_whose_measuring_node_was_deleted_is_dropped_rather_than_failing_the_pag
 }
 
 #[test]
+fn a_saved_start_hop_falls_back_when_its_measurer_stops_running_the_monitor() {
+    let app = App::for_test(Db::open(":memory:").unwrap());
+    let entry = app.db.create_node(&node(0, "入口", "192.0.2.1"), "a").unwrap();
+    let measurer = app.db.create_node(&node(0, "代测", "192.0.2.2"), "b").unwrap();
+    let landing = app.db.create_node(&node(0, "落地", "192.0.2.3"), "c").unwrap();
+    let task = app
+        .db
+        .save_ping_task(&crate::db::PingTask {
+            id: 0,
+            name: "延迟".into(),
+            target: "192.0.2.4:443".into(),
+            interval: 60,
+            nodes: vec![entry, measurer],
+            auto_join: false,
+            base: None,
+        })
+        .unwrap();
+    let entry_key = format!("n:{entry}");
+    let landing_key = format!("n:{landing}");
+    let (initial, old_draft) = build(
+        &app,
+        Some(Layout {
+            edges: vec![ManualEdge {
+                id: "edge".into(),
+                from: entry_key.clone(),
+                to: landing_key.clone(),
+                port: 443,
+                measurer: entry,
+            }],
+            starts: vec![task],
+            start_hops: vec![
+                StartHop { task, node: entry, measurer },
+                StartHop { task, node: landing, measurer: entry },
+            ],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let start_measurer = |graph: &Graph, to: &str| {
+        graph.edges.iter().find(|e| e.ping.is_some() && e.to == to).unwrap().measurer
+    };
+    assert_eq!(start_measurer(&initial, &entry_key), measurer);
+
+    assert!(app.db.set_node_ping_tasks(measurer, &[], &[task]).unwrap());
+    let (graph, mut draft) = build(&app, None).unwrap();
+    assert_eq!(start_measurer(&graph, &entry_key), entry);
+    assert_eq!(start_measurer(&graph, &landing_key), entry);
+    assert_eq!(draft.starts, [task]);
+    assert_eq!(draft.start_hops.len(), 1);
+    assert_eq!(draft.start_hops[0].node, landing);
+
+    let error = build(&app, Some(old_draft)).err().unwrap();
+    assert!(error.to_string().contains("测量节点没有运行这个延迟监控"));
+    draft.positions.insert(landing_key.clone(), [2.0, 3.0]);
+    let (_, saved) = build(&app, Some(draft)).unwrap();
+    assert_eq!(saved.positions[&landing_key], [2.0, 3.0]);
+}
+
+#[test]
 fn a_layout_saved_in_an_earlier_format_starts_afresh() {
     let app = App::for_test(Db::open(":memory:").unwrap());
     app.db.set(LAYOUT, r#"{"rev":3,"points":[1,2]}"#).unwrap();

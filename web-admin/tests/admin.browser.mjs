@@ -23,7 +23,7 @@ try {
   page.on('pageerror',error=>errors.push(error.message))
   page.on('console',message=>{if(/Content Security Policy/.test(message.text()))errors.push(message.text())})
   // Version discovery is external to page wiring; all CRUD below uses real APIs.
-  await page.route('**/api/version',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({hub:'1.1.1',hub_latest:'',agent_latest:'',notice:false})}))
+  await context.route('**/api/version',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({hub:'1.1.1',hub_latest:'',agent_latest:'',notice:false})}))
   // Existing admin Field labels are display labels; scope the input to that field.
   function field(scope,label){return scope.locator('label').filter({hasText:new RegExp('^'+label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$')}).locator('..').locator('input').first()}
   async function api(route){const response=await context.request.get(base+route);assert(response.ok(),route);return response.json()}
@@ -91,6 +91,43 @@ try {
   assert.equal(publicNodes.nodes[0].traffic_base,1000)
   assert(!Object.hasOwn(publicNodes.nodes[0],'billing_timezone'))
   assert(!Object.hasOwn(publicNodes.nodes[0],'traffic_reset_time'))
+
+  // Seed two days in the disposable Hub and use its real history API.
+  const historyPath = `/api/nodes/${billing.id}/traffic/periods`
+  const {today} = await api(historyPath)
+  const older = new Date(Date.parse(today) - 8 * 86_400_000).toISOString().slice(0, 10)
+  function writeHistory(day, rx, tx) {
+    const historyDb = new DatabaseSync(directory+'/hub.db')
+    try {
+      historyDb.exec('PRAGMA busy_timeout=5000')
+      historyDb.prepare(`INSERT INTO fork_traffic_period (node_id,day,slot,rx,tx) VALUES (?,?,0,?,?)
+        ON CONFLICT(node_id,day,slot) DO UPDATE SET rx=excluded.rx,tx=excluded.tx`).run(billing.id,day,rx,tx)
+    } finally {
+      historyDb.close()
+    }
+  }
+  writeHistory(today,100,0)
+  writeHistory(older,300,400)
+  const historyPage = await context.newPage()
+  try {
+    await historyPage.clock.install()
+    await historyPage.goto(base+'/admin/nodes')
+    await historyPage.getByRole('row').filter({hasText:billing.name}).getByRole('button',{name:'历史',exact:true}).click()
+    const history = historyPage.getByRole('dialog',{name:`${billing.name} · 流量历史`})
+    await history.getByText(/已记录合计（双向合计）：100 B/).waitFor()
+    assert.equal(await history.getByRole('cell',{name:older,exact:true}).count(),0)
+    await history.getByRole('combobox',{name:'历史范围'}).click()
+    await historyPage.getByRole('option',{name:'最近 30 天',exact:true}).click()
+    await history.getByText(/已记录合计（双向合计）：800 B/).waitFor()
+    await history.getByRole('cell',{name:older,exact:true}).waitFor()
+    writeHistory(today,200,0)
+    await historyPage.clock.fastForward(60_001)
+    await history.getByText(/已记录合计（双向合计）：900 B/).waitFor()
+    await history.getByRole('cell',{name:older,exact:true}).waitFor()
+  } finally {
+    await historyPage.close()
+  }
+
   await section('延迟','/admin/ping');await page.getByRole('button',{name:'添加监控',exact:true}).click()
   dialog=page.getByRole('dialog');await field(dialog,'名称').fill('模块探测')
   await field(dialog,'目标地址').fill('example.com:443')
@@ -395,7 +432,7 @@ try {
   await privateTab.close()
   await page.goto(base+'/admin/nodes');await page.getByLabel('应急密码').waitFor()
   assert.deepEqual(errors,[])
-  console.log('PASS admin modules: real login/logout, node create/edit/search/billing/delete, probe creation/node view, TCP link validation/save retry, source selection, external-target drafts, two-hop diagnosis on admin and theme, notification and general settings saves, security/session/data/themes/update/service routes and node-page reload; no browser errors')
+  console.log('PASS admin modules: real login/logout, node create/edit/search/billing/delete, traffic history scope and refresh, probe creation/node view, TCP link validation/save retry, source selection, external-target drafts, two-hop diagnosis on admin and theme, notification and general settings saves, security/session/data/themes/update/service routes and node-page reload; no browser errors')
 } finally {
   if(browser)await browser.close()
   hub.kill('SIGTERM');if(hub.exitCode===null)await new Promise(resolve=>hub.once('exit',resolve))
