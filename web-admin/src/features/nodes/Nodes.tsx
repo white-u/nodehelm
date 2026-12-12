@@ -135,9 +135,9 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
                   </TableCell>
                   <TableCell role="cell" className="tnum whitespace-normal max-lg:col-span-full">
                     <button type="button" aria-label="历史" aria-describedby={`usage-${n.id}`} title="查看流量历史" onClick={() => setTrafficHistory(n)}
-                      className="group flex min-h-11 w-full items-center gap-2 rounded text-left text-[13px]">
+                      className="flex min-h-11 w-full items-center gap-2 rounded text-left text-[13px]">
                       <span className="min-w-0 flex-1">
-                        <span id={`usage-${n.id}`} className="group-hover:underline">
+                        <span id={`usage-${n.id}`}>
                           <span className={`whitespace-nowrap ${tone}`}>{bytes(n.month_used, undefined, n.traffic_base)}</span>{" "}
                           <span className="whitespace-nowrap text-xs text-muted-foreground">/ {n.traffic_limit > 0 ? bytes(n.traffic_limit, undefined, n.traffic_base) : FOREVER}</span>
                         </span>
