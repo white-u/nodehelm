@@ -67,7 +67,9 @@ export const CARD_H = 56
 /** Room between columns: a label by each card and the tracks where hops turn. */
 const GUTTER = 212
 export const COL = CARD_W + GUTTER
-export const ROW = CARD_H + 60
+// Keep the saved grid independent of the denser display spacing.
+const SAVED_ROW = 116
+export const ROW = CARD_H + 52
 export const PAD = 48
 /** Where a label sits on a hop, measured from the card edge it is next to. */
 const SLOT = 54
@@ -84,7 +86,7 @@ const MIDDLE = 24
 /** The least room from a gutter's left to its merges, for the splits. */
 const SPLIT_LEAST = 72
 /** The least the canvas narrows to before it scrolls. */
-const NARROW = { card: 150, gutter: 150, pad: 20 }
+const NARROW = { card: 174, gutter: 150, pad: 20 }
 
 /**
  * Cards and gutters as drawn: each column's left, and in each gutter how far from its
@@ -94,7 +96,7 @@ type Metrics = { card: number; pad: number; x: number[]; split: number[]; merge:
 
 /**
  * Each gutter is as wide as the labels by its arrows need. Gutters narrow first, but never
- * below the room for those labels, then cards, then margins; past that the drawing is scaled.
+ * below the room for those labels, then margins, then cards; past that the drawing is scaled.
  */
 function fit(columns: number, room: number, entry: number[], lead = 0): Metrics {
   const merge = Array.from({ length: columns - 1 }, (_, g) => Math.max(SPLIT, entry[g] ?? 0))
@@ -108,8 +110,8 @@ function fit(columns: number, room: number, entry: number[], lead = 0): Metrics 
       const cut = Math.min(1, over() / slack)
       gutters = wanted.map((g, i) => Math.floor(g - (g - least[i]) * cut))
     }
-    if (over() > 0) card = Math.max(NARROW.card, card - Math.ceil(over() / columns))
     if (over() > 0) pad = Math.max(NARROW.pad, pad - Math.ceil(over() / 2))
+    if (over() > 0) card = Math.max(NARROW.card, card - Math.ceil(over() / columns))
   }
   const x = [Math.max(pad, lead)]
   for (const g of gutters) x.push(x[x.length - 1] + card + g)
@@ -146,7 +148,7 @@ function entryRoom(edges: LinkEdge[], cells: Map<string, Cell>, width: (e: LinkE
 }
 
 export function latencyText(e: Pick<LinkEdge, "latency">) {
-  return e.latency === null ? "—" : `${e.latency} ms`
+  return e.latency === null ? "—" : e.latency === 0 ? "<1 ms" : `${e.latency} ms`
 }
 
 export function validTcpPort(port: number) {
@@ -214,7 +216,7 @@ export type Cell = { c: number; r: number }
 
 /** Where a grid cell's card sits, before the canvas centres the drawing. */
 export function cellAt({ c, r }: Cell): [number, number] {
-  return [PAD + c * COL, PAD + r * ROW]
+  return [PAD + c * COL, PAD + r * SAVED_ROW]
 }
 
 /** Neighbouring values within half a step fall into one index. */
@@ -238,7 +240,7 @@ export function gridCells(keys: string[], saved: Record<string, [number, number]
   const at = (key: string) => saved[key] ?? auto![key]
   const placedKeys = auto ? keys : known
   const cols = bands(placedKeys.map((k) => at(k)[0]), COL)
-  const rows = bands(placedKeys.map((k) => at(k)[1]), ROW)
+  const rows = bands(placedKeys.map((k) => at(k)[1]), SAVED_ROW)
   const taken = new Set<string>()
   const cells = new Map<string, Cell>()
   const put = (key: string, c: number, wanted: number) => {
@@ -435,7 +437,7 @@ export function totalOf(path: LinkEdge[]): { text: string; state: LinkState; ms:
   if (states.includes("down")) return { text: "异常", state: "down", ms: null }
   if (states.includes("unknown")) return { text: "—", state: "unknown", ms: null }
   const ms = path.reduce((sum, e) => sum + e.latency!, 0)
-  return { text: `≈ ${ms} ms`, state: states.includes("high") ? "high" : "ok", ms }
+  return { text: ms === 0 && path.length ? `<${path.length} ms` : `≈ ${ms} ms`, state: states.includes("high") ? "high" : "ok", ms }
 }
 
 type LinkRoute = { d: string; label: [number, number] }

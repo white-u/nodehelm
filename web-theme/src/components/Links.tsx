@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Globe, X } from "lucide-react"
 
-import { Canvas, Stats, HopMetrics } from "@/components/LinkCanvas"
+import { Canvas, Stats, HopList, HopMetrics } from "@/components/LinkCanvas"
 import {
   bundleOf, chains, drawnNodes, edgeNotices, measuredForEntry, measurementName, MODULES, region,
   usesAlternateMeasurer, type LinkEdge, type LinkNode, type MeasuringNode,
@@ -39,7 +39,7 @@ function Facts({ rows }: { rows: [string, React.ReactNode, string?][] }) {
   )
 }
 
-function HopFacts({ edge, graph, measurers, titled }: { edge: LinkEdge; graph: LinkGraph; measurers: readonly MeasuringNode[]; titled: boolean }) {
+function HopFacts({ edge, graph, measurers }: { edge: LinkEdge; graph: LinkGraph; measurers: readonly MeasuringNode[] }) {
   const source = measurers.find((n) => n.id === edge.measurer) ?? graph.nodes.find((n) => n.id === edge.measurer)
   const delegated = usesAlternateMeasurer(edge)
   const rows: [string, React.ReactNode, string?][] = [
@@ -49,8 +49,7 @@ function HopFacts({ edge, graph, measurers, titled }: { edge: LinkEdge; graph: L
   ]
   if (edge.listen !== undefined) rows.splice(1, 0, ["监听端口", String(edge.listen)])
   return (
-    <div className={titled ? "space-y-2 border-t pt-3" : "space-y-2"}>
-      {titled && <h4 className="text-sm font-medium tabular-nums">{edge.auto ? `监听 ${edge.listen} → ${edge.port}` : `目标端口 ${edge.port}`}</h4>}
+    <div className="space-y-2">
       <Facts rows={rows} />
       <HopMetrics graph={graph} edge={edge} source={source} />
       {delegated && <p className="text-xs text-muted-foreground">实际起点的 TCP 可达性待确认。</p>}
@@ -67,7 +66,7 @@ function Detail({ graph, selected, measurers }: { graph: LinkGraph; selected: st
     return (
       <>
         <h3 className="pr-8 font-medium wrap-anywhere">{name(hops[0].from)} → {name(hops[0].to)}</h3>
-        {hops.map((edge) => <HopFacts key={edge.key} edge={edge} graph={graph} measurers={measurers} titled={hops.length > 1} />)}
+        <HopList key={selected} edges={hops}>{(edge) => <HopFacts edge={edge} graph={graph} measurers={measurers} />}</HopList>
       </>
     )
   }

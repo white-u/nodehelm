@@ -2,8 +2,8 @@
 // theme (web-theme/src/components/LinkCanvas.tsx); keep the two copies equal.
 // Each passes in how it draws a flag. Where things go is in linkLayout.ts.
 
-import { ArrowDown, Globe, Maximize2, Minimize2, Radio, Server, TriangleAlert } from "lucide-react"
-import { useEffect, useId, useRef, useState } from "react"
+import { ArrowDown, ChevronRight, Globe, Maximize2, Minimize2, Radio, Server, TriangleAlert } from "lucide-react"
+import { Fragment, useEffect, useId, useRef, useState } from "react"
 
 import {
   CARD_H, cellAt, chains, edgeNotices, gridCells, handshake, hopState, labelParts, latencyText, measure,
@@ -18,7 +18,7 @@ export const TONE: Record<LinkState, string> = {
   unknown: "text-muted-foreground",
 }
 const STROKE: Record<LinkState, string> = {
-  ok: "var(--muted-foreground)", high: "#d97706", down: "#ef4444", unknown: "color-mix(in srgb, var(--muted-foreground) 78%, transparent)",
+  ok: "color-mix(in srgb, var(--muted-foreground) 80%, var(--foreground))", high: "#d97706", down: "#ef4444", unknown: "color-mix(in srgb, var(--muted-foreground) 78%, transparent)",
 }
 const FIGURE: Record<LinkState, string> = {
   ok: "var(--foreground)", high: "light-dark(#a16207, #fbbf24)", down: "light-dark(#b91c1c, #f87171)", unknown: "var(--muted-foreground)",
@@ -62,7 +62,7 @@ function NodeLabel({ node, flag, compact }: { node: LinkNode; flag: CanvasProps[
     <>
       {node.country && node.kind !== "origin" ? flag(node.country) : <Icon className="size-4 shrink-0 text-muted-foreground" />}
       <span className="min-w-0 flex-1">
-        <span className={`text-[13px] leading-4 font-semibold [overflow-wrap:anywhere] ${compact ? "block" : "line-clamp-2"}`}>{node.name}</span>
+        <span className={`text-[13px] leading-4 font-semibold [overflow-wrap:anywhere] ${compact ? "block" : "line-clamp-2 text-balance"}`}>{node.name}</span>
         {(node.label || text) && <span className="block truncate text-[11px] leading-4 text-muted-foreground">{node.label || text}</span>}
       </span>
       {node.online !== undefined && <span title={node.online ? "在线" : "离线"} className={`size-2 shrink-0 rounded-full ${node.online ? "bg-emerald-500" : "bg-neutral-400"}`} />}
@@ -95,10 +95,11 @@ export function Canvas(props: CanvasProps) {
   const mobile = narrow && !editing && paths.length > 0
   const overview = map || !current
   const vertical = mobile && !overview
-  const title = (path: LinkEdge[]) => {
-    const ports = path.filter((e) => !e.ping).map((e) => e.listen ? `${e.listen} → ${e.port}` : e.port)
-    const route = [path[0].from, ...path.map((e) => e.to)].map((key) => names.get(key) ?? key).join(" → ")
-    return ports.length ? `${route} · 端口 ${ports.join(" / ")}` : route
+  const ports = (path: LinkEdge[]) => path.filter((e) => !e.ping).map((e) => e.listen ? `${e.listen} → ${e.port}` : e.port).join(" / ")
+  const title = (path: LinkEdge[], omitOrigin = false) => {
+    const keys = [path[0].from, ...path.map((e) => e.to)]
+    if (omitOrigin && selected === keys[0] && cards.get(selected)?.kind === "origin") keys.shift()
+    return keys.map((key) => names.get(key) ?? key).join(" → ")
   }
   const summary = (path: LinkEdge[]) => {
     const { text, state } = routeText(path)
@@ -120,7 +121,7 @@ export function Canvas(props: CanvasProps) {
           {!overview && paths.length > 1 ? (
             <select aria-label="选择线路" className="h-9 min-w-0 flex-1 truncate rounded-lg border bg-card px-2" value={routeKey(current ?? paths[0])}
               onChange={(event) => { setChoice(event.target.value); onSelect?.(null) }}>
-              {paths.map((path, i) => <option key={routeKey(path)} value={routeKey(path)}>{i + 1}. {title(path)}</option>)}
+              {paths.map((path, i) => <option key={routeKey(path)} value={routeKey(path)}>{i + 1}. {title(path)}{ports(path) && ` · ${ports(path)}`}</option>)}
             </select>
           ) : <span>{overview ? "完整拓扑" : "线路概览"}</span>}
           <button type="button" className="shrink-0 rounded-lg border bg-card px-3 py-2"
@@ -156,14 +157,24 @@ export function Canvas(props: CanvasProps) {
           <Topology {...props} routes={paths} active={selected ? chosen : undefined}
             onSelect={onSelect && ((key) => { setChoice(""); onSelect(key) })} />
           {selected && cards.has(selected) && related.length > 0 && (
-            <section aria-label="关联线路" className="max-h-64 divide-y overflow-auto rounded-xl border bg-card text-sm">
-              {related.map((path) => (
-                <button key={routeKey(path)} type="button" aria-pressed={chosen === path}
-                  onClick={() => setChoice(chosen === path ? "" : routeKey(path))}
-                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-muted aria-pressed:bg-muted">
-                  <span className="[overflow-wrap:anywhere]">{title(path)}</span>{summary(path)}
-                </button>
-              ))}
+            <section aria-label="关联线路" className="max-h-80 divide-y overflow-auto rounded-xl border bg-card text-sm">
+              {related.map((path) => {
+                const open = chosen === path
+                const borrowed = path.some((e) => measuredForEntry(e) || usesAlternateMeasurer(e))
+                const portText = ports(path)
+                return (
+                  <button key={routeKey(path)} type="button" aria-pressed={open} title={portText ? `端口 ${portText}` : undefined}
+                    onClick={() => setChoice(open ? "" : routeKey(path))}
+                    className="grid w-full grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 px-4 py-3 text-left hover:bg-muted aria-pressed:bg-muted sm:grid-cols-[1fr_4rem_7rem]">
+                    <span className="wrap-anywhere">{title(path, true)}
+                      {borrowed && <span className="ml-2 text-xs text-muted-foreground">代测</span>}
+                    </span>
+                    <span className="hidden text-right text-xs text-muted-foreground sm:block">{path.length} 跳</span>
+                    <span className="text-right">{summary(path)}</span>
+                    {open && portText && <span className="col-span-full text-xs text-muted-foreground tabular-nums">端口 {portText}</span>}
+                  </button>
+                )
+              })}
             </section>
           )}
         </>
@@ -231,7 +242,7 @@ function Topology({ nodes, edges, positions, flag, measurers = [], showAddress =
   // which narrows the room and changes the scale, and the frame would keep resizing. The frame
   // grows to the height and never scrolls up and down.
   const width = Math.max(Math.floor(contentWidth * scale), room[0])
-  const height = Math.max(Math.ceil(contentHeight * scale), full ? room[1] : editing ? 360 : 300)
+  const height = Math.max(Math.ceil(contentHeight * scale), full ? room[1] : editing ? 360 : 220)
   const shift: [number, number] = [Math.round((width - contentWidth * scale) / 2), Math.round((height - contentHeight * scale) / 2)]
   // Outside editing, keep the chains under the pointer, else the selected ones, in the foreground.
   const focus = editing ? null : hover ?? selected
@@ -343,11 +354,11 @@ function Topology({ nodes, edges, positions, flag, measurers = [], showAddress =
               const alarm = state === "down" || state === "high"
               const color = strokeOf(e, state)
               return (
-                <g key={e.key} opacity={dim(e.key) ? 0.18 : 1}>
+                <g key={e.key} opacity={dim(e.key) ? 0.28 : 1}>
                   <path d={d} fill="none" stroke={color} strokeLinejoin="round"
-                    opacity={alarm || picked(e.key) ? 1 : 0.85}
+                    opacity={alarm || picked(e.key) ? 1 : 0.95}
                     markerEnd={arrow(color)}
-                    strokeWidth={picked(e.key) ? 2.6 : alarm ? 2.2 : 1.3} strokeDasharray={e.auto ? undefined : e.ping ? "2 4" : "5 4"} />
+                    strokeWidth={picked(e.key) ? 2.6 : alarm ? 2.2 : 1.5} strokeDasharray={e.auto ? undefined : e.ping ? "2 4" : "5 4"} />
                 </g>
               )
             })}
@@ -376,7 +387,7 @@ function Topology({ nodes, edges, positions, flag, measurers = [], showAddress =
                   aria-label={onSelect ? n.name : undefined}
                   aria-pressed={onSelect ? picked : undefined}
                   title={editing ? n.name : undefined}
-                  className={`relative flex size-full items-center gap-2 border bg-background px-3 text-left text-foreground transition-opacity ${border} ${n.kind === "origin" ? "rounded-full" : "rounded-xl"} ${dim(n.key) ? "opacity-40" : ""} ${n.kind === "target" ? "border-dashed" : ""} ${movable ? "touch-none cursor-grab active:cursor-grabbing" : onSelect ? "cursor-pointer" : ""} ${focusClass}`}
+                  className={`relative flex size-full items-center gap-1.5 border bg-background px-2.5 text-left text-foreground transition-opacity ${border} ${n.kind === "origin" ? "rounded-full" : "rounded-xl"} ${dim(n.key) ? "opacity-40" : ""} ${n.kind === "target" ? "border-dashed" : ""} ${movable ? "touch-none cursor-grab active:cursor-grabbing" : onSelect ? "cursor-pointer" : ""} ${focusClass}`}
                   onClick={onSelect ? (e) => { if (e.detail === 0 || !moved.current) onSelect(n.key) } : undefined}
                   onDragStart={(e) => e.preventDefault()}
                   onPointerDown={(e) => {
@@ -533,6 +544,51 @@ function CardTip({ n, routes, names, showAddress }: {
 }
 
 // ---- figures around the canvas ----
+
+/** Keep parallel ports comparable without opening a stack of detail cards. */
+export function HopList({ edges, children }: { edges: LinkEdge[]; children: (edge: LinkEdge) => React.ReactNode }) {
+  const [expanded, setExpanded] = useState<string | null>(null)
+  if (edges.length === 1) return children(edges[0])
+  const labels = { ok: "正常", high: "偏高", down: "异常", unknown: "待确认" }
+  const listen = edges.some((edge) => edge.listen !== undefined)
+  return (
+    <table aria-label="端口测量" className="w-full text-right text-xs tabular-nums sm:text-sm">
+      <thead className="text-muted-foreground">
+        <tr className="border-b [&>th]:pb-2 [&>th]:font-normal">
+          <th className="text-left">{listen ? "监听" : "目标端口"}</th>
+          {listen && <th>目标端口</th>}
+          <th>延迟</th><th>失败率</th><th>状态</th>
+        </tr>
+      </thead>
+      <tbody>
+        {edges.map((edge) => {
+          const open = expanded === edge.key
+          const state = hopState(edge)
+          const delegated = usesAlternateMeasurer(edge)
+          return (
+            <Fragment key={edge.key}>
+              <tr className={`relative border-b hover:bg-muted focus-within:bg-muted ${open ? "bg-muted" : ""}`}>
+                <td className="text-left">
+                  <button type="button" aria-expanded={open} aria-label={hopKind(edge)}
+                    onClick={() => setExpanded(open ? null : edge.key)}
+                    className="inline-flex min-h-11 items-center gap-1 after:absolute after:inset-0">
+                    <ChevronRight aria-hidden="true" className={`size-3 ${open ? "rotate-90" : ""}`} />
+                    {listen ? edge.listen ?? "—" : edge.port}
+                  </button>
+                </td>
+                {listen && <td>{edge.port}</td>}
+                <td>{delegated ? "代测" : latencyText(edge)}</td>
+                <td>{delegated || edge.loss === null ? "—" : `${edge.loss}%`}</td>
+                <td className={TONE[state]}>{labels[state]}</td>
+              </tr>
+              {open && <tr><td colSpan={listen ? 5 : 4} className="border-b py-3 text-left">{children(edge)}</td></tr>}
+            </Fragment>
+          )
+        })}
+      </tbody>
+    </table>
+  )
+}
 
 export function HopMetrics({ edge, source, graph }: {
   edge: LinkEdge; source?: MeasuringNode; graph: { interval: number; window: number }

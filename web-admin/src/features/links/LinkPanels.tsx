@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Field } from "@/features/shared/controls"
 import { type Node } from "@/lib/api"
-import { HopMetrics } from "./LinkCanvas"
+import { HopList, HopMetrics } from "./LinkCanvas"
 import {
   edgeNotices, measuredForEntry, measurementName, MODULES, usesAlternateMeasurer, validTcpPort,
   type LinkEdge, type LinkNode,
@@ -229,18 +229,17 @@ export function EdgePanel({ edges, nodes, monitored, graph, editing, draft, setD
           </Button>
         </div>
       )}
-      {edges.map((e) => <HopFacts key={e.key} graph={graph} edge={e} nodes={nodes} monitored={monitored} titled={edges.length > 1} />)}
+      <HopList key={edge.key} edges={edges}>{(e) => <HopFacts graph={graph} edge={e} nodes={nodes} monitored={monitored} />}</HopList>
     </div>
   )
 }
 
-function HopFacts({ graph, edge, nodes, monitored, titled }: { graph: LinkGraph; edge: LinkEdge; nodes: LinkNode[]; monitored: Node[]; titled: boolean }) {
+function HopFacts({ graph, edge, nodes, monitored }: { graph: LinkGraph; edge: LinkEdge; nodes: LinkNode[]; monitored: Node[] }) {
   const measurement = monitored.find((n) => n.id === edge.measurer) ?? nodes.find((n) => n.id === edge.measurer)
   const measurerOnline = edge.measurer_online ?? measurement?.online
   const delegated = usesAlternateMeasurer(edge)
   return (
-    <div className={titled ? "space-y-3 border-t pt-3" : "space-y-4"}>
-      {titled && <h4 className="text-sm font-medium tnum">{edge.auto ? `监听 ${edge.listen} → ${edge.port}` : `目标端口 ${edge.port}`}</h4>}
+    <div className="space-y-4">
       <dl className="grid grid-cols-[5rem_1fr] gap-x-3 gap-y-1.5 text-sm">
         {edge.auto && <><dt className="text-muted-foreground">转发规则</dt><dd>{edge.name || "—"}（监听 {edge.listen}）</dd></>}
         {edge.ping && <><dt className="text-muted-foreground">来源</dt><dd className="wrap-anywhere">延迟监控「{edge.name}」</dd></>}

@@ -433,6 +433,47 @@ try {
   await page.keyboard.press('Enter')
   await details.getByRole('heading', {name:'测试落地'}).waitFor()
   await checkDelegatedHop()
+  // A shared relay can carry four ports to different destinations.
+  await page.unroute('**/api/links')
+  const sites = ['Orange-新加坡','Po0-广州','RFC-香港','Halo-新加坡','Legend-新加坡','Datawave','澳门']
+    .map((name,i) => ({...relay, id:101+i, key:`n:${101+i}`, name, country:['SG','CN','HK','SG','SG','SG','MO'][i]}))
+  const forward = (from,to,listen,port,latency) => ({
+    ...entry, key:`a:${from}:${listen}`, from:sites[from].key, to:sites[to].key, measurer:sites[from].id,
+    listen, port, latency, last:latency, target:`192.0.2.${to+1}:${port}`, service:null, issue:null,
+  })
+  const branches = [0,1,2,3].flatMap(i => [
+    forward(1,2,10001+i,20001+i,7), forward(2,3+i,20001+i,443,[31,31,32,0][i]),
+  ])
+  const starts = [0,1].map(i => ({...firstHop, key:`p:7:${sites[i].id}`, to:sites[i].key, measurer:101,
+    measurer_online:true, state:'ok', latency:i ? 25 : 125, loss:0}))
+  await page.route('**/api/links', route => route.fulfill({json:{
+    ...links, layout:{...links.layout,positions:{}}, nodes:[region,...sites], edges:[...starts,forward(0,3,8080,443,1),...branches],
+  }}))
+  for (const url of ['/links','/admin/links']) {
+    await page.goto(base+url)
+    await topology.getByRole('button',{name:region.name,exact:true}).click()
+    const routes = page.getByRole('region',{name:'关联线路'})
+    assert.equal(await routes.getByRole('button').count(),5)
+    const branch = routes.getByRole('button',{name:/Legend-新加坡/})
+    assert.match(await branch.innerText(), /代测.*63 ms/s)
+    assert.doesNotMatch(await branch.innerText(), /端口/)
+    await branch.click()
+    assert.match(await branch.innerText(), /10002 → 20002/)
+    for (const name of ['Orange-新加坡','Legend-新加坡']) {
+      const lines = await topology.getByText(name,{exact:true}).evaluate(el => el.offsetHeight/parseFloat(getComputedStyle(el).lineHeight))
+      assert.equal(lines,1, name)
+    }
+    await topology.getByRole('button',{name:/Po0-广州 → RFC-香港/}).click()
+    const table = details.getByRole('table',{name:'端口测量'})
+    assert.equal(await table.getByRole('button').count(),4)
+    await table.getByRole('button',{name:/监听 10003 · 目标端口 20003/}).click()
+    await table.getByText('测量信息',{exact:true}).waitFor()
+    await table.getByRole('button',{name:/监听 10004 · 目标端口 20004/}).click()
+    assert.equal(await table.getByText('测量信息',{exact:true}).count(),1)
+    await page.setViewportSize({width:320,height:720})
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth))
+    await page.setViewportSize({width:1280,height:900})
+  }
   await page.unroute('**/api/links')
   await page.goto(base + '/admin/links')
   await section('通知','/admin/notify');await page.getByRole('heading',{name:'通知渠道',exact:true}).waitFor()

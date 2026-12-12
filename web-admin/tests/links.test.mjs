@@ -121,8 +121,10 @@ try {
   assert.match(hopDetails(down), /TCP 握手全部失败/)
   assert.equal(totalOf([entry, down]).ms, null)
   const partial = { ...lastHop, state: "down", loss: 60, latency: 0 }
-  assert.equal(latencyText(partial), "0 ms")
-  assert.match(hopDetails(partial), /TCP 握手失败率偏高 · 中位 0 ms · 握手失败 60%/)
+  assert.equal(latencyText(partial), "<1 ms")
+  assert.equal(latencyText({ latency: null }), "—")
+  assert.equal(totalOf([{ ...entry, latency: 0 }, { ...lastHop, latency: 0 }]).text, "<2 ms")
+  assert.match(hopDetails(partial), /TCP 握手失败率偏高 · 中位 &lt;1 ms · 握手失败 60%/)
   assert.equal(totalOf([entry, partial]).state, "down")
   const partialCanvas = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, edges: [partial] }))
   assert.doesNotMatch(partialCanvas, />不通</)
