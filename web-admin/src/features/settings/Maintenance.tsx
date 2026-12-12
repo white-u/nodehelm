@@ -67,9 +67,9 @@ function Sessions({ rows, reload }: { rows: Session[]; reload: () => void }) {
   }
 
   return (
-    <Card className="gap-4 p-5">
+    <Card className="gap-4 p-4 sm:p-5">
       <div>
-        <h3 className="text-sm font-medium">登录会话</h3>
+        <h3 className="font-semibold tracking-tight">登录会话</h3>
         <p className="mt-1 text-xs text-muted-foreground">
           每次登录一条，14 天后过期。删除后该设备下一次请求就被登出。
         </p>
@@ -85,7 +85,7 @@ function Sessions({ rows, reload }: { rows: Session[]; reload: () => void }) {
                 只会让已经渲染好的面板以为自己还登着。 */}
             {!s.current && (
               <Button size="icon" variant="ghost" title="删除会话" aria-label="删除会话" disabled={!!busy} onClick={() => remove(s.id)}>
-                <Trash2 />
+                <Trash2 className="text-destructive" />
               </Button>
             )}
           </div>
@@ -110,9 +110,9 @@ export function Security({ site }: { site: string }) {
     <div className="space-y-4">
       <Sessions rows={sessions.rows} reload={sessions.load} />
 
-      <Card className="gap-4 p-5">
+      <Card className="gap-4 p-4 sm:p-5">
         <div>
-          <h3 className="text-sm font-medium">GitHub 单点登录</h3>
+          <h3 className="font-semibold tracking-tight">GitHub 单点登录</h3>
           <p className="mt-1 text-xs text-muted-foreground">
             OAuth App 回调地址 <code className="rounded bg-muted px-1 break-all">{callback}</code>
           </p>
@@ -158,9 +158,9 @@ export function Security({ site }: { site: string }) {
         </div>
       </Card>
 
-      <Card className="gap-4 p-5">
+      <Card className="gap-4 p-4 sm:p-5">
         <div>
-          <h3 className="text-sm font-medium">应急密码</h3>
+          <h3 className="font-semibold tracking-tight">应急密码</h3>
           <p className="mt-1 text-xs text-muted-foreground">
             GitHub 不可用时的备用入口。修改后其它设备登录立即失效，当前设备不受影响。
           </p>
@@ -258,14 +258,14 @@ export function Data() {
   const stat = (label: string, value: string, className = "") => (
     <div key={label} className={className}>
       <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="tnum mt-0.5 text-sm">{value}</div>
+      <div className="tnum mt-1 font-semibold wrap-anywhere">{value}</div>
     </div>
   )
 
   return (
     <div className="space-y-4">
-      <Card className="gap-4 p-5">
-        <h3 className="text-sm font-medium">数据库</h3>
+      <Card className="gap-4 p-4 sm:p-5">
+        <h3 className="font-semibold tracking-tight">数据库</h3>
         {/* Five columns: the file and the window on one row, the four row counts
             on the next. On two columns the free space takes a row of its own, so
             the window and each kind's two tiers still pair up. */}
@@ -284,9 +284,9 @@ export function Data() {
         </p>
       </Card>
 
-      <Card className="gap-4 p-5">
+      <Card className="gap-4 p-4 sm:p-5">
         <div>
-          <h3 className="text-sm font-medium">回收空间</h3>
+          <h3 className="font-semibold tracking-tight">回收空间</h3>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             清掉超出保留天数的历史，再重建数据库文件把空出来的页还给磁盘（SQLite 的 VACUUM）。重建期间需要约为数据库两倍的空闲磁盘，过程中面板和上报会短暂变慢。
           </p>
@@ -298,8 +298,8 @@ export function Data() {
         </div>
       </Card>
 
-      <Card className="gap-4 p-5">
-        <h3 className="text-sm font-medium">备份</h3>
+      <Card className="gap-4 p-4 sm:p-5">
+        <h3 className="font-semibold tracking-tight">备份</h3>
         <div className="flex flex-wrap gap-2">
           {/* The browser's own download: the file is streamed straight from
               the response, never held in the page. */}
@@ -308,7 +308,7 @@ export function Data() {
               <Download /> 导出备份
             </a>
           </Button>
-          <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => picker.current?.click()}>
+          <Button size="sm" variant="outline" disabled={!!busy} onClick={() => picker.current?.click()}>
             <Upload /> 导入备份
           </Button>
           <input
@@ -357,7 +357,7 @@ const releaseUrl = (repo: string, version: string) => `https://github.com/${repo
 /** `v1.2.0 → v1.3.0` when something is published, the running version alone otherwise. */
 function VersionPair({ current, latest }: { current: string; latest: string }) {
   if (!behind(current, latest)) {
-    return <span className="text-xs text-muted-foreground">{latest ? `已是最新 v${current}` : `当前 v${current}`}</span>
+    return <span className="tnum rounded-md bg-muted px-2 py-1 text-xs">{latest ? `已是最新 v${current}` : `当前 v${current}`}</span>
   }
   return (
     <span className="text-xs text-muted-foreground">
@@ -412,17 +412,17 @@ export function Update({ versions, reload, nodes, site, refusal }: {
   return (
     <div className="space-y-4">
       {unreachable && (
-        <Card className="p-5">
+        <Card className="p-4 sm:p-5">
           <p className="text-sm text-muted-foreground">
             查不到后台最新版本：这台 hub 连不上 api.github.com。GitHub 代理不作用于这一项。
           </p>
         </Card>
       )}
 
-      <Card className="gap-4 p-5">
+      <Card className="gap-4 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-medium">后台</h3>
-          <div className="flex items-center gap-3">
+          <h3 className="font-semibold tracking-tight">后台</h3>
+          <div className="flex flex-wrap items-center gap-3">
             <VersionPair current={versions.hub} latest={versions.hub_latest} />
             {behind(versions.hub, versions.hub_latest) && (
               <Button size="sm" variant="ghost" asChild>
@@ -448,9 +448,9 @@ export function Update({ versions, reload, nodes, site, refusal }: {
         )}
       </Card>
 
-      <Card className="gap-4 p-5">
+      <Card className="gap-4 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-medium">agent</h3>
+          <h3 className="font-semibold tracking-tight">监控 Agent</h3>
           <span className="text-xs text-muted-foreground">
             {versions.agent_latest
               ? outdated.length
@@ -545,9 +545,9 @@ function Components({ nodes }: { nodes: Node[] }) {
   const names = new Map(nodes.map((n) => [n.id, n]))
   const outdated = state.outdated.map((id) => names.get(id)).filter((n): n is Node => !!n)
   return (
-    <Card className="gap-4 p-5">
+    <Card className="gap-4 p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-medium">管理组件</h3>
+        <h3 className="font-semibold tracking-tight">管理组件</h3>
         <span className="text-xs text-muted-foreground">
           {outdated.length
             ? <><span className="font-medium text-foreground">{outdated.length} 台待升级</span> · 共 {state.bound} 台接入</>

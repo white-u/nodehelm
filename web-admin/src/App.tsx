@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type RefObject } from "react"
-import { ExternalLink, LogOut, Moon, Sun } from "lucide-react"
+import { Activity, ExternalLink, LogOut, Moon, Sun } from "lucide-react"
 import { Toaster } from "sonner"
 
 import { Admin } from "@/components/Admin"
@@ -232,26 +232,27 @@ export default function App() {
   }
 
   // The link topology grows a column per hop, so its page takes the screen's width.
-  const width = path === "/admin/links" ? "max-w-[1800px]" : "max-w-7xl"
+  const width = path === "/admin/links" ? "max-w-[1800px]" : "max-w-[1328px]"
 
   return (
     // The browser's own title tooltip waits a second or more and cannot be
     // shortened; these open after 300 ms.
     <TooltipProvider delayDuration={300}>
       <div className="min-h-svh">
-        <header className="sticky top-0 z-10 border-b border-border/70 bg-card/85 shadow-[0_1px_2px_rgba(0,0,0,0.03)] backdrop-blur-md">
-          <div className={`mx-auto flex ${width} items-center gap-2.5 px-4 py-3`}>
+        <header className="sticky top-0 z-10 border-b bg-card/95 backdrop-blur-md">
+          <div className={`mx-auto flex ${width} h-14 items-center gap-1 px-3 sm:h-16 sm:gap-2.5 sm:px-6`}>
             {/* The site name is the way back to the status page, as in the
                 theme's own header. */}
-            <a href="/" onClick={openStatus} className="font-semibold tracking-tight transition-opacity hover:opacity-75">
-              {me.site_name || "Monitor"}
+            <a href="/" onClick={openStatus} className="flex min-w-0 items-center gap-2 font-semibold tracking-tight transition-opacity hover:opacity-75 sm:text-lg">
+              <Activity aria-hidden className="size-7 shrink-0 rounded-lg bg-foreground p-1.5 text-background" />
+              <span className="truncate" title={me.site_name}>{me.site_name || "Monitor"}</span>
             </a>
-            <span className="rounded-md bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">后台</span>
+            <span className="shrink-0 rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground max-[360px]:hidden">后台</span>
             <div className="flex-1" />
             {/* The status page is a separate app, so this is a navigation. */}
             <Button variant="ghost" size="sm" asChild>
               <a href="/" onClick={openStatus}>
-                <ExternalLink /> 状态面板
+                <ExternalLink className="max-[380px]:hidden" /> 状态面板
               </a>
             </Button>
             <Button variant="ghost" size="icon" onClick={toggleTheme} title="切换主题">
@@ -263,7 +264,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className={`mx-auto ${width} space-y-5 px-4 py-6`}>
+        <main className={`mx-auto ${width} space-y-5 px-3 py-3 sm:px-6 sm:py-6`}>
           {error && <p className="text-sm text-destructive">{error}</p>}
           {!nodes ? (
             <Skeleton className="h-64" />

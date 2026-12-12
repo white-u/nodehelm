@@ -13,7 +13,7 @@
 | 节点控件与安装 | [nodes/NodeControls.tsx](src/features/nodes/NodeControls.tsx)：地址、筛选与节点选择；[AgentInstall.tsx](src/features/nodes/AgentInstall.tsx)：监控 Agent 安装、注册及命令辅助 |
 | 延迟探测与路由任务 | [monitoring/Ping.tsx](src/features/monitoring/Ping.tsx)：探测列表、表单、节点关联与视图切换；`PING`／`ROUTE` 两种配置分别用于「延迟」和「路由」页（路由任务间隔按分钟，多一个变化通知开关） |
 | 链路 | [links/Links.tsx](src/features/links/Links.tsx)：页面、编辑工具栏、「自动排列」、布局草稿与最新版本的冲突合并、保存；[LinkPanels.tsx](src/features/links/LinkPanels.tsx)：布局草稿类型与侧边面板（从空拓扑或拖拽进入连线表单，选择两端、外部目标、测量节点和实际可访问的目标 TCP 端口；节点与外部节点、「链路起点」勾选、起点连线与测量节点（代测）表单、「已忽略」连线的恢复面板）；[linkLayout.ts](src/features/links/linkLayout.ts)：`/api/links` 类型、连线文字与状态、线路推导与同端点合并、网格排列与吸附、按宽度收窄、正交连线、互不遮挡的标签位置（不含 React，由 `link-layout.test.mjs` 批量校验）；[LinkCanvas.tsx](src/features/links/LinkCanvas.tsx)：拓扑画布渲染（居中缩放、交叉跨越弧、起点分色与流光、异常段高亮、悬停预览、全屏）、图例、统计与链路起点卡片。`linkLayout.ts` 与 `LinkCanvas.tsx` 和默认主题的同名文件保持一致 |
-| 服务总览 | [services/Management.tsx](src/features/services/Management.tsx)：左侧节点列表、右侧工作区与模块标签、接入筛选、状态读取、选择和结果确认调度 |
+| 服务总览 | [services/Management.tsx](src/features/services/Management.tsx)：左侧节点列表、右侧工作区与模块标签、复用节点分组与接入状态筛选、状态读取、选择和结果确认调度 |
 | 服务配置与维护 | [services/ServiceDetail.tsx](src/features/services/ServiceDetail.tsx)：模块配置、Snell／singbox／realm 转发页内表单、实例行下展开的详情与配置文本、独立节点管理（生成一行接入命令）及顶部核心维护和操作记录 |
 | 服务页交互 | [services/ServiceInteractions.tsx](src/features/services/ServiceInteractions.tsx)：页内面板与行内表单、模态操作确认、放弃草稿和节点名称确认 |
 | 端口流量统计与管理模型 | [services/PortPolicies.tsx](src/features/services/PortPolicies.tsx)：端口策略、配额进度与近 7 天用量图，新增在列表上方展开、编辑在规则卡片内展开（与其他模块一致）；[model.ts](src/features/services/model.ts)：类型、固定文案和数据辅助 |

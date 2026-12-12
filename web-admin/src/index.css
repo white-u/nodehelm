@@ -14,24 +14,24 @@
 
 :root {
   --radius: 0.625rem;
-  --background: oklch(0.982 0.004 255);
-  --foreground: oklch(0.208 0.042 265.755);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.208 0.042 265.755);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.208 0.042 265.755);
-  --primary: oklch(0.455 0.165 258);
-  --primary-foreground: oklch(0.985 0.003 248);
-  --secondary: oklch(0.958 0.008 252);
-  --secondary-foreground: oklch(0.208 0.042 265.755);
-  --muted: oklch(0.958 0.007 252);
-  --muted-foreground: oklch(0.51 0.04 257);
-  --accent: oklch(0.955 0.012 252);
-  --accent-foreground: oklch(0.208 0.042 265.755);
+  --background: #f8f8f8;
+  --foreground: #191919;
+  --card: #fff;
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --secondary: #f1f1f1;
+  --secondary-foreground: var(--foreground);
+  --muted: var(--secondary);
+  --muted-foreground: #626262;
+  --accent: var(--muted);
+  --accent-foreground: var(--foreground);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.915 0.012 255);
-  --input: oklch(0.905 0.014 255);
-  --ring: oklch(0.55 0.14 258);
+  --border: #dedede;
+  --input: #d5d5d5;
+  --ring: var(--muted-foreground);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -47,24 +47,24 @@
    number spinners, checkboxes, scrollbars -- in the dark palette as well. */
 .dark {
   color-scheme: dark;
-  --background: oklch(0.145 0.025 262);
-  --foreground: oklch(0.984 0.003 247.858);
-  --card: oklch(0.195 0.028 262);
-  --card-foreground: oklch(0.984 0.003 247.858);
-  --popover: oklch(0.205 0.028 262);
-  --popover-foreground: oklch(0.984 0.003 247.858);
-  --primary: oklch(0.67 0.16 254);
-  --primary-foreground: oklch(0.14 0.03 260);
-  --secondary: oklch(0.255 0.03 260);
-  --secondary-foreground: oklch(0.984 0.003 247.858);
-  --muted: oklch(0.245 0.028 260);
-  --muted-foreground: oklch(0.704 0.04 256.788);
-  --accent: oklch(0.265 0.035 260);
-  --accent-foreground: oklch(0.984 0.003 247.858);
+  --background: #101010;
+  --foreground: #f5f5f5;
+  --card: #191919;
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --secondary: #262626;
+  --secondary-foreground: var(--foreground);
+  --muted: var(--secondary);
+  --muted-foreground: #b0b0b0;
+  --accent: var(--muted);
+  --accent-foreground: var(--foreground);
   --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 14%);
-  --ring: oklch(0.67 0.16 254);
+  --border: #353535;
+  --input: #414141;
+  --ring: var(--muted-foreground);
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
@@ -124,7 +124,10 @@
      layer; only a drag on the bar itself still moves the page. The rule is
      injected at run time with equal specificity, hence the extra `html`. */
   html body[data-scroll-locked] { margin-right: 0 !important; overflow: visible !important; }
-  body { @apply bg-background text-foreground; }
+  body { @apply bg-background text-foreground antialiased; }
+  button:not(:disabled), select:not(:disabled) { cursor: pointer; }
+  button:focus-visible { @apply outline-2 outline-offset-2 outline-ring; }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
   /* Tailwind v4 leaves `button` and `input` on the browser's default cursor,
      where v3 made buttons a pointer. Radix renders Switch as a button, so without
      this a clickable row loses its pointer exactly where the control sits. The

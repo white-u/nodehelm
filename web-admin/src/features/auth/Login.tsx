@@ -1,3 +1,4 @@
+import { Activity } from "lucide-react"
 import { useState } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -45,9 +46,12 @@ export function Login({ github, onDone }: { github: boolean; onDone: () => void 
   }
 
   return (
-    <div className="grid min-h-svh place-items-center p-6">
-      <Card className="w-full max-w-sm gap-5 p-6">
-        <h1 className="text-lg font-semibold">登录后台</h1>
+    <div className="grid min-h-svh place-items-center p-4">
+      <Card className="w-full min-w-0 max-w-sm gap-5 p-5 sm:p-7">
+        <h1 className="flex items-center gap-2.5 text-xl font-semibold tracking-tight">
+          <Activity aria-hidden className="size-8 rounded-lg bg-foreground p-1.5 text-background" />
+          登录后台
+        </h1>
 
         {error && (
           <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>
@@ -81,7 +85,7 @@ export function Login({ github, onDone }: { github: boolean; onDone: () => void 
               autoFocus={!github}
             />
           </div>
-          <Button type="submit" className="w-full" disabled={busy || !password}>
+          <Button type="submit" className="h-11 w-full" disabled={busy || !password}>
             登录
           </Button>
         </form>

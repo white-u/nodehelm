@@ -1,5 +1,6 @@
+import { Fragment, useEffect, useRef } from "react"
 import { Management } from "@/features/services/Management"
-import { ArrowUpCircle, Bell, Database, Network, Palette, Radio, Route, Server, Settings, Shield } from "lucide-react"
+import { ArrowUpCircle, Bell, Boxes, Database, Network, Palette, Radio, Route, Server, Settings, Shield } from "lucide-react"
 
 import { behind, outdatedAgents, type Node } from "@/lib/api"
 import { Nodes } from "@/features/nodes/Nodes"
@@ -14,7 +15,7 @@ import { useVersions, Security, Data, Update } from "@/features/settings/Mainten
 // reload returns to the same section.
 const ADMIN_SECTIONS = [
   { path: "/admin/nodes", label: "节点", icon: Server },
-  { path: "/admin/manage", label: "服务管理", icon: Server },
+  { path: "/admin/manage", label: "服务管理", icon: Boxes },
   { path: "/admin/ping", label: "延迟", icon: Radio },
   { path: "/admin/route", label: "路由", icon: Route },
   { path: "/admin/links", label: "链路", icon: Network },
@@ -51,31 +52,46 @@ export function Admin({
   const updates =
     !!versions?.notice
     && (behind(versions.hub, versions.hub_latest) || outdatedAgents(nodes, versions.agent_latest).length > 0)
+  const nav = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const bar = nav.current
+    const active = bar?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (bar && active && bar.scrollWidth > bar.clientWidth) {
+      bar.scrollLeft = active.offsetLeft - (bar.clientWidth - active.offsetWidth) / 2
+    }
+  }, [path])
+  const section = ADMIN_SECTIONS.find((item) => item.path === path)
   return (
-    <div className="flex flex-col gap-6 md:flex-row">
-      <nav className="flex gap-1 overflow-x-auto pb-1 md:w-44 md:shrink-0 md:flex-col md:overflow-visible md:pb-0">
+    <div className="flex flex-col gap-3 sm:gap-5 min-[1120px]:flex-row min-[1120px]:gap-8">
+      <nav ref={nav} aria-label="后台导航" className="relative flex gap-1 overflow-x-auto p-1 min-[1120px]:w-43 min-[1120px]:shrink-0 min-[1120px]:flex-col min-[1120px]:overflow-visible min-[1120px]:p-0">
         {ADMIN_SECTIONS.map(({ path: to, label, icon: Icon }) => {
           const active = path === to
+          const divider = to === "/admin/ping" || to === "/admin/notify"
           return (
-            <button
-              key={to}
-              onClick={() => go(to)}
-              aria-current={active ? "page" : undefined}
-              className={`flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-all ${
-                active ? "bg-primary/10 font-medium text-primary shadow-xs ring-1 ring-primary/20" : "text-muted-foreground hover:bg-card hover:text-foreground"
-              }`}
-            >
-              <Icon className="size-4" />
-              {label}
-              {to === "/admin/update" && updates && (
-                <span className="ml-1 size-1.5 shrink-0 rounded-full bg-primary md:ml-auto" title="有新版本" />
-              )}
-            </button>
+            <Fragment key={to}>
+              {divider && <hr className="mx-2 my-auto h-5 border-l border-t-0 min-[1120px]:mx-3 min-[1120px]:my-2 min-[1120px]:h-0 min-[1120px]:border-l-0 min-[1120px]:border-t" />}
+              <button
+                onClick={() => go(to)}
+                aria-current={active ? "page" : undefined}
+                className={`flex h-11 shrink-0 items-center gap-2.5 rounded-lg px-3 text-sm transition-colors min-[1120px]:h-10 ${
+                  active ? "bg-primary font-semibold text-primary-foreground" : "text-muted-foreground hover:bg-card hover:text-foreground"
+                }`}
+              >
+                <Icon className="size-4" />
+                {label}
+                {to === "/admin/update" && updates && (
+                  <span className="ml-1 size-1.5 shrink-0 rounded-full bg-current min-[1120px]:ml-auto" title="有新版本" />
+                )}
+              </button>
+            </Fragment>
           )
         })}
       </nav>
 
       <div className="min-w-0 flex-1">
+        {section && path !== "/admin/nodes" && path !== "/admin/manage" && (
+          <h1 className="mb-4 text-xl font-semibold tracking-tight sm:text-2xl">{section.label}</h1>
+        )}
         {path === "/admin/manage" ? (
           <Management nodes={nodes} registerLeaveGuard={registerLeaveGuard} />
         ) : path === "/admin/ping" ? (

@@ -53,10 +53,10 @@ function TemplatePreview({ template, site, json = false }: { template: string; s
 // channel is configured, so the closed card still answers the common question.
 function ChannelCard({ title, configured, children }: { title: string; configured: boolean; children: React.ReactNode }) {
   return (
-    <Card className="p-5">
+    <Card className="p-4 sm:p-5">
       <details className="group">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
-          <span className="flex items-center gap-2 text-sm font-medium">
+          <span className="flex items-center gap-2 text-sm font-semibold">
             <ChevronRight className="size-4 text-muted-foreground transition-transform group-open:rotate-90" />
             {title}
           </span>
@@ -113,9 +113,9 @@ function NodeAlerts({ title, hint, nodes, saved, onSave }: {
 
   const pending = [turnOn.length && `打开 ${turnOn.length} 台`, turnOff.length && `关闭 ${turnOff.length} 台`].filter(Boolean)
   return (
-    <Card className="gap-4 p-5">
+    <Card className="gap-4 p-4 sm:p-5">
       <div>
-        <h3 className="text-sm font-medium">{title}</h3>
+        <h3 className="font-semibold tracking-tight">{title}</h3>
         <p className="mt-1 text-xs text-muted-foreground">
           按节点打开，默认关。已打开 {nodes.filter((n) => saved.has(n.id)).length} / {nodes.length} 台
           {pending.length > 0 && <span className="text-foreground">，待保存：{pending.join("、")}</span>}
@@ -156,10 +156,10 @@ export function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void 
 
   return (
     <div className="space-y-4">
-      <Card className="gap-4 p-5">
+      <Card className="gap-4 p-4 sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-medium">通知渠道</h3>
+          <div className="min-w-0 flex-1 basis-56">
+            <h3 className="font-semibold tracking-tight">通知渠道</h3>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
               Telegram 和 Webhook 配了哪个就发哪个，也可以同时用。离线和延迟通知在下方按节点打开；流量和到期提醒对填了额度、到期日的节点生效。
             </p>
@@ -278,8 +278,8 @@ export function Notify({ nodes, refresh }: { nodes: Node[]; refresh: () => void 
         onSave={async (chosen) => { await save({ notify_latency_nodes: chosen.map((n) => n.id).join(",") }, "延迟通知已保存") }}
       />
 
-      <Card className="gap-4 p-5">
-        <h3 className="text-sm font-medium">事件</h3>
+      <Card className="gap-4 p-4 sm:p-5">
+        <h3 className="font-semibold tracking-tight">事件</h3>
         <div className="grid gap-4 sm:grid-cols-3">
           <Field label="离线宽限期（分钟）" hint="断开超过这么久才算离线，1–30">
             <Input type="number" min={1} max={30} value={text("notify_grace")} onChange={(e) => set("notify_grace", e.target.value)} />

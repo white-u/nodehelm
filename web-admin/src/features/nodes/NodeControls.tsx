@@ -1,11 +1,24 @@
 import { memo, useState } from "react"
-import { Copy, Search } from "lucide-react"
+import { Copy, Globe, Search } from "lucide-react"
 
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { groupsOf, inGroup, shortAddress, type Node, type Source } from "@/lib/api"
 import { copy, Picker } from "@/features/shared/controls"
+
+// Fetched on first use, as in the default theme; see vite.config.ts.
+const FLAGS = Object.fromEntries(
+  Object.entries(
+    import.meta.glob<string>("/node_modules/country-flag-icons/3x2/*.svg", { query: "?url", import: "default", eager: true }),
+  ).map(([path, url]) => [path.match(/([\w-]+)\.svg$/)![1], url]),
+)
+export function flag(country: string) {
+  const url = country && FLAGS[country]
+  return url
+    ? <img src={url} alt="" className="h-3.5 w-[21px] shrink-0 rounded-[2px] object-cover ring-1 ring-slate-400/40" />
+    : <Globe className="size-3.5 shrink-0 text-slate-500" />
+}
 
 const SOURCES: Record<Source, string> = {
   manual: "手动填写",

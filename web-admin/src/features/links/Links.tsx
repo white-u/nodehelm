@@ -15,18 +15,7 @@ import {
   type External, type Layout, type LinkGraph, type ManualEdge, type NewEdge, type StartHop,
 } from "./LinkPanels"
 
-// Fetched on first use, as in the default theme; see vite.config.ts.
-const FLAGS = Object.fromEntries(
-  Object.entries(
-    import.meta.glob<string>("/node_modules/country-flag-icons/3x2/*.svg", { query: "?url", import: "default", eager: true }),
-  ).map(([path, url]) => [path.match(/([\w-]+)\.svg$/)![1], url]),
-)
-function flag(country: string) {
-  const url = country && FLAGS[country]
-  return url
-    ? <img src={url} alt="" className="h-3.5 w-[21px] shrink-0 rounded-[2px] object-cover ring-1 ring-slate-400/40" />
-    : <Globe className="size-3.5 shrink-0 text-slate-500" />
-}
+import { flag } from "@/features/nodes/NodeControls"
 
 type ConflictChoice = "draft" | "latest"
 type ConflictOption = { label: string; description: string }
@@ -527,7 +516,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
       </div>
       {/* Editing tools, by what they act on: hops and cards, starts and ignored hops, then the layout. */}
       {editing && (
-        <div role="toolbar" aria-label="编辑工具" className="flex flex-wrap items-center gap-1 rounded-lg border bg-muted/40 p-1">
+        <div role="toolbar" aria-label="编辑工具" className="flex flex-wrap items-center gap-1 rounded-xl border bg-card p-1.5 max-sm:[&>span]:hidden">
           {availableNodes.length > 0
             ? <Button variant="ghost" size="sm" disabled={editorBusy || formOpen} onClick={() => beginEdge()}><Plus /> 添加连线</Button>
             : nodesPage}
@@ -535,12 +524,12 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
             <Globe /> 外部节点
           </Button>
           <span aria-hidden="true" className="mx-1 h-5 w-px bg-border" />
-          <Button variant="ghost" size="sm" disabled={editorBusy || formOpen} aria-pressed={listing === "starts"} className="aria-pressed:bg-card aria-pressed:shadow-sm"
+          <Button variant="ghost" size="sm" disabled={editorBusy || formOpen} aria-pressed={listing === "starts"} className="aria-pressed:bg-muted aria-pressed:font-semibold"
             onClick={() => { setSelected(null); setListing(listing === "starts" ? null : "starts") }}>
             <Radio /> 链路起点
           </Button>
           {(draft.ignored.length > 0 || listing === "ignored") && (
-            <Button variant="ghost" size="sm" disabled={editorBusy || formOpen} aria-pressed={listing === "ignored"} className="aria-pressed:bg-card aria-pressed:shadow-sm"
+            <Button variant="ghost" size="sm" disabled={editorBusy || formOpen} aria-pressed={listing === "ignored"} className="aria-pressed:bg-muted aria-pressed:font-semibold"
               onClick={() => { setSelected(null); setListing(listing === "ignored" ? null : "ignored") }}>
               <EyeOff /> 已忽略 {draft.ignored.length}
             </Button>

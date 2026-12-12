@@ -284,10 +284,10 @@ export function Themes() {
   if (!themes) return null
   return (
     <div className="space-y-4">
-      <Card className="gap-4 p-5">
+      <Card className="gap-4 p-4 sm:p-5">
         <div>
           <div className="flex items-center gap-1.5">
-            <h3 className="text-sm font-medium">安装主题</h3>
+            <h3 className="font-semibold tracking-tight">安装主题</h3>
             <Help width="max-w-64 min-[480px]:max-w-112">
               <p>填主题的 GitHub 仓库地址，例如 <span className="whitespace-nowrap">https://github.com/作者/仓库</span></p>
               <p>仓库首页、Releases 页的地址都可以，总是安装最新的 release。</p>
@@ -351,9 +351,9 @@ export function Themes() {
       </Card>
 
       {/* items-start：有预览图和没有的卡片不该为了等高而留白 */}
-      <div className="grid items-start gap-3 sm:grid-cols-2">
+      <div className="grid items-start gap-4 md:grid-cols-2">
         {themes.map((theme) => (
-          <Card key={theme.short} className="gap-4 p-5">
+          <Card key={theme.short} className="min-w-0 gap-4 p-4 sm:p-5">
             {/* 缩略图被压到卡片那点宽度，比例不是 16:9 的还会被 object-cover
                 裁掉边，所以图本身要能点开看原尺寸——就地开一个对话框，不跳走。 */}
             {theme.preview && (
@@ -365,10 +365,10 @@ export function Themes() {
                 />
               </button>
             )}
-            <div className="flex items-start gap-3">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <h3 className="font-medium">{theme.name}</h3>
+            <div className="flex flex-wrap items-start gap-3">
+              <div className="min-w-0 flex-1 basis-44 wrap-anywhere">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-semibold">{theme.name}</h3>
                   {theme.selected && <Badge>当前</Badge>}
                   {theme.builtin && <Badge variant="secondary" className="font-normal">内置</Badge>}
                 </div>
@@ -400,12 +400,12 @@ export function Themes() {
                     else lands on. */}
                 {!theme.builtin && (
                   <Button size="icon" variant="ghost" title="删除主题" aria-label="删除主题" disabled={!!busy} onClick={() => setDoomed(theme)}>
-                    <Trash2 />
+                    <Trash2 className="text-destructive" />
                   </Button>
                 )}
               </div>
             </div>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs wrap-anywhere text-muted-foreground">
               {theme.author} · {theme.version}
               {theme.url && <> · <a className="hover:underline" href={theme.url} target="_blank" rel="noreferrer">源码</a></>}
             </p>

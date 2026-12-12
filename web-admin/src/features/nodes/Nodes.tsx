@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react"
-import { CalendarClock, Copy, Download, History, Layers, Pencil, Plus, Server, Trash2 } from "lucide-react"
+import { CalendarClock, Copy, Download, ChevronRight, Layers, Pencil, Plus, Server, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { TrafficHistory } from "@/components/TrafficHistory"
@@ -11,7 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { api, inGroup, type Node } from "@/lib/api"
 import { bytes, FOREVER, money, uptime } from "@/lib/format"
 import { useDragOrder, DragHandle, copy, Command, ConfirmDialog } from "@/features/shared/controls"
-import { Addresses, searchNodes, useGroupFilter, GroupFilter, NodeSearch, nameText } from "@/features/nodes/NodeControls"
+import { flag, Addresses, searchNodes, useGroupFilter, GroupFilter, NodeSearch, nameText } from "@/features/nodes/NodeControls"
 import { GroupDialog, CreateNode, NodeForm } from "@/features/nodes/NodeForms"
 import { uninstallCommand, useRegisterWindow, RegisterDialog, InstallDialog } from "@/features/nodes/AgentInstall"
 import { useSettings } from "@/features/settings/GeneralSettings"
@@ -70,8 +69,9 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
 
   return (
     <div className="space-y-4">
+      <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">节点</h1>
       {refusal && <p className="text-sm text-muted-foreground">{refusal}</p>}
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2 max-[360px]:[&>button]:gap-1 max-[360px]:[&>button]:px-2">
         <div className="mr-auto flex w-full gap-2 sm:w-auto">
           <NodeSearch className="min-w-0 flex-1 sm:w-64 sm:flex-none" value={query} onChange={setQuery} />
           <GroupFilter nodes={nodes} value={group} onChange={setGroup} className="w-32" />
@@ -89,135 +89,98 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
         </Button>
       </div>
 
-      <Card className="overflow-x-auto p-0">
-        <Table>
-          <TableHeader>
-            {/* Percentages, or the address column swallows every spare pixel
-                and pushes status across the table. */}
-            <TableRow>
-              <TableHead className="w-[26%]">名称</TableHead>
-              <TableHead className="w-[18%]">IP</TableHead>
-              <TableHead className="w-[12%]">状态</TableHead>
-              <TableHead className="w-[16%]">流量</TableHead>
-              {/* Below xl the expiry date moves under the price: seven
-                  columns leave a 1024px window no room for names. */}
-              <TableHead className="w-[10%]">价格<span className="xl:hidden"> / 到期</span></TableHead>
-              <TableHead className="hidden w-[12%] xl:table-cell">到期</TableHead>
-              <TableHead className="text-right">操作</TableHead>
+      <Card className="overflow-hidden p-0">
+        <Table role="table" className="max-lg:block max-lg:[&_tbody]:block">
+          <TableHeader role="rowgroup" className="max-lg:sr-only">
+            <TableRow role="row">
+              <TableHead className="w-[24%] pl-4">名称</TableHead>
+              <TableHead className="w-[19%]">IP 地址</TableHead>
+              <TableHead className="w-[10%]">状态</TableHead>
+              <TableHead className="w-[19%]">本期流量</TableHead>
+              <TableHead>价格 / 到期</TableHead>
+              <TableHead className="pr-4 text-right">操作</TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
-            {visible.map((n) => (
-              <TableRow key={n.id} {...drag.row(n.id)}>
-                {/* Wraps: under the cell's default nowrap, one long name would
-                    widen the table until the actions left the screen. */}
-                <TableCell className="whitespace-normal">
-                  <div className="flex items-center gap-2">
-                    <DragHandle
-                      {...drag.handle(n.id)}
-                      name={n.name}
-                      disabled={searching}
-                      title={searching ? "清空搜索和分组筛选后可拖动排序" : undefined}
-                    />
-                    <div className="min-w-24">
-                      {/* Lines are balanced, so none ends on a character or two. */}
-                      <div className="font-medium text-balance break-keep">
-                        {nameText(n.name)}
-                        {/* In the name's flow, a fixed gap after its last word.
-                            Beside the block it would sit at the cell's edge
-                            whenever the name or group wraps, since a wrapped
-                            block spans the whole width. The gap is a figure
-                            space, which does not break: the badge moves down
-                            with the last word rather than open a line alone. */}
-                        {n.country && "\u2007"}
-                        {n.country && (
-                          <Badge
-                            variant="outline"
-                            title={n.country_pin ? "手动指定" : undefined}
-                            className="align-middle font-normal text-muted-foreground"
-                          >
-                            {n.country}
-                          </Badge>
-                        )}
+          <TableBody role="rowgroup">
+            {visible.map((n) => {
+              const row = drag.row(n.id)
+              const tone = trafficTone(n, warnAt)
+              return (
+                <TableRow role="row" key={n.id} {...row} className={`${row.className} max-lg:grid max-lg:grid-cols-12 max-lg:items-center max-lg:gap-x-2 max-lg:gap-y-2 max-lg:p-3 max-lg:[&>td]:p-0 lg:[&>td]:py-3`}>
+                  <TableCell role="cell" className="pl-4 whitespace-normal wrap-anywhere max-lg:col-span-8">
+                    <div className="flex items-center gap-2">
+                      <DragHandle {...drag.handle(n.id)} name={n.name} disabled={searching}
+                        title={searching ? "清空搜索和分组筛选后可拖动排序" : undefined} />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 font-semibold">
+                          {n.country && <span className="shrink-0" title={n.country_pin ? `${n.country} · 手动指定` : n.country} role="img" aria-label={n.country}>{flag(n.country)}</span>}
+                          <span className="min-w-0">{nameText(n.name)}</span>
+                        </div>
+                        {n.group && <div className="mt-0.5 text-xs text-muted-foreground">{n.group}</div>}
                       </div>
-                      {n.group && <div className="text-xs text-balance text-muted-foreground">{n.group}</div>}
                     </div>
-                  </div>
-                </TableCell>
-                {/* Addresses live only here, never on the public page. */}
-                <TableCell>
-                  <Addresses list={n.addresses ?? []} />
-                </TableCell>
-                <TableCell>
-                  {/* Stacked and centred on one axis. The slot is as wide as
-                      the three-character 不公开, so a lone pill sits where it
-                      would above that one and every row lines up. */}
-                  <div className="flex w-fit min-w-14 flex-col items-center gap-1">
-                    <Badge variant={n.online ? "default" : "secondary"} className="font-normal">
+                  </TableCell>
+                  <TableCell role="cell" className="max-lg:col-span-full max-lg:row-start-2">
+                    <Addresses list={n.addresses ?? []} />
+                  </TableCell>
+                  <TableCell role="cell" className="text-xs whitespace-normal max-lg:col-span-4 max-lg:col-start-9 max-lg:row-start-1 max-lg:text-right">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className={`size-1.5 rounded-full ${n.online ? "bg-ok" : "bg-muted-foreground"}`} />
                       {n.online ? "在线" : "离线"}
-                    </Badge>
-                    {!n.public && <Badge variant="outline" className="font-normal">不公开</Badge>}
-                    {/* Under the badge, not inside it: the column is a tenth of
-                        the table and the three do not share one line. A slot of
-                        the pills' width that the text spills out of evenly, so a
-                        long duration does not widen the slot and move the
-                        pills off the axis the other rows share. */}
+                    </span>
+                    {!n.public && <div className="text-muted-foreground">不公开</div>}
                     {!n.online && n.last_seen_ago !== null && n.last_seen_ago >= 60 && (
-                      <div className="flex w-14 justify-center">
-                        <span className="tnum text-xs whitespace-nowrap text-muted-foreground">
-                          {uptime(n.last_seen_ago)}
-                        </span>
-                      </div>
+                      <div className="tnum text-muted-foreground">{uptime(n.last_seen_ago)}</div>
                     )}
-                  </div>
-                </TableCell>
-                {/* Counted by the node's own billing rule, as on the public
-                    page. Two unbreakable halves, so a narrow table moves the
-                    limit to a second line rather than splitting a figure. */}
-                <TableCell className="tnum text-sm whitespace-normal">
-                  <span className={`whitespace-nowrap ${trafficTone(n, warnAt)}`}>
-                    {bytes(n.month_used, undefined, n.traffic_base)}
-                  </span>{" "}
-                  <span className="whitespace-nowrap text-muted-foreground">
-                    / {n.traffic_limit > 0 ? bytes(n.traffic_limit, undefined, n.traffic_base) : FOREVER}
-                  </span>
-                  <div>
-                    <Button variant="ghost" size="sm" className="h-7 px-1.5 text-xs text-muted-foreground" onClick={() => setTrafficHistory(n)}>
-                      <History className="size-3.5" /> 历史
+                  </TableCell>
+                  <TableCell role="cell" className="tnum whitespace-normal max-lg:col-span-full">
+                    <button type="button" aria-label="历史" aria-describedby={`usage-${n.id}`} title="查看流量历史" onClick={() => setTrafficHistory(n)}
+                      className="group flex min-h-11 w-full items-center gap-2 rounded text-left text-[13px]">
+                      <span className="min-w-0 flex-1">
+                        <span id={`usage-${n.id}`} className="group-hover:underline">
+                          <span className={`whitespace-nowrap ${tone}`}>{bytes(n.month_used, undefined, n.traffic_base)}</span>{" "}
+                          <span className="whitespace-nowrap text-xs text-muted-foreground">/ {n.traffic_limit > 0 ? bytes(n.traffic_limit, undefined, n.traffic_base) : FOREVER}</span>
+                        </span>
+                        {n.traffic_limit > 0 && (
+                          <span className="mt-1.5 block h-1 overflow-hidden rounded-full bg-muted">
+                            <span className={`block h-full rounded-full bg-current ${tone}`} style={{ width: `${Math.min(100, n.month_used / n.traffic_limit * 100)}%` }} />
+                          </span>
+                        )}
+                      </span>
+                      <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                    </button>
+                  </TableCell>
+                  <TableCell role="cell" className="tnum whitespace-normal wrap-anywhere max-lg:col-span-4">
+                    {n.price > 0 ? money(n.price, n.currency) : "免费"}
+                    <div className="text-xs text-muted-foreground">{n.expires_at || FOREVER}</div>
+                  </TableCell>
+                  <TableCell role="cell" className="text-right whitespace-nowrap max-lg:col-span-8 max-lg:[&_button]:size-11 max-[360px]:[&_button]:size-10!">
+                    <Button variant="ghost" size="icon" disabled={!!refusal} onClick={() => setInstalling(n)} title="安装 Agent" aria-label="安装 Agent">
+                      <Download />
                     </Button>
-                  </div>
-                </TableCell>
-                <TableCell className="tnum text-sm">
-                  {n.price > 0 ? money(n.price, n.currency) : "免费"}
-                  <div className="text-xs text-muted-foreground xl:hidden">{n.expires_at || FOREVER}</div>
-                </TableCell>
-                <TableCell className="hidden text-sm xl:table-cell">{n.expires_at || FOREVER}</TableCell>
-                <TableCell className="text-right whitespace-nowrap">
-                  <Button variant="ghost" size="icon" disabled={!!refusal} onClick={() => setInstalling(n)} title="安装 Agent" aria-label="安装 Agent">
-                    <Download />
-                  </Button>
-                  <Button variant="ghost" size="icon" onClick={() => setEditing(n)} title="编辑节点" aria-label="编辑节点">
-                    <Pencil />
-                  </Button>
-                  <Button variant="ghost" size="icon" onClick={() => setBilling(n)} title="续费设置" aria-label="续费设置">
-                    <CalendarClock />
-                  </Button>
-                  <Button variant="ghost" size="icon" onClick={() => setDeleting(n)} title="删除节点" aria-label="删除节点">
-                    <Trash2 className="text-destructive" />
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
+                    <Button variant="ghost" size="icon" onClick={() => setEditing(n)} title="编辑节点" aria-label="编辑节点">
+                      <Pencil />
+                    </Button>
+                    <Button variant="ghost" size="icon" onClick={() => setBilling(n)} title="续费设置" aria-label="续费设置">
+                      <CalendarClock />
+                    </Button>
+                    <Button variant="ghost" size="icon" onClick={() => setDeleting(n)} title="删除节点" aria-label="删除节点">
+                      <Trash2 className="text-destructive" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              )
+            })}
             {nodes.length === 0 && (
               <TableRow>
-                <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
-                  还没有节点，右上角添加
+                <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
+                  还没有节点，请点击「添加节点」
                 </TableCell>
               </TableRow>
             )}
             {searching && nodes.length > 0 && !visible.length && (
               <TableRow>
-                <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
+                <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
                   没有匹配的节点
                 </TableCell>
               </TableRow>

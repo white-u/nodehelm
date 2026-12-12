@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { api, ApiError, type Node } from "@/lib/api"
+import { api, ApiError, inGroup, type Node } from "@/lib/api"
+import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { GroupFilter, useGroupFilter } from "@/features/nodes/NodeControls"
 import { Input } from "@/components/ui/input"
 import { ArrowLeft, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, SlidersHorizontal } from "lucide-react"
 import { ManagementDetail, NodeManagement, moduleIcons } from "./ServiceDetail"
@@ -57,15 +59,24 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
   const retrying = useRef(new Set<number>())
   const [chosenFilter, setFilter] = useState<"bound" | "unbound" | "all">()
   const [records, setRecords] = useState<Record<number, NodeStatus>>({})
-  const bound = nodes.filter(n => records[n.id]?.status?.bound).length
-  const loaded = nodes.every(n => records[n.id]?.status || records[n.id]?.error)
+  const [group, setGroup] = useGroupFilter(nodes)
+  const grouped = inGroup(nodes, group)
+  const bound = grouped.filter(n => records[n.id]?.status?.bound).length
+  const loaded = grouped.every(n => records[n.id]?.status || records[n.id]?.error)
   // With nothing bound yet, default to 全部 so 接入管理 is reachable.
-  const filter = chosenFilter ?? (nodes.length && loaded && !bound ? "all" : "bound")
-  const unbound = nodes.filter(n => records[n.id]?.status && !records[n.id]?.status?.bound).length
+  const filter = chosenFilter ?? (grouped.length && loaded && !bound ? "all" : "bound")
+  const unbound = grouped.filter(n => records[n.id]?.status && !records[n.id]?.status?.bound).length
   // Nodes not read yet, or unreadable, are listed under 全部 only.
   const matches = (n: Node, value = filter) => value === "all" || (value === "bound") === !!records[n.id]?.status?.bound && !!records[n.id]?.status
   // Until a node is chosen, the workspace shows the first one in the current list.
-  const node = nodes.some(n => n.id === selectedNode) ? selectedNode : (nodes.find(n => matches(n)) ?? nodes[0])?.id ?? 0
+  const selected = nodes.find(n => n.id === selectedNode)
+  // A live update can move the edited node out of its group. Keep its draft mounted.
+  if (selected && !grouped.includes(selected)) {
+    if (dirty || managedNode === selected.id) setGroup("all")
+    else setNode(0)
+  }
+  const node = (selected && grouped.includes(selected) ? selected : grouped.find(n => matches(n)))?.id ?? 0
+  if (!selectedNode && node && (dirty || managedNode === node)) setNode(node)
   const [enabled, setEnabled] = useState<boolean | null>(null)
   const [settingsError, setSettingsError] = useState("")
   const [enabling, setEnabling] = useState(false)
@@ -330,24 +341,44 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
     scrollToNode(id)
   }, [chosenFilter])
   const query = search.trim().toLocaleLowerCase()
-  const shown = nodes.filter(n => matches(n) && ((open && n.id === node) || n.id === managedNode || [n.name, n.group, ...(n.addresses ?? []).map(item => item.address), n.hostname].some(value => value?.toLocaleLowerCase().includes(query))))
-  const online = nodes.filter(n => records[n.id]?.status?.online && !records[n.id]?.error).length
+  const shown = grouped.filter(n => matches(n) && ((open && n.id === node) || n.id === managedNode || [n.name, n.group, ...(n.addresses ?? []).map(item => item.address), n.hostname].some(value => value?.toLocaleLowerCase().includes(query))))
+  const online = grouped.filter(n => records[n.id]?.status?.online && !records[n.id]?.error).length
   const record = records[node]
   const managementTarget = nodes.find(n => n.id === managedNode)
-  // Searching keeps an open card in place; choosing a list it isn't in moves selection to that list.
+  // Keep an open card during search. Switching groups may leave its workspace.
+  async function chooseGroup(value: string) {
+    const next = inGroup(nodes, value)
+    if (!next.some(n => n.id === node)) {
+      if (enrolling.current) {
+        toast.info("节点正在等待接入，请先收起接入面板再切换分组")
+        return
+      }
+      if (!await discard(dirty)) return
+      onDirtyChange(false)
+      setPmOpening(null)
+      setManagedNode(0)
+      setNode(0)
+    }
+    setGroup(value)
+  }
   async function chooseFilter(value: typeof filter) {
+    // A pending enrollment must stay mounted while switching status tabs.
+    if (enrolling.current) {
+      setFilter(value)
+      return
+    }
     const selectedTarget = nodes.find(n => n.id === node)
     if (open && selectedTarget && !matches(selectedTarget, value)) {
       if (!await discard(dirty)) return
       onDirtyChange(false); setPmOpening(null)
-      const next = nodes.find(n => matches(n, value))
+      const next = grouped.find(n => matches(n, value))
+      setNode(next?.id ?? 0)
       if (next) {
-        setNode(next.id)
         const nextStatus = records[next.id]?.status
         setManagedNode(nextStatus && !nextStatus.bound ? next.id : 0)
       }
     }
-    if (managementTarget && !enrolling.current && !matches(managementTarget, value)) setManagedNode(0)
+    if (managementTarget && !matches(managementTarget, value)) setManagedNode(0)
     setFilter(value)
   }
   async function openPm(port: number) {
@@ -453,11 +484,11 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
     {!nodes.length ? <p className="text-sm text-muted-foreground">请先在节点管理中添加监控节点。</p> : (
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start" data-testid="management-overview">
         {/* Left Master Node List */}
-        {(!sidebarCollapsed || !mobileDetailOpen) && (
-          <aside className={`${mobileDetailOpen ? "hidden lg:block" : "block"} ${sidebarCollapsed ? "lg:hidden" : "w-full lg:w-72 lg:shrink-0"} space-y-2.5`}>
+        {(!activeNodeObj || !sidebarCollapsed || !mobileDetailOpen) && (
+          <aside className={`${mobileDetailOpen && activeNodeObj ? "hidden lg:block" : "block"} ${sidebarCollapsed && activeNodeObj ? "lg:hidden" : "w-full lg:w-72 lg:shrink-0"} space-y-2.5`}>
             <div className="flex items-center justify-between px-0.5 text-xs">
-              <div><span className="font-semibold text-foreground">我的节点</span> <span className="tnum text-muted-foreground">{nodes.length}</span> <span className="text-muted-foreground">· {online} 台在线</span></div>
-              {!mobileDetailOpen && (
+              <div><span className="font-semibold text-foreground">我的节点</span> <span className="tnum text-muted-foreground">{grouped.length}</span> <span className="text-muted-foreground">· {online} 台在线</span></div>
+              {!mobileDetailOpen && activeNodeObj && (
                 <button type="button" onClick={() => setSidebarCollapsed(true)} className="hidden items-center gap-1 rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:inline-flex" title="收起节点栏">
                   <PanelLeftClose className="size-3.5" />收起
                 </button>
@@ -465,20 +496,23 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
             </div>
 
             <div role="group" aria-label="按接入状态筛选" className="grid grid-cols-3 gap-1 rounded-lg bg-muted/80 p-1 text-xs">
-              {([["bound", "已接入", bound], ["unbound", "未接入", unbound], ["all", "全部", nodes.length]] as const).map(([value, label, count]) => (
+              {([["bound", "已接入", bound], ["unbound", "未接入", unbound], ["all", "全部", grouped.length]] as const).map(([value, label, count]) => (
                 <button key={value} type="button" aria-pressed={filter === value} onClick={() => { void chooseFilter(value) }} className={`whitespace-nowrap rounded-md px-2 py-1.5 transition-all focus-visible:outline-2 focus-visible:outline-ring ${filter === value ? "bg-card font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}>
                   {label} <span className="tnum text-muted-foreground">{count}</span>
                 </button>
               ))}
             </div>
 
-            <div className="relative">
-              <Search aria-hidden="true" className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
-              <Input aria-label="搜索服务器" placeholder="搜索节点、分组或 IP" className="h-9 bg-card pl-9 text-sm" value={search} onChange={e => setSearch(e.target.value)} />
+            <div className="flex gap-2">
+              <div className="relative min-w-0 flex-1">
+                <Search aria-hidden="true" className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
+                <Input aria-label="搜索服务器" placeholder={nodes.some(n => n.group) ? "搜索节点或 IP" : "搜索节点、分组或 IP"} className="h-9 bg-card pl-9 text-sm" value={search} onChange={e => setSearch(e.target.value)} />
+              </div>
+              <GroupFilter nodes={nodes} value={group} onChange={value => void chooseGroup(value)} className="h-9 w-28 shrink-0 bg-card" />
             </div>
 
             {!shown.length ? (
-              <p className="rounded-xl border border-border/70 bg-card p-4 text-center text-xs text-muted-foreground">{query ? "没有匹配的服务器。" : !loaded ? "正在读取节点状态…" : filter === "bound" ? "没有已接入的节点。" : "没有未接入的节点。"}</p>
+              <p className="rounded-xl border border-border/70 bg-card p-4 text-center text-xs text-muted-foreground">{!grouped.length ? "该分组暂无节点。" : query ? "没有匹配的服务器。" : !loaded ? "正在读取节点状态…" : filter === "bound" ? "没有已接入的节点。" : "没有未接入的节点。"}</p>
             ) : (
               <div className="space-y-1.5">
                 {shown.map(n => {
@@ -522,7 +556,7 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
                     <ArrowLeft className="size-3.5" />节点
                   </Button>
                   {sidebarCollapsed && (
-                    <div className="hidden items-center gap-2 lg:flex">
+                    <div className="hidden min-w-0 items-center gap-2 lg:flex">
                       <Button type="button" variant="outline" size="sm" onClick={() => setSidebarCollapsed(false)}>
                         <PanelLeftOpen className="size-3.5" />节点栏
                       </Button>
@@ -530,21 +564,21 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
                         aria-label="切换节点"
                         value={node}
                         onChange={event => { void select(Number(event.target.value), module, false) }}
-                        className="h-8 rounded-md border border-input bg-background px-2.5 text-sm font-medium shadow-xs"
+                        className="h-8 min-w-0 max-w-full truncate rounded-md border border-input bg-background px-2.5 text-sm font-medium shadow-xs"
                       >
-                        {nodes.map(n => <option key={n.id} value={n.id}>{n.name} ({n.addresses?.[0]?.address || n.hostname || `#${n.id}`})</option>)}
+                        {grouped.map(n => <option key={n.id} value={n.id}>{n.name} ({n.addresses?.[0]?.address || n.hostname || `#${n.id}`})</option>)}
                       </select>
                     </div>
                   )}
-                  <div className={`flex items-center gap-2 ${sidebarCollapsed ? "lg:hidden" : ""}`}>
+                  <div className={`flex min-w-0 items-center gap-2 ${sidebarCollapsed ? "lg:hidden" : ""}`}>
                     <span aria-hidden="true" className={`size-2.5 shrink-0 rounded-full ${activeRecord?.error ? "bg-destructive" : !activeStatus ? "bg-muted-foreground/30" : !activeStatus.bound ? "bg-amber-500" : activeStatus.online ? "bg-emerald-500" : "bg-muted-foreground/40"}`} />
                     <h2 className="truncate text-base font-semibold tracking-tight">{activeNodeObj.name}</h2>
-                    <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${activeRecord?.error ? "bg-destructive/10 text-destructive" : !activeStatus ? "bg-muted text-muted-foreground" : !activeStatus.bound ? "bg-amber-500/12 text-amber-700 dark:text-amber-300" : activeStatus.online ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-muted text-muted-foreground"}`}>
+                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${activeRecord?.error ? "bg-destructive/10 text-destructive" : !activeStatus ? "bg-muted text-muted-foreground" : !activeStatus.bound ? "bg-amber-500/12 text-amber-700 dark:text-amber-300" : activeStatus.online ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-muted text-muted-foreground"}`}>
                       {activeRecord?.error ? "读取失败" : !activeStatus ? "读取中" : !activeStatus.bound ? "未绑定" : activeStatus.online ? "在线已接入" : "离线"}
                     </span>
                     {activeWorking && <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-xs text-destructive">{activeWorking}</span>}
                   </div>
-                  <span className="rounded-full bg-muted/70 px-2.5 py-0.5 font-mono text-xs tnum text-muted-foreground">
+                  <span className="max-w-full truncate rounded-full bg-muted/70 px-2.5 py-0.5 font-mono text-xs tnum text-muted-foreground">
                     {[activeNodeObj.group, activeNodeObj.addresses?.[0]?.address || activeNodeObj.hostname].filter(Boolean).join(" · ") || `节点 #${activeNodeObj.id}`}
                   </span>
                 </div>

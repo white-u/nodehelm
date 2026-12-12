@@ -136,6 +136,14 @@ try {
       await history.getByText(`已记录合计（${label}）：${amount}`).waitFor()
       assert.equal(await todayRow.getByRole('cell',{name:amount}).count(),2)
     }
+    await historyPage.setViewportSize({width:320,height:720})
+    await todayRow.waitFor()
+    assert(await history.evaluate(el=>el.scrollWidth<=el.clientWidth),'mobile traffic dialog fits')
+    await historyPage.keyboard.press('Escape')
+    await history.waitFor({state:'detached'})
+    const mobileRow=historyPage.getByRole('row').filter({hasText:billing.name})
+    await mobileRow.getByRole('button',{name:'历史',exact:true}).click()
+    await history.getByText('已记录合计（双向合计）：1.25 GB').waitFor()
   } finally {
     await historyPage.close()
   }

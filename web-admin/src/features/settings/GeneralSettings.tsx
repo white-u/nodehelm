@@ -119,7 +119,7 @@ export function SettingsTab({ onSaved }: { onSaved: () => void }) {
 
   return (
     <div className="space-y-4">
-      <Card className="gap-4 p-5">
+      <Card className="gap-4 p-4 sm:p-5">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="站点名称">
             <Input value={String(s.site_name ?? "")} onChange={(e) => set("site_name", e.target.value)} placeholder="Monitor" />

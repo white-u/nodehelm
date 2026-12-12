@@ -265,7 +265,7 @@ function PingByNode({ kind, nodes, tasks, reload }: { kind: Kind; nodes: Node[];
         <NodeSearch className="min-w-0 flex-1 sm:w-64 sm:flex-none" value={query} onChange={setQuery} />
         <GroupFilter nodes={nodes} value={group} onChange={setGroup} className="w-32" />
       </div>
-      <Card className="overflow-x-auto p-0">
+      <Card className="overflow-hidden p-0">
         <Table>
           <TableHeader>
             <TableRow>
@@ -281,7 +281,7 @@ function PingByNode({ kind, nodes, tasks, reload }: { kind: Kind; nodes: Node[];
               return (
                 <TableRow key={n.id}>
                   <TableCell className="whitespace-normal">
-                    <div className="font-medium text-balance break-keep">{nameText(n.name)}</div>
+                    <div className="font-medium wrap-anywhere">{nameText(n.name)}</div>
                     {n.group && <div className="text-xs text-balance text-muted-foreground">{n.group}</div>}
                   </TableCell>
                   {/* max-w-0 lets the cell take what is left and no more, so a
@@ -365,14 +365,14 @@ export function Ping({ nodes, kind = PING }: { nodes: Node[]; kind?: Kind }) {
   if (!tasks) return null
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <div role="group" aria-label="视图" className="inline-flex rounded-lg bg-muted p-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div role="group" aria-label="视图" className="inline-flex rounded-lg bg-muted p-1">
           {(["task", "node"] as const).map((v) => (
             <button
               key={v}
               aria-pressed={view === v}
               onClick={() => setView(v)}
-              className={`rounded-md px-3 py-1 text-sm transition-colors ${view === v ? "bg-card font-medium shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+              className={`rounded-md px-2.5 py-1.5 text-sm transition-colors sm:px-3 ${view === v ? "bg-card font-medium shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
             >
               {v === "task" ? `按${kind.noun}` : "按节点"}
             </button>
@@ -383,9 +383,9 @@ export function Ping({ nodes, kind = PING }: { nodes: Node[]; kind?: Kind }) {
         </Button>
       </div>
 
-      {view === "node" ? <PingByNode kind={kind} nodes={nodes} tasks={tasks} reload={load} /> : <Card className="overflow-x-auto p-0">
-        <Table>
-          <TableHeader>
+      {view === "node" ? <PingByNode kind={kind} nodes={nodes} tasks={tasks} reload={load} /> : <Card className="overflow-hidden p-0">
+        <Table className="max-md:block max-md:[&_tbody]:block">
+          <TableHeader className="max-md:sr-only">
             <TableRow>
               <TableHead className="w-[22%]">名称</TableHead>
               <TableHead className="w-[34%]">目标</TableHead>
@@ -395,29 +395,35 @@ export function Ping({ nodes, kind = PING }: { nodes: Node[]; kind?: Kind }) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {drag.order.map((t) => (
-              <TableRow key={t.id} {...drag.row(t.id)}>
-                <TableCell className="font-medium">
-                  <div className="flex items-center gap-2">
-                    <DragHandle {...drag.handle(t.id)} name={t.name} />
-                    {t.name}
-                  </div>
-                </TableCell>
-                <TableCell className="tnum text-sm">{t.target}</TableCell>
-                <TableCell className="tnum text-sm whitespace-nowrap">{every(kind, t)}</TableCell>
-                <TableCell className="text-sm whitespace-nowrap text-muted-foreground">
-                  {t.nodes.length > 0 && t.nodes.length === nodes.length ? "全部" : `${t.nodes.length} 个`}
-                  {t.auto_join && <Badge variant="outline" className="ml-2 font-normal">自动加入</Badge>}
-                  {kind.notify && t.notify && <Badge variant="outline" className="ml-2 font-normal">通知</Badge>}
-                </TableCell>
-                <TableCell className="text-right whitespace-nowrap">
-                  <Button variant="ghost" size="icon" onClick={() => setEditing(t)} title={`编辑${kind.noun}`} aria-label={`编辑${kind.noun}`}><Pencil /></Button>
-                  <Button variant="ghost" size="icon" onClick={() => setDeleting(t)} title={`删除${kind.noun}`} aria-label={`删除${kind.noun}`}>
-                    <Trash2 className="text-destructive" />
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
+            {drag.order.map((t) => {
+              const row = drag.row(t.id)
+              return (
+                <TableRow key={t.id} {...row}
+                  className={`${row.className} max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:items-center max-md:gap-y-1 max-md:p-3 max-md:[&>td]:p-0`}
+                >
+                  <TableCell className="font-semibold whitespace-normal wrap-anywhere">
+                    <div className="flex items-center gap-2">
+                      <DragHandle {...drag.handle(t.id)} name={t.name} />
+                      {t.name}
+                    </div>
+                  </TableCell>
+                  <TableCell className="tnum text-sm whitespace-normal wrap-anywhere max-md:col-span-2 max-md:row-start-2 max-md:text-muted-foreground">{t.target}</TableCell>
+                  <TableCell className="tnum text-sm whitespace-nowrap max-md:col-start-2 max-md:row-start-3 max-md:text-right max-md:text-xs"><span className="md:hidden">间隔 </span>{every(kind, t)}</TableCell>
+                  <TableCell className="text-sm whitespace-normal text-muted-foreground max-md:text-xs">
+                    {t.nodes.length > 0 && t.nodes.length === nodes.length ? "全部" : `${t.nodes.length} 个`}
+                    <span className="md:hidden">节点</span>
+                    {t.auto_join && <Badge variant="outline" className="ml-2 font-normal">自动加入</Badge>}
+                    {kind.notify && t.notify && <Badge variant="outline" className="ml-2 font-normal">通知</Badge>}
+                  </TableCell>
+                  <TableCell className="text-right whitespace-nowrap max-md:col-start-2 max-md:row-start-1 max-md:[&_button]:size-11">
+                    <Button variant="ghost" size="icon" onClick={() => setEditing(t)} title={`编辑${kind.noun}`} aria-label={`编辑${kind.noun}`}><Pencil /></Button>
+                    <Button variant="ghost" size="icon" onClick={() => setDeleting(t)} title={`删除${kind.noun}`} aria-label={`删除${kind.noun}`}>
+                      <Trash2 className="text-destructive" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              )
+            })}
             {tasks.length === 0 && (
               <TableRow>
                 <TableCell colSpan={5} className="py-10 text-center text-sm text-muted-foreground">
