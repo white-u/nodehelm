@@ -9,9 +9,9 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Field } from "@/features/shared/controls"
 import { type Node } from "@/lib/api"
-import { TONE } from "./LinkCanvas"
+import { HopMetrics } from "./LinkCanvas"
 import {
-  edgeNotices, handshake, latencyText, measurementName, MODULES, usesAlternateMeasurer, validTcpPort,
+  edgeNotices, measuredForEntry, measurementName, MODULES, usesAlternateMeasurer, validTcpPort,
   type LinkEdge, type LinkNode,
 } from "./linkLayout"
 
@@ -170,11 +170,11 @@ export function AddEdgePanel({ value, monitored, externals, services, onChange, 
 /** What a start hop can be read from: the nodes running its monitor. */
 const START_MEASURER = "该节点测到的延迟代表这个地区到终点的延迟。终点只放行白名单时，可选同地区、同服务商的节点代测。"
 
-export function EdgePanel({ edges, nodes, monitored, candidates, editing, draft, setDraft, onClose }: {
+export function EdgePanel({ edges, nodes, monitored, graph, editing, draft, setDraft, onClose }: {
   edges: LinkEdge[]
   nodes: LinkNode[]
   monitored: Node[]
-  candidates: StartOption[]
+  graph: LinkGraph
   editing: boolean
   draft: Layout
   setDraft: (d: Layout) => void
@@ -188,7 +188,7 @@ export function EdgePanel({ edges, nodes, monitored, candidates, editing, draft,
   const services = nodes.find((n) => n.key === edge.to)?.services.filter((service) => service.running === true) ?? []
   // A start hop is read from any node running its monitor; the entry itself needs no record.
   const task = edge.ping?.task, entry = Number(edge.to.slice(2))
-  const runs = edge.ping ? candidates.find((c) => c.id === task)?.nodes ?? [] : []
+  const runs = edge.ping ? graph.candidates.find((c) => c.id === task)?.nodes ?? [] : []
   const others = draft.start_hops.filter((h) => !(h.task === task && h.node === entry))
   const measureStart = (measurer: number) => setDraft({
     ...draft,
@@ -229,16 +229,15 @@ export function EdgePanel({ edges, nodes, monitored, candidates, editing, draft,
           </Button>
         </div>
       )}
-      {edges.map((e) => <HopFacts key={e.key} edge={e} nodes={nodes} monitored={monitored} titled={edges.length > 1} />)}
+      {edges.map((e) => <HopFacts key={e.key} graph={graph} edge={e} nodes={nodes} monitored={monitored} titled={edges.length > 1} />)}
     </div>
   )
 }
 
-function HopFacts({ edge, nodes, monitored, titled }: { edge: LinkEdge; nodes: LinkNode[]; monitored: Node[]; titled: boolean }) {
+function HopFacts({ graph, edge, nodes, monitored, titled }: { graph: LinkGraph; edge: LinkEdge; nodes: LinkNode[]; monitored: Node[]; titled: boolean }) {
   const measurement = monitored.find((n) => n.id === edge.measurer) ?? nodes.find((n) => n.id === edge.measurer)
   const measurerOnline = edge.measurer_online ?? measurement?.online
   const delegated = usesAlternateMeasurer(edge)
-  const status = handshake(edge, measurement)
   return (
     <div className={titled ? "space-y-3 border-t pt-3" : "space-y-4"}>
       {titled && <h4 className="text-sm font-medium tnum">{edge.auto ? `监听 ${edge.listen} → ${edge.port}` : `目标端口 ${edge.port}`}</h4>}
@@ -248,14 +247,9 @@ function HopFacts({ edge, nodes, monitored, titled }: { edge: LinkEdge; nodes: L
         <dt className="text-muted-foreground">目标</dt><dd className="tnum break-all">{edge.target || "—"}</dd>
         {edge.service && <><dt className="text-muted-foreground">目标服务</dt><dd>{edge.service}</dd></>}
         <dt className="text-muted-foreground">测量节点</dt>
-        <dd className="wrap-anywhere">{measurementName(edge, measurement)}{delegated && "（代测）"}</dd>
-        {!edge.pending && <>
-          <dt className="text-muted-foreground">测量结果</dt><dd className={TONE[status.state]}>{status.text}</dd>
-          <dt className="text-muted-foreground">延迟中位数</dt>
-          <dd className="tnum">{latencyText(edge)}{edge.baseline !== null && <span className="text-muted-foreground">（平时 {edge.baseline} ms）</span>}</dd>
-          <dt className="text-muted-foreground">握手失败率</dt><dd className="tnum">{edge.loss === null ? "—" : `${edge.loss}%`}</dd>
-        </>}
+        <dd className="wrap-anywhere">{measurementName(edge, measurement)}{(delegated || measuredForEntry(edge)) && "（代测）"}</dd>
       </dl>
+      {!edge.pending && <HopMetrics graph={graph} edge={edge} source={measurement} />}
       {delegated && !edge.pending && <p className="text-xs text-muted-foreground">实际起点的 TCP 可达性待确认。</p>}
       {edgeNotices(edge).map((notice) => <p key={notice} className="rounded-md bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">{notice}</p>)}
       {edge.pending && (

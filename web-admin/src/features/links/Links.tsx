@@ -465,7 +465,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
     </div>
   ) : selectedEdge ? (
     <EdgePanel edges={editing ? [selectedEdge] : bundleOf(view.edges, selectedEdge.key)} nodes={view.nodes} monitored={availableNodes}
-      candidates={graph.candidates} editing={editing} draft={draft ?? graph.layout} setDraft={setDraft} onClose={() => setSelected(null)} />
+      graph={graph} editing={editing} draft={draft ?? graph.layout} setDraft={setDraft} onClose={() => setSelected(null)} />
   ) : selectedNode ? (
     <NodePanel node={selectedNode} editing={editing} draft={draft ?? graph.layout} setDraft={setDraft}
       onClose={() => setSelected(null)} onSelect={setSelected} onConnectFrom={editing && availableNodes.length > 0 ? beginEdge : undefined} />
@@ -482,6 +482,12 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
     <Button asChild variant="outline"><a href="/admin/nodes">前往节点页</a></Button>
   )
 
+  function selectLink(key: string | null) {
+    setListing(null)
+    setSelected(key)
+    if (key) requestAnimationFrame(() => detail.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }))
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -490,8 +496,8 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
             {view.nodes.length > 0 ? "拖动卡片调整位置；从卡片右侧圆点拖到另一张卡片连线。" : "添加连线或外部节点开始绘制拓扑。"}
           </p>
         ) : (
-          <div title={`每段由测量节点做 TCP 握手，每 ${graph.interval} 秒一次，取近 ${graph.window / 60} 分钟中位数`}>
-            {graph.nodes.length > 0 && <Stats edges={view.edges} paths={paths} />}
+          <div>
+            {graph.nodes.length > 0 && <Stats edges={view.edges} paths={paths} selected={selected} onSelect={selectLink} />}
           </div>
         )}
         <div className="flex flex-wrap gap-2">
@@ -606,7 +612,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
           </div>
         ) : (
           <div className="min-w-0 flex-1">
-            <Canvas
+            <Canvas routes={paths}
               nodes={view.nodes}
               edges={view.edges}
               positions={view.positions}
@@ -615,11 +621,7 @@ export function Links({ nodes: monitored, registerLeaveGuard }: {
               showAddress
               editing={canvasEditing}
               selected={selected}
-              onSelect={editorBusy || formOpen ? undefined : (key) => {
-                setListing(null)
-                setSelected(key)
-                if (key) requestAnimationFrame(() => detail.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }))
-              }}
+              onSelect={editorBusy || formOpen ? undefined : selectLink}
               onMove={canvasEditing ? (placed) => setDraft((current) => current && ({ ...current, positions: { ...current.positions, ...placed } })) : undefined}
               onConnect={canvasEditing ? beginEdge : undefined}
             />

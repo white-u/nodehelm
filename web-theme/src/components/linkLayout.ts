@@ -153,8 +153,8 @@ export function validTcpPort(port: number) {
   return Number.isInteger(port) && port >= 1 && port <= 65535
 }
 
-export function awaitingMeasurer(e: Pick<LinkEdge, "probe" | "state" | "last">, online: boolean | undefined) {
-  return online === false && e.probe !== null && e.state === "unknown" && e.last === null
+export function awaitingMeasurer(e: Pick<LinkEdge, "probe" | "ping" | "state" | "last">, online: boolean | undefined) {
+  return online === false && (e.probe !== null || !!e.ping) && e.state === "unknown" && e.last === null
 }
 
 export type MeasuringNode = { id?: number; name: string; online?: boolean }
@@ -165,6 +165,13 @@ export function usesAlternateMeasurer(e: LinkEdge) {
 /** A start hop read from another node's measurement, such as one in the entry's data centre. */
 export function measuredForEntry(e: LinkEdge) {
   return !!e.ping && e.to !== `n:${e.measurer}`
+}
+
+/** Link probes and latency monitors use the same minimum window (see watch::status). */
+export function sampling(e: LinkEdge, graph: { interval: number; window: number }) {
+  const interval = e.ping?.interval ?? graph.interval
+  const seconds = Math.max(graph.window, interval * 5)
+  return { interval, window: seconds % 60 ? `${seconds} 秒` : `${seconds / 60} 分钟` }
 }
 
 export function measurementName(e: LinkEdge, source?: MeasuringNode) {
@@ -334,7 +341,12 @@ export function chains(edges: LinkEdge[]) {
   }
   // A hand-added hop can lead to a realm rule and is never a forwarding rule itself.
   const next = (edge: LinkEdge) => canFollowForward(edge) ? forwards.get(endpoint(edge.to, edge.port)) : undefined
-  const incoming = new Set(edges.map(next))
+  const starts = edges.filter((e) => e.ping)
+  const led = new Set(starts.map((e) => e.to))
+  const hops = edges.filter((e) => !e.ping)
+  // A selected relay also starts routes, even when upstream rules reach the
+  // same ports. Keep local port handoffs inside their existing route.
+  const incoming = new Set(hops.filter((e) => !led.has(e.to) || e.from === e.to).map(next))
   const covered = new Set<LinkEdge>()
   const found: LinkEdge[][] = []
   function walk(first: LinkEdge) {
@@ -347,14 +359,11 @@ export function chains(edges: LinkEdge[]) {
     }
     found.push(path)
   }
-  const hops = edges.filter((e) => !e.ping)
   for (const edge of hops) if (!incoming.has(edge)) walk(edge)
   // A closed loop has no entry. Show it once so its failure is visible.
   for (const edge of hops) if (!covered.has(edge)) walk(edge)
   // A start reaches its entry, then goes on along every route from there,
   // which it replaces in the list.
-  const starts = edges.filter((e) => e.ping)
-  const led = new Set(starts.map((e) => e.to))
   const started = starts.flatMap((start) => {
     const onward = found.filter((path) => path[0].from === start.to)
     return onward.length ? onward.map((path) => [start, ...path]) : [[start]]
@@ -380,7 +389,11 @@ export function bundles(edges: LinkEdge[]) {
 }
 
 export function bundleOf(edges: LinkEdge[], key: string) {
-  return bundles(edges).find((group) => group.some((e) => e.key === key)) ?? []
+  const group = bundles(edges).find((items) => items.some((e) => e.key === key)) ?? []
+  // Keep the chosen port first in the details.
+  const index = group.findIndex((e) => e.key === key)
+  if (index > 0) group.unshift(...group.splice(index, 1))
+  return group
 }
 
 export const RANK: Record<LinkState, number> = { ok: 0, unknown: 1, high: 2, down: 3 }
@@ -425,15 +438,8 @@ export function totalOf(path: LinkEdge[]): { text: string; state: LinkState; ms:
   return { text: `≈ ${ms} ms`, state: states.includes("high") ? "high" : "ok", ms }
 }
 
-type LinkRoute = { d: string; label: [number, number]; length: number }
+type LinkRoute = { d: string; label: [number, number] }
 type Point = [number, number]
-
-/** A small stable number for a key. */
-export function hash(key: string) {
-  let h = 0
-  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0
-  return h
-}
 
 /** A hop from a start card. */
 const fromStart = (e: LinkEdge) => e.from.startsWith("l:")
@@ -742,21 +748,20 @@ export function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: nu
       .filter(([c, d]) => c[0] > Math.min(a[0], b[0]) + 14 && c[0] < Math.max(a[0], b[0]) - 14
         && Math.min(c[1], d[1]) < a[1] - 2 && Math.max(c[1], d[1]) > a[1] + 2)
       .map(([c]): Point => [c[0], a[1]])))
-    const length = segments[i].reduce((sum, [a, b]) => sum + Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]), 0)
-    return { e, points, d: polyline(points, 10, hops), label: label.get(e.key)!, length }
+    return { e, points, d: polyline(points, 10, hops), label: label.get(e.key)! }
   })
   return { paths, right: reach, bottom: cardsBottom + LANE * lanes }
 }
 
 
 /** The lines to draw, each the worst of the hops it stands for, and the grid sized to the room. */
-export function measure(edges: LinkEdge[], placed: Map<string, Cell>, room: number, editing: boolean) {
+export function measure(edges: LinkEdge[], placed: Map<string, Cell>, room: number, editing: boolean, preferred?: ReadonlySet<string>) {
   const columns = Math.max(1, ...[...placed.values()].map((cell) => cell.c + 1)) + (editing ? 1 : 0)
   const rows = Math.max(1, ...[...placed.values()].map((cell) => cell.r + 1)) + (editing ? 1 : 0)
   // Viewing, parallel hops share a line; editing keeps each one to pick.
   const groups = editing ? edges.map((e) => [e]) : bundles(edges)
-  // A line keeps its first hop's key as states change; it shows the worst hop.
-  const drawn = groups.map((group) => ({ ...lead(group), key: group[0].key }))
+  // A bundled line opens the port it displays. Default to the worst hop.
+  const drawn = groups.map((group) => group.find((e) => preferred?.has(e.key)) ?? lead(group))
   const members = new Map(drawn.map((e, i) => [e.key, groups[i]]))
   const labelSize = (e: LinkEdge) => labelWidth(e, members.get(e.key)!)
   // Narrowed to the room, and past that drawn smaller, down to a readable size; then it scrolls.

@@ -201,8 +201,8 @@ try {
   await page.getByRole('region', {name:'拓扑详情'}).getByText('等待测量节点上线', {exact:true}).waitFor()
   assert.equal(await page.getByText('TCP 延迟历史').count(), 0, 'hop details carry no history chart')
   await page.reload()
-  await page.locator('[data-card]').getByText(nodes[0].name, {exact: true}).waitFor()
-  await page.locator('[data-card]').getByText('测试落地', {exact: true}).waitFor()
+  await page.getByRole('region', {name:'链路拓扑'}).getByText(nodes[0].name, {exact: true}).waitFor()
+  await page.getByRole('region', {name:'链路拓扑'}).getByText('测试落地', {exact: true}).waitFor()
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), true, 'the topology scrolls inside its canvas')
   await page.setViewportSize({width:1280,height:900})
   await page.getByRole('button', {name:'编辑拓扑'}).click()
@@ -341,10 +341,26 @@ try {
     ...edge, key:'m:return', from:edge.to, to:edge.from, port:2200, target:'192.0.2.91:2200',
     probe:edge.probe+3, state:'down', last:25, latency:25, loss:60, measurer_online:true,
   }
+  const region = {key:'l:7', kind:'origin', name:'地区起点', country:'', label:'', address:'', services:[]}
+  const firstHop = {
+    ...edge, key:'p:7:'+relay.id, from:region.key, to:relay.key, name:region.name, port:0,
+    probe:null, ping:{task:7, interval:120, linked:true}, measurer_online:false,
+  }
   await page.route('**/api/links', route => route.fulfill({
-    json:{...links, nodes:[...links.nodes, relay, rawTarget], edges:[...links.edges, reverse, entry, realm]},
+    json:{...links, nodes:[...links.nodes, relay, rawTarget, region], edges:[...links.edges, reverse, entry, realm, firstHop]},
   }))
   const details = page.getByRole('region', {name:'拓扑详情'})
+  async function checkRegionHop() {
+    const label = page.getByRole('region', {name:'链路拓扑'}).getByRole('button', {name:/地区起点 → 测试中转 · 延迟监控/})
+    await label.click()
+    await details.getByText(`${nodes[0].name}（代测）`, {exact:true}).waitFor()
+    await details.getByText('等待测量节点上线', {exact:true}).waitFor()
+    await details.getByText('测量信息', {exact:true}).click()
+    await details.getByText('120 秒', {exact:true}).waitFor()
+    await details.getByText('10 分钟', {exact:true}).waitFor()
+    assert.equal(await details.getByText('实际起点的 TCP 可达性待确认。').count(), 0)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  }
   async function pickFailedHop() {
     // The topology is the overview; a hop on it opens its own details.
     const failed = page.getByRole('region', {name:'链路拓扑'}).getByRole('button', {name:/realm 转发 · 监听 8080 · 目标端口 443 ·/})
@@ -352,6 +368,9 @@ try {
     assert.equal(await failed.getAttribute('aria-pressed'), 'true')
     await page.getByRole('heading', {name:`${relay.name} → ${rawHost}`,exact:true}).waitFor()
     await details.getByText('TCP 握手全部失败').first().waitFor()
+    await details.getByText('测量信息', {exact:true}).click()
+    await details.getByText('20 秒', {exact:true}).waitFor()
+    await details.getByText('5 分钟', {exact:true}).waitFor()
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'details fit a narrow viewport')
   }
   async function checkDelegatedHop() {
@@ -369,8 +388,21 @@ try {
   }
   await page.setViewportSize({width:390,height:844})
   await page.reload()
+  await page.getByRole('combobox', {name:'选择线路'}).waitFor()
+  await checkRegionHop()
   await pickFailedHop()
+  await page.getByRole('combobox', {name:'选择线路'}).selectOption({index:1})
+  await details.waitFor({state:'hidden'})
+  await page.getByRole('button', {name:'完整拓扑',exact:true}).click()
+  await topology.locator('[data-card]').first().waitFor()
+  await page.getByRole('button', {name:'按线路查看'}).click()
+  await page.getByRole('button', {name:'1 段异常',exact:true}).click()
+  await details.getByText('TCP 握手全部失败').first().waitFor()
   await page.setViewportSize({width:1280,height:900})
+  await topology.getByRole('button', {name:'地区起点',exact:true}).click()
+  const routeButton = page.getByRole('region', {name:'关联线路'}).getByRole('button', {name:/第 2 跳异常/})
+  await routeButton.click()
+  assert.equal(await routeButton.getAttribute('aria-pressed'), 'true')
   for (const port of [2222, 2200]) {
     const label = page.getByRole('region', {name:'链路拓扑'}).getByRole('button', {name:new RegExp('手动测量 · 目标端口 ' + port + ' ·')})
     await label.click()
@@ -393,6 +425,7 @@ try {
   await page.getByRole('button', {name:'取消',exact:true}).click()
   await page.setViewportSize({width:390,height:844})
   await page.goto(base + '/links')
+  await checkRegionHop()
   await pickFailedHop()
   await page.setViewportSize({width:1280,height:900})
   const landingCard = page.getByRole('region', {name:'链路拓扑'}).getByRole('button', {name:'测试落地', exact:true})

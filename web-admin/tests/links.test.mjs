@@ -20,7 +20,7 @@ const vite = await createServer({
 })
 
 try {
-  const { autoPositions, awaitingMeasurer, bundleOf, bundles, drawnNodes, CARD_H, CARD_W, cellAt, chains, COL, gridCells, PAD, ROW, handshake, latencyText, through, totalOf, usesAlternateMeasurer, validTcpPort } =
+  const { autoPositions, awaitingMeasurer, bundleOf, bundles, drawnNodes, CARD_H, CARD_W, cellAt, chains, COL, gridCells, PAD, ROW, handshake, latencyText, sampling, through, totalOf, usesAlternateMeasurer, validTcpPort } =
     await vite.ssrLoadModule("/src/features/links/linkLayout.ts")
   const { Canvas, Stats } = await vite.ssrLoadModule("/src/features/links/LinkCanvas.tsx")
   for (const port of [1, 443, 65535]) assert.equal(validTcpPort(port), true)
@@ -77,7 +77,7 @@ try {
   assert.deepEqual(totalOf([entry, { ...anotherEntry, state: "high" }]), { text: "≈ 40 ms", state: "high", ms: 40 })
 
   const stats = renderToStaticMarkup(createElement(Stats, { edges: [disabled], paths: [[disabled]] })).replace(/<[^>]+>/g, "")
-  assert.match(stats, /0\/1 条链路正常/)
+  assert.match(stats, /0 \/ 1 条链路正常/)
   assert.doesNotMatch(stats, /估算均值/)
   assert.match(stats, /1 段异常/)
 
@@ -136,12 +136,12 @@ try {
   assert.match(hopDetails(thirdParty), /入口 代测 · TCP 握手失败率偏高 · 中位 20 ms · 握手失败 60% · 实际链路待确认/)
   assert.deepEqual(totalOf([thirdParty]), { text: "—", state: "unknown", ms: null })
   const indirectCanvas = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, edges: [thirdParty] }))
-  assert.match(indirectCanvas, /stroke="#475569"/)
+  assert.match(indirectCanvas, /stroke="color-mix\(in srgb, var\(--muted-foreground\) 78%, transparent\)"/)
   assert.match(indirectCanvas, />代测</)
   assert.doesNotMatch(indirectCanvas, />20 ms</, "the alternate node's latency is not drawn on the configured hop")
   const indirect = { ...lastHop, measurer: 1, state: "down", latency: null }
   const indirectStats = renderToStaticMarkup(createElement(Stats, { edges: [indirect], paths: [[indirect]] })).replace(/<[^>]+>/g, "")
-  assert.match(indirectStats, /0 段异常/)
+  assert.doesNotMatch(indirectStats, /段异常/)
   assert.match(indirectStats, /1 段待确认/)
   const offline = { ...lastHop, state: "unknown", latency: null, last: null, probe: 2, measurer_online: false }
   assert.match(hopDetails(offline), /等待测量节点上线/)
@@ -194,7 +194,11 @@ try {
   assert.match(viewed, />×2</)
   const fanned = [hop("b1", "n:2", "n:3", 777, 6661), hop("b2", "n:2", "n:4", 888, 6662)]
   assert.equal(bundles(fanned).length, 2, "hops to different nodes stay separate lines")
-  assert.equal(bundleOf(bidirectional, "reverse2").length, 2)
+  assert.deepEqual(bundleOf(bidirectional, "reverse2").map((e) => e.port), [65535, 443])
+  const focusedReturn = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: pair, positions, edges: bidirectional, selected: "reverse" }))
+  assert.match(viewed, />890 ms</)
+  assert.doesNotMatch(focusedReturn, />890 ms</, "the chosen port replaces the slowest port on the shared line")
+  assert.match(focusedReturn, />×2</)
   const ignoredHop = hop("gone", "n:2", "n:3", 443, 6663)
   const kept = drawnNodes([...pair, { ...pair[0], key: "n:3", id: 3 }, { ...pair[0], key: "x:site", kind: "external" }], [forward], [ignoredHop, { ...ignoredHop, to: "x:site" }])
   assert.deepEqual(kept.map((n) => n.key), ["n:1", "n:2", "x:site"], "a card left with only ignored hops is not drawn; an external stays")
@@ -264,6 +268,29 @@ try {
   const seen = [card("l:7", "广州移动", "origin"), card("l:8", "北京联通", "origin"), card("n:1", "入口", "node"), card("n:2", "出口"), card("n:3", "落地"), card("n:4", "备用落地")]
   const start = (task, latency) => ({ ...hop(`p:${task}:1`, `l:${task}`, "n:1", 0), auto: false, measurer: 1, ping: { task, interval: 60 }, latency })
   const route = [hop("a1", "n:1", "n:2", 2000, 1000), hop("a2", "n:2", "n:3", 443, 2000), hop("b1", "n:1", "n:4", 443, 1001)]
+  // A manually attached start may enter an existing route at its relay.
+  const viaRelay = { ...start(9, 30), key: "p:9:2", to: "n:2", measurer: 2, probe: null, ping: { task: 9, interval: 125, linked: true } }
+  const cadence = { interval: 20, window: 300 }
+  assert.deepEqual(sampling(route[0], cadence), { interval: 20, window: "5 分钟" })
+  assert.deepEqual(sampling(viaRelay, cadence), { interval: 125, window: "625 秒" })
+  const local = hop("local", "n:2", "n:2", 2000, 2100)
+  assert.deepEqual(chains([viaRelay, local, route[1]]), [[viaRelay, local, route[1]]], "local handoff is not a second route")
+  const sharedEntry = hop("other", "n:4", "n:2", 2000, 1002)
+  const branch = hop("branch", "n:2", "n:4", 443, 2001)
+  const via = chains([viaRelay, ...route, sharedEntry, branch])
+  assert.deepEqual(via.map(path => path.map(e => e.key)), [
+    ["p:9:2", "a2"], ["p:9:2", "branch"], ["a1", "a2"], ["b1"], ["other", "a2"],
+  ], "shared suffixes appear once per start and independent upstream routes remain")
+  assert.equal(totalOf(via[0]).ms, 50)
+  assert.deepEqual([...through(via, [viaRelay, ...route, sharedEntry, branch], viaRelay.from).keys].sort(),
+    ["a2", "branch", "l:9", "n:2", "n:3", "n:4", "p:9:2"], "highlight downstream branches but not upstream rules")
+  assert.deepEqual(chains([viaRelay, route[0]]), [[viaRelay], [route[0]]], "a terminal has no onward hop")
+  assert.deepEqual(chains([viaRelay, ...loop]), [[viaRelay, loop[1], loop[0]]], "enter a loop at the chosen relay only once")
+  const offlineStart = { ...viaRelay, measurer_online: false, state: "unknown", last: null, latency: null }
+  assert.equal(handshake(offlineStart).text, "等待测量节点上线")
+  assert.equal(handshake({ ...offlineStart, measurer_online: true }).text, "等待采样")
+  assert.equal(handshake({ ...offlineStart, pending: true }).text, "待保存")
+  assert.equal(handshake({ ...viaRelay, measurer_online: false, last: 30 }).text, "TCP 握手正常")
   const all = [start(7, 30), start(8, 50), ...route]
   const started = chains(all)
   assert.deepEqual(started.map((p) => p.map((e) => e.key)), [
@@ -279,11 +306,12 @@ try {
   assert.doesNotMatch(startCanvas, />代</, "an entry measuring its own start hop is not marked")
   // A start linked to a node that cannot be reached from the region is measured by a stand-in.
   const borrowed = { ...hop("p:7:3", "l:7", "n:3", 0), auto: false, measurer: 4, ping: { task: 7, interval: 60, linked: true }, latency: 30 }
+  assert.equal(totalOf([borrowed]).ms, 30, "a regional stand-in provides an estimate")
   const standIn = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: seen, edges: [borrowed, ...route], positions: autoPositions(seen, [borrowed, ...route]) }))
   assert.match(standIn, /aria-label="广州移动 → 落地 · 延迟监控 · 由 备用落地 代测/)
   assert.match(standIn, /title="由其他节点代测"[^>]*>代</)
   assert.deepEqual(drawnNodes(seen, route).map((n) => n.key), ["n:1", "n:2", "n:3", "n:4"], "a start without hops is not drawn")
-  // Starts into one card enter it at heights of their own, in their own colours, and a
+  // Starts into one card enter it at heights of their own, and a
   // level stretch hops over a line it crosses.
   const fan = [card("l:7", "广州移动", "origin"), card("l:8", "北京联通", "origin"), card("l:9", "上海电信", "origin"), card("n:1", "入口"), card("n:2", "出口")]
   const into = [start(7, 30), { ...start(8, 50), key: "p:8:1" }, { ...start(9, 40), key: "p:9:2", to: "n:2" }, { ...start(9, 45), key: "p:9:1" }]
@@ -292,7 +320,8 @@ try {
   } }))
   const ends = lines(fanned2).map((d) => Number(d.match(/V([\d.]+)(?: Q[^ ]+ [\d.]+,([\d.]+))? H[\d.]+$/)?.[2] ?? d.match(/,([\d.]+) H[\d.]+$/)?.[1]))
   assert.equal(new Set(ends.filter((y, i) => into[i] && into[i].to === "n:1")).size, 3, "three starts enter the same card at three heights")
-  assert.equal(new Set(["#f472b6", "#a78bfa", "#38bdf8"].filter((color) => fanned2.includes(`stroke="${color}"`))).size, 3)
+  assert.equal((fanned2.match(/strokeDasharray="2 4"|stroke-dasharray="2 4"/g) ?? []).length, 4)
+  assert.doesNotMatch(fanned2, /<animate/)
   const crossing = renderToStaticMarkup(createElement(Canvas, { ...canvasProps, nodes: fan, edges: [{ ...start(7, 30), key: "p:7:2", to: "n:2" }, { ...start(9, 45), key: "p:9:1" }], positions: {
     "l:7": cellAt({ c: 0, r: 0 }), "l:9": cellAt({ c: 0, r: 1 }), "n:1": cellAt({ c: 1, r: 1 }), "n:2": cellAt({ c: 1, r: 2 }),
   } }))

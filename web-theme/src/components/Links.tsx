@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Globe, X } from "lucide-react"
 
-import { Canvas, Stats, TONE } from "@/components/LinkCanvas"
+import { Canvas, Stats, HopMetrics } from "@/components/LinkCanvas"
 import {
-  bundleOf, chains, drawnNodes, edgeNotices, handshake, latencyText, measurementName, MODULES, region,
+  bundleOf, chains, drawnNodes, edgeNotices, measuredForEntry, measurementName, MODULES, region,
   usesAlternateMeasurer, type LinkEdge, type LinkNode, type MeasuringNode,
 } from "@/components/linkLayout"
 import { FLAGS } from "@/components/NodeCard"
@@ -42,20 +42,17 @@ function Facts({ rows }: { rows: [string, React.ReactNode, string?][] }) {
 function HopFacts({ edge, graph, measurers, titled }: { edge: LinkEdge; graph: LinkGraph; measurers: readonly MeasuringNode[]; titled: boolean }) {
   const source = measurers.find((n) => n.id === edge.measurer) ?? graph.nodes.find((n) => n.id === edge.measurer)
   const delegated = usesAlternateMeasurer(edge)
-  const status = handshake(edge, source)
   const rows: [string, React.ReactNode, string?][] = [
     ["类型", edge.auto ? "realm 转发" : edge.ping ? `延迟监控「${edge.name}」` : "手动测量"],
     ...edge.ping ? [] : [["目标端口", String(edge.port)] as [string, string]],
-    ["测量节点", `${measurementName(edge, source)}${delegated ? "（代测）" : ""}`],
-    ["测量结果", status.text, TONE[status.state]],
-    ["延迟中位数", `${latencyText(edge)}${edge.baseline !== null ? `（平时 ${edge.baseline} ms）` : ""}`],
-    ["握手失败率", edge.loss === null ? "—" : `${edge.loss}%`],
+    ["测量节点", `${measurementName(edge, source)}${delegated || measuredForEntry(edge) ? "（代测）" : ""}`],
   ]
   if (edge.listen !== undefined) rows.splice(1, 0, ["监听端口", String(edge.listen)])
   return (
     <div className={titled ? "space-y-2 border-t pt-3" : "space-y-2"}>
       {titled && <h4 className="text-sm font-medium tabular-nums">{edge.auto ? `监听 ${edge.listen} → ${edge.port}` : `目标端口 ${edge.port}`}</h4>}
       <Facts rows={rows} />
+      <HopMetrics graph={graph} edge={edge} source={source} />
       {delegated && <p className="text-xs text-muted-foreground">实际起点的 TCP 可达性待确认。</p>}
       {edgeNotices(edge).map((notice) => <p key={notice} className="text-sm text-amber-700 dark:text-amber-400">{notice}</p>)}
     </div>
@@ -132,17 +129,17 @@ export function Links({ onSessionExpired, measurers = [] }: { onSessionExpired: 
   // A selection the last refresh dropped closes its panel.
   const shown = selected && (graph.edges.some((e) => e.key === selected) || graph.nodes.some((n) => n.key === selected)) ? selected : null
 
+  function selectLink(key: string | null) {
+    setSelected(key)
+    if (key) requestAnimationFrame(() => detail.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }))
+  }
+
   return (
     <div className="space-y-4">
       {error && <p className="text-sm text-destructive">{error}</p>}
-      <div title={`每段由测量节点做 TCP 握手，每 ${graph.interval} 秒一次，取近 ${graph.window / 60} 分钟中位数`}>
-        <Stats edges={graph.edges} paths={paths} />
-      </div>
-      <Canvas nodes={graph.nodes} edges={graph.edges} positions={graph.layout.positions} flag={flag} measurers={measurers} selected={shown}
-        onSelect={(key) => {
-          setSelected(key)
-          if (key) requestAnimationFrame(() => detail.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }))
-        }} />
+      <Stats edges={graph.edges} paths={paths} selected={shown} onSelect={selectLink} />
+      <Canvas routes={paths} nodes={graph.nodes} edges={graph.edges} positions={graph.layout.positions} flag={flag} measurers={measurers} selected={shown}
+        onSelect={selectLink} />
       {/* Under the topology, so it keeps its full width. */}
       {shown && (
         <Card ref={detail} tabIndex={-1} role="region" aria-label="拓扑详情" className="relative w-full gap-4 p-4 lg:max-w-2xl">
