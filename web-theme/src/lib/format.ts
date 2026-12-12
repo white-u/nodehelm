@@ -5,8 +5,7 @@ const unitOf = (n: number, base = 1024) => Math.min(Math.floor(Math.log(n) / Mat
 /**
  * How the node's provider counts a GB (the hub's `traffic_base`): 1000 for one
  * counting in thousands, else 1024, which is also what a hub predating the field
- * means. Only the node's own traffic is written in it; rates, memory and disk,
- * and totals across nodes stay 1024-based.
+ * means. Rates, memory and disk stay 1024-based.
  */
 export const baseOf = (node: { traffic_base?: number }) => (node.traffic_base === 1000 ? 1000 : 1024)
 
@@ -20,13 +19,13 @@ export const baseOf = (node: { traffic_base?: number }) => (node.traffic_base ==
  * card's lines in an ellipsis on a four-column grid; a pair sharing a unit
  * recovers them through pair() below.
  */
-export function bytes(n: number, digits?: number, base = 1024): string {
+export function bytes(n: number, digits?: number, base = 1024, units = UNITS): string {
   // `< 1` rather than `< 0`: a fraction of a byte puts `unitOf` at -1 and prints
   // "512 undefined".
   if (!n || n < 1) return "0 B"
   const i = unitOf(n, base)
   const v = n / base ** i
-  return `${v.toFixed(i === 0 ? 0 : (digits ?? (v >= 100 ? 0 : v >= 10 ? 1 : 2)))} ${UNITS[i]}`
+  return `${v.toFixed(i === 0 ? 0 : (digits ?? (v >= 100 ? 0 : v >= 10 ? 1 : 2)))} ${units[i]}`
 }
 
 /**

@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import assert from "node:assert/strict"
-import { api, groupsOf, latencyLevel, latencyRows, safeNodes, sample, speedHistory, STRIP, type Node } from "./api.ts"
+import { api, groupsOf, latencyLevel, latencyRows, safeNodes, throughput, STRIP, type Node } from "./api.ts"
 
 const node = { id: 1, metrics: { uptime: 100, cpu: 1, load: [0.1, 0.2, 0.3],
   mem_total: 1024, mem_used: 512, swap_total: 0, swap_used: 0, disk_total: 2048, disk_used: 1024,
@@ -19,17 +19,18 @@ console.log("invalid live reports are isolated")
 assert.deepEqual(groupsOf([{ group: "东京" }, { group: "" }, {}, { group: "香港" }, { group: "东京" }]), ["东京", "香港"])
 console.log("groups follow the node order")
 
-// Each group keeps its own throughput line beside the fleet's, and a group that
-// empties stops being tracked.
-const live = (group: string, rx: number) => ({ ...node, group, online: true, metrics: { ...node.metrics!, net_rx: rx, net_tx: 0 } }) as Node
-sample([live("东京", 5), live("", 7), { ...live("东京", 9), online: false }])
-assert.deepEqual([speedHistory.get(null)?.at(-1)?.rx, speedHistory.get("东京")?.at(-1)?.rx, speedHistory.get("")?.at(-1)?.rx], [12, 5, 7])
-sample([live("", 1)])
-assert.equal(speedHistory.has("东京"), false)
-// A group may be named anything, the fleet's own key included.
-sample([live("*", 5), live("", 7)])
-assert.deepEqual([speedHistory.get(null)?.at(-1)?.rx, speedHistory.get("*")?.at(-1)?.rx], [12, 5])
-console.log("throughput is kept per group")
+// Totals and ranking use the same visible nodes, including speeds outside the top three.
+const live = (id: number, group: string, rx: number) => ({
+  ...node, id, group, online: true, metrics: { ...node.metrics!, net_rx: rx, net_tx: 1 },
+}) as Node
+const fleet = [live(1, "*", 5), live(2, "", 7), live(3, "*", 7), live(4, "", 1),
+  { ...live(5, "*", 9), online: false }, { ...live(6, "", 10), metrics: null }]
+const { rx, tx, top } = throughput(fleet)
+assert.deepEqual([rx, tx, top.map((n) => n.id)], [20, 4, [2, 3, 1]])
+assert.equal(throughput(fleet.filter((n) => n.group === "*")).rx, 12)
+assert.equal(throughput(fleet.filter((n) => !n.group)).rx, 8)
+assert.deepEqual(throughput([]), { rx: 0, tx: 0, top: [] })
+console.log("throughput follows the current group and excludes unavailable readings")
 
 // A timeout is retried, since the next attempt may take a live connection; a
 // read cut off by it reads as a network failure, never as the browser's message.

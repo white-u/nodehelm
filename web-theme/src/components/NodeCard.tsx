@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from "react"
-import { ArrowDown, ArrowUp } from "lucide-react"
+import { ArrowDown, ArrowUp, Clock3 } from "lucide-react"
 import {
   siAlmalinux, siAlpinelinux, siArchlinux, siCentos, siDebian, siFedora, siLinux, siOpensuse, siRedhat,
   siRockylinux, siUbuntu, type SimpleIcon,
@@ -8,7 +8,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { Meter } from "@/components/Meter"
-import { latencyLevel, latencyRows, type LatencyOverview, type LatencyRow, type Node, type PingPoint } from "@/lib/api"
+import { latencyLevel, latencyRows, STRIP, type LatencyOverview, type LatencyRow, type Node, type PingPoint } from "@/lib/api"
 import { baseOf, bytes, daysUntil, deployed, FOREVER, osName, pair, percent, rate, sinceSeen, uptime } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
@@ -146,7 +146,7 @@ function Expiry({ node }: { node: Node }) {
   const tone = days <= 7 ? "text-alert" : "text-muted-foreground"
   return (
     <span className={cn("tnum text-xs", tone)}>
-      {days < 0 ? `已过期 ${-days} 天` : `${days} 天后到期`}
+      {days < 0 ? `已过期 ${-days} 天` : days === 0 ? "今天到期" : `${days} 天后到期`}
     </span>
   )
 }
@@ -163,7 +163,18 @@ function blockTitle(p: PingPoint | null, step: number) {
   return `${at} 起 ${step / 60} 分钟 · ${ms}${p.loss ? ` · 丢包 ${p.loss}%` : ""}`
 }
 
-const lossText = (loss: number) => `${loss < 10 ? loss.toFixed(1) : loss.toFixed(0)}%`
+export function lossText(loss: number) {
+  if (loss === 0) return "0%"
+  if (loss < 0.1) return "<0.1%"
+  if (loss > 99.9 && loss < 100) return ">99.9%"
+  return `${Number(loss.toFixed(1))}%`
+}
+
+function latencyText(ms: number | null | undefined) {
+  if (ms === undefined) return "—"
+  if (ms === null) return "超时"
+  return ms >= 10000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`
+}
 
 /**
  * The most recent 20 buckets of each chosen probe, with its newest median
@@ -172,12 +183,17 @@ const lossText = (loss: number) => `${loss < 10 ? loss.toFixed(1) : loss.toFixed
 function LatencyStrips({ rows, step }: { rows: LatencyRow[]; step: number }) {
   if (rows.length === 0) return null
   return (
-    <div className="mt-4 grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-2.5 gap-y-2 border-t pt-4 text-xs">
+    <div className="tnum mt-3 grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-1.5 gap-y-1.5 border-t pt-3 text-[11px] text-muted-foreground">
+      <span>线路</span>
+      <span>{step * STRIP === 3600 ? "近 1 小时" : `近 ${step * STRIP / 60} 分钟`}</span>
+      <span className="text-right">延迟</span>
+      <span className="text-right">丢包率</span>
       {rows.map((row) => {
+        const previous = !row.blocks.at(-1) && row.blocks.at(-2)
         return (
           <Fragment key={row.id}>
-            <span className="max-w-20 truncate text-muted-foreground" title={row.name}>{row.name}</span>
-            <div className="flex h-3.5 gap-[2px]">
+            <span className="max-w-16 truncate text-foreground" title={row.name}>{row.name}</span>
+            <div className="flex h-3 gap-[2px]">
               {row.blocks.map((b, i) => (
                 <span
                   key={i}
@@ -186,14 +202,18 @@ function LatencyStrips({ rows, step }: { rows: LatencyRow[]; step: number }) {
                 />
               ))}
             </div>
-            <span className={cn("tnum text-right text-[11px] font-medium", row.current === null && "text-lat-3")}>
-              {row.current === undefined ? "—" : row.current === null ? "超时" : `${row.current} ms`}
+            <span
+              className={cn("flex items-center justify-end gap-0.5 font-medium", !previous && "text-foreground", row.current === null && "text-lat-3")}
+              title={previous ? `当前时段暂无数据，上一时段 ${blockTitle(previous, step)}` : undefined}
+            >
+              {previous && <Clock3 className="size-2.5" aria-label="上一时段" />}
+              {latencyText(row.current)}
             </span>
             <span
-              className={cn("tnum min-w-7 text-right text-[11px]", LEVEL_TEXT[row.loss >= 20 ? 3 : 2])}
-              title={row.loss > 0 ? "图示时段丢包率" : undefined}
+              className={cn("text-right", row.loss > 0 && LEVEL_TEXT[row.loss >= 20 ? 3 : 2])}
+              title="图示时段丢包率"
             >
-              {row.loss > 0 ? lossText(row.loss) : ""}
+              {row.blocks.some(Boolean) ? lossText(row.loss) : "—"}
             </span>
           </Fragment>
         )
@@ -258,8 +278,8 @@ const LiveCard = memo(function LiveCard({ node, latency, probes, onOpen, ref }: 
       // once the card is allowed to be narrower.
       // An offline card recedes: its figures are true but no longer current.
       className={cn(
-        "min-w-0 cursor-pointer gap-0 p-4 transition-[color,background-color,border-color,opacity] hover:border-ring",
-        !node.online && deployed(node) && "opacity-55 hover:opacity-100",
+        "min-w-0 cursor-pointer gap-0 p-4 shadow-none focus-visible:ring-2 focus-visible:ring-ring lg:p-5 transition-[color,background-color,border-color,opacity] hover:border-ring",
+        !node.online && deployed(node) && "opacity-75 hover:opacity-100",
       )}
       role="button"
       tabIndex={0}
@@ -269,7 +289,7 @@ const LiveCard = memo(function LiveCard({ node, latency, probes, onOpen, ref }: 
         <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-1.5">
             <Country node={node} />
-            <h3 className="truncate font-medium" title={node.name}>{node.name}</h3>
+            <h3 className="truncate font-semibold" title={node.name}>{node.name}</h3>
           </div>
           <p className="mt-1 flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
             {node.os && <OsIcon os={node.os} />}
@@ -318,12 +338,12 @@ const LiveCard = memo(function LiveCard({ node, latency, probes, onOpen, ref }: 
             />
           </div>
 
-          <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2 border-t pt-4 text-xs">
-            <span className="tnum inline-flex items-center gap-1.5">
+          <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-1 border-t pt-3 text-xs">
+            <span className="tnum inline-flex items-center gap-1.5 text-sm font-semibold">
               <ArrowDown className="size-3 text-muted-foreground" />
               {m ? rate(m.net_rx) : "—"}
             </span>
-            <span className="tnum inline-flex items-center gap-1.5">
+            <span className="tnum inline-flex items-center gap-1.5 text-sm font-semibold">
               <ArrowUp className="size-3 text-muted-foreground" />
               {m ? rate(m.net_tx) : "—"}
             </span>

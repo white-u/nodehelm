@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState, useSyncExternalStore } from "react"
-import { Moon, Network, Sun, Wrench } from "lucide-react"
+import { Activity, Moon, Network, Sun, Wrench } from "lucide-react"
 
 import { NodeCard } from "@/components/NodeCard"
 import { Summary } from "@/components/Summary"
@@ -181,25 +181,24 @@ export default function App() {
   if (!me.public_page && !me.authed) return null
 
   return (
-    <div className="min-h-svh">
-      <header className="sticky top-0 z-10 border-b bg-background/80 backdrop-blur">
-        <div className="mx-auto flex max-w-[1400px] items-center gap-3 px-4 py-3 sm:px-6">
-          {/* The site name is the way back to the list, so a node page needs
-              no back button of its own. */}
-          <button className="font-semibold transition-opacity hover:opacity-70" onClick={() => go(null)}>
-            {me.site_name || "Monitor"}
+    <div className="min-h-svh bg-muted/40">
+      <header className="sticky top-0 z-10 border-b bg-card/95 backdrop-blur">
+        <div className="mx-auto flex max-w-[1328px] items-center gap-1 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+          <button className="flex min-w-0 items-center gap-2 font-semibold tracking-tight transition-opacity hover:opacity-70 sm:text-lg" onClick={() => go(null)}>
+            <Activity className="size-7 shrink-0 rounded-lg bg-foreground p-1.5 text-background" />
+            <span className="truncate" title={me.site_name}>{me.site_name || "Monitor"}</span>
           </button>
           <div className="flex-1" />
           {me.authed && (
             <Button variant={open === "links" ? "secondary" : "ghost"} size="sm" onClick={() => go("links")}>
-              <Network /> 链路
+              <Network className="max-[380px]:hidden" /> 链路
             </Button>
           )}
           {/* The panel is a separate app built into the hub, not part of this
               theme, so this is a navigation rather than a route. */}
           <Button variant="ghost" size="sm" asChild>
             <a href="/admin/">
-              <Wrench /> {me.authed ? "进入后台" : "登录"}
+              <Wrench className="max-[380px]:hidden" /> {me.authed ? "进入后台" : "登录"}
             </a>
           </Button>
           <Button variant="ghost" size="icon" onClick={toggleTheme} title="切换主题">
@@ -208,7 +207,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1400px] space-y-5 px-4 py-4 sm:px-6">
+      <main className="mx-auto max-w-[1328px] space-y-3 px-3 py-4 sm:space-y-5 sm:px-6 sm:py-6">
         {error && <p className="text-sm text-destructive">{error}</p>}
 
         {open === "links" ? (
@@ -226,7 +225,7 @@ export default function App() {
             <Skeleton className="h-96" />
           ) : selected ? (
             <Suspense fallback={<Skeleton className="h-96" />}>
-              <NodeDetail node={selected} historyDays={me.history_days ?? 7} authed={me.authed} onSessionExpired={loadMe} />
+              <NodeDetail node={selected} onBack={() => go(null)} historyDays={me.history_days ?? 7} authed={me.authed} onSessionExpired={loadMe} />
             </Suspense>
           ) : (
             <p className="py-16 text-center text-sm text-muted-foreground">
@@ -234,7 +233,7 @@ export default function App() {
             </p>
           )
         ) : !nodes || !config ? (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+          <div className="grid gap-4 min-[700px]:grid-cols-2 min-[1120px]:grid-cols-3">
             {[0, 1, 2].map((i) => (
               <Skeleton key={i} className="h-72" />
             ))}
@@ -287,26 +286,29 @@ function NodeList({ nodes, group, summary, latency, probes, onGroup, onOpen }: {
   ]
   return (
     <>
-      {groups.length > 0 && (
-        <div role="group" aria-label="分组" className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
-          {tabs.map(([value, label, count]) => (
-            <Button
-              // Group names are free text, so they carry a prefix no key of
-              // the 全部 tab can share.
-              key={value === null ? "*" : `=${value}`}
-              aria-pressed={current === value}
-              size="sm"
-              variant={current === value ? "secondary" : "ghost"}
-              className="shrink-0"
-              onClick={() => onGroup(value)}
-            >
-              {label}
-              <span className="tnum text-muted-foreground">{count}</span>
-            </Button>
-          ))}
-        </div>
-      )}
-      {summary && <Summary nodes={shown} group={current} />}
+      <div className={groups.length ? "flex items-center gap-4" : "hidden sm:block"}>
+        <h1 className="hidden shrink-0 text-2xl font-semibold tracking-tight sm:block">节点概览</h1>
+        {groups.length > 0 && (
+          <div role="group" aria-label="分组" className="ml-auto flex min-w-0 gap-1 overflow-x-auto p-1 max-sm:w-full max-sm:justify-between">
+            {tabs.map(([value, label, count]) => (
+              <Button
+                // Group names are free text, so they carry a prefix no key of
+                // the 全部 tab can share.
+                key={value === null ? "*" : `=${value}`}
+                aria-pressed={current === value}
+                size="sm"
+                variant={current === value ? "default" : "ghost"}
+                className="shrink-0 gap-1.5 px-2 sm:px-3"
+                onClick={() => onGroup(value)}
+              >
+                {label}
+                <span className="tnum text-xs opacity-80">{count}</span>
+              </Button>
+            ))}
+          </div>
+        )}
+      </div>
+      {summary && shown.length > 0 && <Summary nodes={shown} />}
       {nodes.length === 0 ? (
         <p className="py-16 text-center text-sm text-muted-foreground">还没有节点</p>
       ) : (
@@ -314,7 +316,7 @@ function NodeList({ nodes, group, summary, latency, probes, onGroup, onOpen }: {
         // now rather than as each card last showed while it was off screen.
         // Prefixed like the tabs: a group named "*" would otherwise share the
         // 全部 tab's key and keep its cards.
-        <div key={current === null ? "*" : `=${current}`} className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+        <div key={current === null ? "*" : `=${current}`} className="grid items-start gap-4 min-[700px]:grid-cols-2 min-[1120px]:grid-cols-3">
           {shown.map((n) => (
             <NodeCard key={n.id} node={n} latency={latency} probes={probes} onOpen={onOpen} />
           ))}

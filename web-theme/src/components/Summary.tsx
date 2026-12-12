@@ -1,130 +1,89 @@
-import { Fragment } from "react"
-import { Activity, ArrowDown, ArrowDownUp, ArrowUp, Gauge, Server } from "lucide-react"
+import { ArrowDown, ArrowDownUp, ArrowUp, Database, Gauge, Server } from "lucide-react"
 
-import { Card } from "@/components/ui/card"
-import { speedHistory, type Node } from "@/lib/api"
-import { bytes, fleetParts, rate } from "@/lib/format"
+import { throughput, type Node } from "@/lib/api"
+import { baseOf, bytes, fleetParts, rate } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
-function Tile({ icon: Icon, label, children }: {
-  icon: typeof Server; label: string; children: React.ReactNode
+const BINARY_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
+
+function Tile({ icon: Icon, label, children, className }: {
+  icon: typeof Server; label: string; children: React.ReactNode; className?: string
 }) {
   return (
-    <Card className="gap-0 p-3">
-      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+    <div className={cn("min-w-0 px-3 py-3 sm:px-5 lg:py-0", className)}>
+      <div className="mb-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
         <Icon className="size-3.5" />
         {label}
       </div>
       {children}
-    </Card>
+    </div>
   )
 }
 
-/**
- * In and out side by side, the form every traffic figure on this page takes.
- * Stacked below sm, where two tiles share a phone's width and "23.3 MB" has
- * roughly 70px available.
- */
-function Flow({ down, up, className }: { down: string; up: string; className?: string }) {
+function Flow({ down, up }: { down: string; up: string }) {
   return (
-    <div className={cn("tnum grid grid-cols-1 gap-x-2 sm:grid-cols-2", className)}>
-      <span className="inline-flex items-center gap-1">
-        <ArrowDown className="size-3 shrink-0 text-muted-foreground" />
+    <div className="grid gap-0.5 text-sm font-semibold sm:text-base">
+      <span className="flex items-center gap-1">
+        <ArrowDown aria-label="下载" className="size-3.5 shrink-0 text-muted-foreground" />
         {down}
       </span>
-      <span className="inline-flex items-center gap-1">
-        <ArrowUp className="size-3 shrink-0 text-muted-foreground" />
+      <span className="flex items-center gap-1">
+        <ArrowUp aria-label="上传" className="size-3.5 shrink-0 text-muted-foreground" />
         {up}
       </span>
     </div>
   )
 }
 
-/**
- * A bare polyline with no axes or tooltips: at this size only the shape is
- * legible, and recharts would bring a full chart's machinery for it. Series share
- * one scale so the two throughput lines remain comparable.
- */
-function Spark({ series }: { series: { values: number[]; className: string }[] }) {
-  const top = Math.max(...series.flatMap((s) => s.values), 1)
-  const width = Math.max(...series.map((s) => s.values.length), 2) - 1
-  return (
-    <svg viewBox="0 0 100 24" preserveAspectRatio="none" className="h-7 w-full" aria-hidden>
-      {series.map((s, i) => (
-        <polyline
-          key={i}
-          className={s.className}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.25}
-          vectorEffect="non-scaling-stroke"
-          points={s.values.map((v, x) => `${(x / width) * 100},${23 - (v / top) * 22}`).join(" ")}
-        />
-      ))}
-    </svg>
-  )
-}
-
-/** `group` picks the throughput series: null for every node, else the tab's group. */
-export function Summary({ nodes, group }: { nodes: Node[]; group: string | null }) {
-  const online = nodes.filter((n) => n.online)
-  const sum = (pick: (n: Node) => number) => nodes.reduce((total, n) => total + pick(n), 0)
-
-  // The busiest node rather than the average: one machine at 95% is what matters,
-  // and a fleet of idle ones would average it away.
-  const busiest = online.reduce<Node | null>(
-    (top, n) => (n.metrics && (!top || n.metrics.cpu > top.metrics!.cpu) ? n : top),
-    null,
-  )
-  const cpu = busiest?.metrics?.cpu ?? 0
-  // The same push produced `nodes` and this sample, so the figure above the line
-  // is that line's last point.
-  const history = speedHistory.get(group) ?? []
-  const now = history.at(-1) ?? { rx: 0, tx: 0 }
+export function Summary({ nodes }: { nodes: Node[] }) {
+  const online = nodes.filter((n) => n.online).length
+  // Keep homogeneous groups on their provider scale. Mixed groups sum raw bytes in IEC units.
+  const base = nodes.length ? baseOf(nodes[0]) : 1024
+  const mixed = nodes.some((n) => baseOf(n) !== base)
+  const total = (key: "day_rx" | "day_tx" | "total_rx" | "total_tx") => {
+    const sum = nodes.reduce((value, node) => value + node[key], 0)
+    return mixed ? bytes(sum, undefined, 1024, BINARY_UNITS) : bytes(sum, undefined, base)
+  }
+  const { top, rx, tx } = throughput(nodes)
+  const labels = top.map(({ name }) => name.split(" · ", 1)[0])
 
   return (
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <Tile icon={Server} label="节点">
-        <div className="tnum mt-1 text-xl font-semibold">
-          {online.length} / {nodes.length}
+    <div className="tnum grid grid-cols-2 rounded-xl border bg-card lg:grid-cols-[1fr_0.8fr_1.1fr_1fr_1fr] lg:py-5">
+      <Tile icon={Server} label="在线节点">
+        <div className="text-xl font-semibold leading-tight sm:text-2xl">
+          {online} <span className="text-base font-normal text-muted-foreground">/ {nodes.length}</span>
         </div>
-        <div className="mt-auto pt-1 text-xs text-muted-foreground">
-          {fleetParts(nodes).map((part, i) => (
-            <Fragment key={part}>
-              {i > 0 && " · "}
-              <span className="whitespace-nowrap">{part}</span>
-            </Fragment>
-          ))}
-        </div>
+        <div className="mt-1 text-xs text-muted-foreground">{fleetParts(nodes).join(" · ")}</div>
       </Tile>
 
-      <Tile icon={Activity} label="最忙节点">
-        <div className="tnum mt-1 text-xl font-semibold">{busiest ? `${cpu.toFixed(1)}%` : "—"}</div>
-        <div className={cn("mt-auto truncate pt-1 text-xs", cpu >= 85 ? "font-medium text-foreground" : "text-muted-foreground")}>
-          {busiest ? busiest.name : "无在线节点"}
-        </div>
+      <Tile icon={Gauge} label="实时网速" className="border-l lg:pr-2">
+        <Flow down={top.length ? rate(rx) : "—"} up={top.length ? rate(tx) : "—"} />
       </Tile>
+      <div className="col-span-2 min-w-0 self-center px-2 pb-3 lg:col-span-1 lg:pr-6 lg:pb-0">
+        {top.length ? (
+          <ol aria-label="实时网速前三名，按上下行合计" className="flex rounded-md bg-muted py-1.5 text-xs max-lg:divide-x lg:grid lg:gap-2 lg:bg-transparent lg:py-0">
+            {top.map(({ id, name, speed }, i) => (
+              <li key={id} title={name} className="flex min-w-0 flex-1 items-center justify-center gap-1 px-1 max-[380px]:flex-col max-[380px]:gap-0 lg:grid lg:grid-cols-[minmax(0,5em)_1fr_auto] lg:gap-2">
+                <span className="max-w-full truncate text-muted-foreground">
+                  {labels[i] && labels.indexOf(labels[i]) === labels.lastIndexOf(labels[i]) ? labels[i] : name}
+                </span>
+                <div className="hidden h-1 overflow-hidden rounded-full bg-muted lg:block">
+                  <div className="h-full rounded-full bg-muted-foreground" style={{ width: `${top[0].speed ? speed / top[0].speed * 100 : 0}%` }} />
+                </div>
+                <span className="whitespace-nowrap font-medium">{rate(speed)}</span>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <div className="text-center text-xs text-muted-foreground">{online ? "暂无网速数据" : "暂无在线节点"}</div>
+        )}
+      </div>
 
-      <Tile icon={ArrowDownUp} label="今日流量">
-        <Flow
-          down={bytes(sum((n) => n.day_rx))}
-          up={bytes(sum((n) => n.day_tx))}
-          className="mt-1 text-sm font-semibold"
-        />
-        <div className="mt-2 text-xs text-muted-foreground">总流量</div>
-        <Flow down={bytes(sum((n) => n.total_rx))} up={bytes(sum((n) => n.total_tx))} className="mt-0.5 text-sm" />
+      <Tile icon={ArrowDownUp} label="今日流量" className="max-lg:border-t lg:border-l">
+        <Flow down={total("day_rx")} up={total("day_tx")} />
       </Tile>
-
-      <Tile icon={Gauge} label="实时网速">
-        <Flow down={rate(now.rx)} up={rate(now.tx)} className="mt-1 text-sm font-semibold" />
-        <div className="mt-auto pt-1">
-          <Spark
-            series={[
-              { values: history.map((s) => s.rx), className: "text-foreground" },
-              { values: history.map((s) => s.tx), className: "text-muted-foreground" },
-            ]}
-          />
-        </div>
+      <Tile icon={Database} label="累计流量" className="border-l max-lg:border-t">
+        <Flow down={total("total_rx")} up={total("total_tx")} />
       </Tile>
     </div>
   )

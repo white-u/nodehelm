@@ -20,11 +20,6 @@ function valueOf(value: TrafficBytes | null, mode: Mode): number | null {
   return value?.[mode] ?? null
 }
 
-function shown(value: TrafficBytes | null, mode: Mode): string {
-  const count = valueOf(value, mode)
-  return count === null ? "未记录" : bytes(count)
-}
-
 function utcOffset(seconds: number): string {
   const sign = seconds < 0 ? "−" : "+"
   const minutes = Math.abs(seconds) / 60
@@ -91,6 +86,7 @@ export function TrafficHistory({ node, onClose }: { node: Node; onClose: () => v
     }
   }, [node.id, days, retry])
 
+  const format = (count: number | null) => count === null ? "未记录" : bytes(count, undefined, node.traffic_base)
   const selectedLabel = MODES.find(([key]) => key === mode)?.[1]
 
   return (
@@ -125,7 +121,7 @@ export function TrafficHistory({ node, onClose }: { node: Node; onClose: () => v
         </div>
 
         <div className="text-xs text-muted-foreground">
-          {data ? `hub 时区 ${utcOffset(data.utc_offset_seconds)} · 实际范围 ${data.since}–${data.until} · 保留 ${data.retention_days} 天 · 已记录合计（${selectedLabel}）：${shown(data.summary, mode)}` : "按 hub 时钟统计"}
+          {data ? `hub 当前时区 ${utcOffset(data.utc_offset_seconds)} · 实际范围 ${data.since}–${data.until} · 保留 ${data.retention_days} 天 · 已记录合计（${selectedLabel}）：${format(valueOf(data.summary, mode))}` : "按 hub 时钟统计"}
           {loading && <span> · 更新中</span>}
         </div>
         {error && (
@@ -154,11 +150,11 @@ export function TrafficHistory({ node, onClose }: { node: Node; onClose: () => v
                     const isCurrent = isToday && index === data.current_slot
                     const hasValue = count !== null
                     const label = hasValue
-                      ? `${bytes(count)}${isCurrent ? " · 统计中" : ""}`
+                      ? `${format(count)}${isCurrent ? " · 统计中" : ""}`
                       : isCurrent ? "统计中" : isToday && index > data.current_slot ? "尚未开始" : "未记录"
                     return <TableCell key={PERIODS[index]} className="tnum text-right whitespace-nowrap">{label}</TableCell>
                   })}
-                  <TableCell className="tnum text-right whitespace-nowrap">{shown(row.total, mode)}</TableCell>
+                  <TableCell className="tnum text-right whitespace-nowrap">{format(valueOf(row.total, mode))}</TableCell>
                 </TableRow>
               ))}
               {!loading && data?.rows.length === 0 && (

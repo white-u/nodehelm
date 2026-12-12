@@ -124,6 +124,18 @@ try {
     await historyPage.clock.fastForward(60_001)
     await history.getByText(/已记录合计（双向合计）：900 B/).waitFor()
     await history.getByRole('cell',{name:older,exact:true}).waitFor()
+    writeHistory(today,1_000_000_000,250_000_000)
+    await history.getByRole('combobox',{name:'历史范围'}).click()
+    await historyPage.getByRole('option',{name:'最近 7 天',exact:true}).click()
+    const todayRow = history.getByRole('row').filter({hasText:today})
+    for(const [label,amount] of [['双向合计','1.25 GB'],['下载','1.00 GB'],['上传','250 MB']]){
+      if(label!=='双向合计'){
+        await history.getByRole('combobox',{name:'流量类型'}).click()
+        await historyPage.getByRole('option',{name:label,exact:true}).click()
+      }
+      await history.getByText(`已记录合计（${label}）：${amount}`).waitFor()
+      assert.equal(await todayRow.getByRole('cell',{name:amount}).count(),2)
+    }
   } finally {
     await historyPage.close()
   }

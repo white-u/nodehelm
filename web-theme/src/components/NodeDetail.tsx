@@ -4,11 +4,12 @@ import {
   Tooltip, XAxis, YAxis, type DotItemDotProps,
 } from "recharts"
 
+import { ArrowDown, ArrowLeft, ArrowUp, ChevronDown } from "lucide-react"
 import { Card } from "@/components/ui/card"
 import { Segmented } from "@/components/ui/segmented"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Meter } from "@/components/Meter"
-import { Country, monthUsage, Status, trafficFoot } from "@/components/NodeCard"
+import { Country, lossText, monthUsage, Status, trafficFoot } from "@/components/NodeCard"
 import { Routes } from "@/components/Routes"
 import { api, type Node, type PingPoint } from "@/lib/api"
 import {
@@ -77,6 +78,7 @@ const TOOLTIP = {
   labelFormatter: (ts: unknown) => new Date(Number(ts)).toLocaleString("zh-CN"),
   contentStyle: {
     fontSize: 12,
+    maxWidth: "min(80vw, 24rem)",
     backgroundColor: "var(--color-card)",
     color: "var(--color-card-foreground)",
     border: "1px solid var(--color-border)",
@@ -111,7 +113,7 @@ function swatched(text: string, name: unknown, stroke: unknown, dash?: string): 
   return [
     <span key="entry" className="inline-flex items-center gap-1.5">
       <Swatch stroke={String(stroke)} dash={dash} />
-      {String(name)} : {text}
+      <span className="max-w-[30vw] truncate" title={String(name)}>{String(name)}</span> {text}
     </span>,
     undefined,
   ]
@@ -140,26 +142,31 @@ const PALETTE = [
   { stroke: "var(--color-chart-5)", dash: "2 3" },
 ]
 
-/** One chart of the resource card: its name, a figure for the window, the plot. */
 function Panel({ title, value, children }: { title: string; value?: string; children: React.ReactNode }) {
   return (
-    <div className="min-w-0">
-      <div className="mb-2 flex items-baseline justify-between gap-2 text-xs">
-        <h4 className="font-medium">{title}</h4>
-        {value && <span className="tnum truncate text-muted-foreground">{value}</span>}
+    <Section>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+        <h4 className="text-sm font-semibold">{title}</h4>
+        {value && <span className="tnum text-xs text-muted-foreground">{value}</span>}
       </div>
-      <div className="h-40 w-full text-muted-foreground">{children}</div>
-    </div>
+      <div className="h-40 w-full text-muted-foreground sm:h-48">{children}</div>
+    </Section>
   )
 }
 
-/** A card, titled unless the tab above it already names it. */
-function Section({ title, children }: { title?: string; children: React.ReactNode }) {
+function Section({ children }: { children: React.ReactNode }) {
+  return <Card className="min-w-0 gap-4 p-3 shadow-none sm:p-5">{children}</Card>
+}
+
+function Traffic({ label, down, up }: { label: string; down: string; up: string }) {
   return (
-    <Card className="min-w-0 gap-4 p-4 shadow-none">
-      {title && <h3 className="text-sm font-medium">{title}</h3>}
-      {children}
-    </Card>
+    <div className="min-w-0 px-1 first:pl-0 last:pr-0 sm:px-4">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="tnum mt-1 flex flex-col gap-1 text-xs font-semibold max-[380px]:text-[11px] sm:text-sm xl:flex-row xl:flex-wrap xl:gap-x-3">
+        <span className="flex items-center gap-0.5"><ArrowDown aria-label="下载" className="size-3 shrink-0 text-muted-foreground" />{down}</span>
+        <span className="flex items-center gap-0.5"><ArrowUp aria-label="上传" className="size-3 shrink-0 text-muted-foreground" />{up}</span>
+      </dd>
+    </div>
   )
 }
 
@@ -170,15 +177,14 @@ const TABS = [
 ] as const
 type TabKey = (typeof TABS)[number]["key"]
 
-/** A tab switching the view below: underlined, so it never reads as one of the choices within a view. */
 function ViewTab({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
   return (
     <button
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "-mb-px border-b-2 pb-2 text-sm transition-colors",
-        active ? "border-foreground font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+        "rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+        active ? "bg-primary text-primary-foreground" : "hover:bg-muted",
       )}
     >
       {children}
@@ -207,9 +213,9 @@ function despikeWindow(points: { ts: number }[]): number {
 function Fact({ label, value }: { label: string; value?: string | number | null }) {
   if (value === null || value === undefined || value === "") return null
   return (
-    <div className="flex min-w-0 items-baseline justify-between gap-4 py-1">
+    <div className="flex min-w-0 items-baseline justify-between gap-4 py-0.5">
       <dt className="shrink-0 text-muted-foreground">{label}</dt>
-      <dd className="tnum truncate text-right">{value}</dd>
+      <dd className="tnum text-right wrap-anywhere">{value}</dd>
     </div>
   )
 }
@@ -233,14 +239,16 @@ function timeAxis(rows: { ts: number }[], hours: number) {
   }
 }
 
-export function NodeDetail({ node, historyDays, authed = false, onSessionExpired }: {
+export function NodeDetail({ node, onBack, historyDays, authed = false, onSessionExpired }: {
   node: Node
+  onBack: () => void
   historyDays: number
   /** Signed in: the route tab is shown, its data answering signed-in callers only. */
   authed?: boolean
   onSessionExpired?: () => void
 }) {
   const m = node.metrics
+  const [expanded, setExpanded] = useState(() => matchMedia("(min-width: 70rem)").matches)
   const [tab, setTab] = useState<TabKey>("resources")
   // Held here rather than in the tabs, so a range survives switching away: a
   // 7-day trend and a 1-hour trace answer different questions.
@@ -252,40 +260,34 @@ export function NodeDetail({ node, historyDays, authed = false, onSessionExpired
   const base = baseOf(node)
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+        <button aria-label="返回节点列表" onClick={onBack} className="rounded-lg border bg-card p-2 hover:bg-muted">
+          <ArrowLeft className="size-4" />
+        </button>
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-initial">
           <Country node={node} />
-          <h2 className="truncate text-2xl font-semibold tracking-tight" title={node.name}>{node.name}</h2>
+          <h2 className="truncate text-base font-semibold tracking-tight sm:text-2xl" title={node.name}>{node.name}</h2>
         </div>
         <Status node={node} />
+        <span className="ml-auto hidden text-xs text-muted-foreground sm:block">
+          {[osName(node.os), node.virt !== "none" && node.virt, node.arch].filter(Boolean).join(" · ")}
+        </span>
       </div>
 
-      {node.remark && (
-        <p className="rounded-md bg-muted px-3 py-2 text-sm whitespace-pre-wrap">{node.remark}</p>
+      {node.public_remark && (
+        <p className="text-sm whitespace-pre-wrap wrap-anywhere">{node.public_remark}</p>
+      )}
+      {authed && node.remark && (
+        <p className="rounded-md bg-muted px-3 py-2 text-sm whitespace-pre-wrap wrap-anywhere">
+          <span className="mr-2 text-xs text-muted-foreground">私有备注</span>{node.remark}
+        </p>
       )}
 
-      {/* What the machine is beside where it stands now. */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Section title="配置">
-          <dl className="text-sm">
-            <Fact label="系统" value={osName(node.os)} />
-            <Fact label="内核" value={node.kernel} />
-            <Fact label="CPU" value={node.cpu_name ? `${cpuName(node.cpu_name)} × ${node.cpu_cores}` : `${node.cpu_cores} 核`} />
-            <Fact label="架构" value={[node.arch, node.virt !== "none" ? node.virt : ""].filter(Boolean).join(" · ")} />
-            <Fact label="内存 / 硬盘" value={`${bytes(node.mem_total)} / ${bytes(node.disk_total)}`} />
-            <Fact label="Agent" value={node.agent_version} />
-            <Fact
-              label="续费"
-              value={node.price > 0 ? `${money(node.price, node.currency)} / ${cycle(node.billing_cycle)}` : "免费"}
-            />
-            <Fact label="到期" value={node.expires_at ?? FOREVER} />
-          </dl>
-        </Section>
-
-        <Section title="实时">
+      <div className="grid gap-3 min-[70rem]:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] min-[70rem]:[&>div]:justify-between">
+        <Section>
           {deployed(node) ? (
             <>
-              <div className="grid grid-cols-2 gap-x-6 gap-y-4">
+              <div className="grid grid-cols-2 gap-4 md:grid-cols-4 lg:gap-6">
                 <Meter
                   label={`CPU ${node.cpu_cores} 核`}
                   pct={m ? m.cpu : null}
@@ -308,23 +310,51 @@ export function NodeDetail({ node, historyDays, authed = false, onSessionExpired
                   foot={trafficFoot(node)}
                 />
               </div>
-              <dl className="border-t pt-2 text-sm">
-                <Fact label="网速" value={m ? `↓ ${rate(m.net_rx)} · ↑ ${rate(m.net_tx)}` : "—"} />
-                <Fact label="今日" value={`↓ ${bytes(node.day_rx, undefined, base)} · ↑ ${bytes(node.day_tx, undefined, base)}`} />
-                <Fact label="累计" value={`↓ ${bytes(node.total_rx, undefined, base)} · ↑ ${bytes(node.total_tx, undefined, base)}`} />
-                <Fact label="进程 / 连接" value={m ? `${m.procs} · TCP ${m.tcp} · UDP ${m.udp}` : null} />
+              <dl className="grid grid-cols-3 divide-x border-t pt-4">
+                <Traffic label="实时网速" down={m ? rate(m.net_rx) : "—"} up={m ? rate(m.net_tx) : "—"} />
+                <Traffic label="今日流量" down={bytes(node.day_rx, undefined, base)} up={bytes(node.day_tx, undefined, base)} />
+                <Traffic label="累计流量" down={bytes(node.total_rx, undefined, base)} up={bytes(node.total_tx, undefined, base)} />
               </dl>
+              {m && (
+                <div className="tnum flex flex-wrap gap-x-5 gap-y-1 border-t pt-3 text-xs text-muted-foreground sm:text-sm">
+                  <span>进程 <b className="text-foreground">{m.procs}</b></span>
+                  <span>TCP <b className="text-foreground">{m.tcp}</b></span>
+                  <span>UDP <b className="text-foreground">{m.udp}</b></span>
+                </div>
+              )}
             </>
           ) : (
             <p className="text-sm text-muted-foreground">还没有接入。</p>
           )}
         </Section>
+        <details
+          open={expanded}
+          onToggle={(event) => setExpanded(event.currentTarget.open)}
+          className="group min-w-0 self-start rounded-xl border bg-card px-4 py-3 sm:px-5 sm:py-4"
+        >
+          <summary className="flex cursor-pointer items-center justify-between text-sm font-semibold">
+            节点配置 <ChevronDown className="size-4 text-muted-foreground group-open:rotate-180" />
+          </summary>
+          <dl className="mt-3 text-[13px]">
+            <Fact label="系统" value={osName(node.os)} />
+            <Fact label="内核" value={node.kernel} />
+            <Fact label="CPU" value={node.cpu_name ? `${cpuName(node.cpu_name)} × ${node.cpu_cores}` : `${node.cpu_cores} 核`} />
+            <Fact label="架构" value={[node.arch, node.virt !== "none" ? node.virt : ""].filter(Boolean).join(" · ")} />
+            <Fact label="内存 / 硬盘" value={`${bytes(node.mem_total)} / ${bytes(node.disk_total)}`} />
+            <Fact label="Agent" value={node.agent_version} />
+            <Fact
+              label="续费"
+              value={node.price > 0 ? `${money(node.price, node.currency)} / ${cycle(node.billing_cycle)}` : "免费"}
+            />
+            <Fact label="到期" value={node.expires_at ?? FOREVER} />
+          </dl>
+        </details>
       </div>
 
       <div className="space-y-4 pt-2">
         {/* The tabs on the left, the window of the one shown on the right. */}
-        <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b">
-          <div className="flex gap-5">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="flex gap-1">
             {TABS.filter((t) => t.key !== "routes" || authed).map((t) => (
               <ViewTab key={t.key} active={shownTab === t.key} onClick={() => setTab(t.key)}>
                 {t.label}
@@ -332,9 +362,9 @@ export function NodeDetail({ node, historyDays, authed = false, onSessionExpired
             ))}
           </div>
           {shownTab !== "routes" && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pb-1.5">
+            <div className="flex min-w-0 items-center gap-2 max-sm:w-full">
               {shownTab === "latency" && (
-                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                   <input
                     type="checkbox"
                     checked={smooth}
@@ -417,7 +447,14 @@ function Ranges({ ranges, hours, onPick }: {
   hours: number
   onPick: (hours: number) => void
 }) {
-  return <Segmented options={ranges.map((r) => ({ value: r.hours, label: r.label }))} value={hours} onChange={onPick} />
+  return (
+    <Segmented
+      className="min-w-0 max-sm:flex-1 max-sm:justify-between max-sm:[&>button]:px-1 [&>button]:min-h-7"
+      options={ranges.map((r) => ({ value: r.hours, label: r.label }))}
+      value={hours}
+      onChange={onPick}
+    />
+  )
 }
 
 /**
@@ -484,13 +521,13 @@ const ResourceHistory = memo(function ResourceHistory({ nodeId, memTotal, diskTo
   )
 
   return (
-    <Section>
+    <>
       {!data || failed ? (
         <Pending data={data} failed={failed} retry={retry} height="h-40" />
       ) : data.metrics.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">这段时间没有历史数据</p>
       ) : (
-        <div className="grid gap-x-8 gap-y-6 lg:grid-cols-2">
+        <div className="grid gap-3 md:grid-cols-2">
           <Panel title="CPU" value={cpuPeak === null ? undefined : `峰值 ${cpuPeak.toFixed(1)}%`}>
             <ResponsiveContainer>
               <AreaChart data={chartRows}>
@@ -591,7 +628,7 @@ const ResourceHistory = memo(function ResourceHistory({ nodeId, memTotal, diskTo
           </Panel>
         </div>
       )}
-    </Section>
+    </>
   )
 })
 
@@ -599,7 +636,7 @@ type ProbeSeries = { id: number; name: string; points: PingPoint[]; loss: number
 
 /**
  * The latency tab's legend: each probe's name, its newest median and its
- * loss over the window as the hub counts it, blank when nothing was lost. A
+ * loss over the window as the hub counts it. A
  * chip switches its line; hiding a slow probe is what makes the fast ones
  * readable, as the axis rescales to what remains.
  */
@@ -610,7 +647,7 @@ function ProbeChips({ series, hidden, style, onToggle }: {
   onToggle: (id: number) => void
 }) {
   return (
-    <div className="flex flex-wrap gap-x-1 gap-y-1">
+    <div className="grid min-w-0 divide-y md:flex md:flex-wrap md:gap-2 md:divide-y-0">
       {series.map((s) => {
         const shown = !hidden.includes(s.id)
         const last = s.points[s.points.length - 1]
@@ -619,22 +656,20 @@ function ProbeChips({ series, hidden, style, onToggle }: {
             key={s.id}
             aria-pressed={shown}
             onClick={() => onToggle(s.id)}
-            title={shown ? "隐藏这条线" : "显示这条线"}
+            title={`${s.name} · ${shown ? "隐藏这条线" : "显示这条线"}`}
             className={cn(
-              "tnum inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors hover:bg-muted",
-              !shown && "text-muted-foreground",
+              "tnum grid min-h-10 max-w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto_3rem] items-center gap-1.5 px-1 text-xs hover:bg-muted md:inline-flex md:rounded-lg md:border md:px-2.5 md:text-[13px]",
+              !shown && "bg-muted text-muted-foreground line-through",
             )}
           >
             <Swatch stroke={style(s.id).stroke} dash={style(s.id).dash} className={cn(!shown && "opacity-40")} />
-            <span>{s.name}</span>
-            <span className={cn("font-medium", last.latency === null && "text-lat-3")}>
+            <span className="truncate text-left">{s.name}</span>
+            <span className={cn("shrink-0 font-semibold", last.latency === null && "text-lat-3")}>
               {last.latency === null ? "超时" : `${Math.round(last.latency)} ms`}
             </span>
-            {s.loss > 0 && (
-              <span className={s.loss >= 20 ? "text-lat-3" : "text-lat-2-ink"}>
-                {s.loss < 10 ? s.loss.toFixed(1) : s.loss.toFixed(0)}%
-              </span>
-            )}
+            <span className={cn("shrink-0 text-right text-xs", !s.loss ? "text-muted-foreground" : s.loss >= 20 ? "text-lat-3" : "text-lat-2-ink")}>
+              <span className="sr-only">丢包率 </span>{lossText(s.loss)}
+            </span>
           </button>
         )
       })}
@@ -666,8 +701,7 @@ const LatencyHistory = memo(function LatencyHistory({ nodeId, hours, smooth }: {
           // Taken from the hub rather than summed from the buckets above, each of
           // which is already a percentage of its own bucket, so averaging them
           // would report one lost round in thirteen as 50%. Left unrounded, since
-          // `Math.round` would render 0.28% and 0.00% as the same badge, and the
-          // absence of a badge denotes no loss.
+          // `Math.round` would render 0.28% and 0.00% as the same percentage.
           const loss = data?.loss?.[id] ?? 0
           return { id, name: data?.probes?.[id] ?? `探测 ${id}`, points, loss }
         })
@@ -734,9 +768,14 @@ const LatencyHistory = memo(function LatencyHistory({ nodeId, hours, smooth }: {
             style={style}
             onToggle={(id) => setHiddenProbes((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]))}
           />
-          <div className="h-80 w-full text-muted-foreground">
+          <div className="h-60 w-full text-muted-foreground sm:h-80">
             {shownProbes.length === 0 ? (
-              <p className="py-8 text-center text-sm">没有选中任何探测</p>
+              <div className="py-8 text-center text-sm">
+                <p>没有选中任何探测</p>
+                <button className="mt-2 rounded-md border px-3 py-1.5 text-foreground hover:bg-muted" onClick={() => setHiddenProbes([])}>显示全部</button>
+              </div>
+            ) : shownProbes.every((s) => s.points.every((p) => p.latency === null)) ? (
+              <p className="py-8 text-center text-sm">所选线路在这段时间内全部超时</p>
             ) : (
                 <ResponsiveContainer>
                   <ComposedChart data={pingRows}>
@@ -744,7 +783,7 @@ const LatencyHistory = memo(function LatencyHistory({ nodeId, hours, smooth }: {
                     <XAxis {...timeAxis(pingRows, hours)} />
                     {/* Not anchored at zero: these lines live in a narrow band
                         far from it, and zero flattens every wobble. */}
-                    <YAxis unit="ms" width={52} domain={["auto", "auto"]} {...AXIS} />
+                    <YAxis unit="ms" width={52} domain={["auto", "auto"]} padding={{ bottom: 8 }} {...AXIS} />
                     <Tooltip
                       {...TOOLTIP}
                       // The line is drawn from what answered, so without this a

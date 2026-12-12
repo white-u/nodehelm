@@ -23,14 +23,24 @@ try {
     metrics: null, os: "Debian", kernel: "", arch: "", virt: "none", cpu_name: "", cpu_cores: 0,
     mem_total: 0, swap_total: 0, disk_total: 0, agent_version: "", price: 0, expires_at: null,
   }
-  const list = { nodes: [node] }
+  let list = { nodes: [node] }
   await page.routeWebSocket("**/api/ws?*", (socket) => socket.send(JSON.stringify(list)))
   await page.route("**/api/me", (route) => route.fulfill({ json: { authed: true, public_page: true, site_name: "路线测试" } }))
   await page.route("**/api/nodes", (route) => route.fulfill({ json: list }))
   await page.route("**/api/nodes/1/metrics?*", (route) => route.fulfill({ json: { metrics: [], ping: [], probes: {} } }))
   await page.route("**/api/themes/default/config", (route) => route.fulfill({ json: {} }))
 
-  const trace = (ts, label) => ({ ts, reached: false, hops: [], chain: [{ stage: 1, label }] })
+  const trace = (ts, label) => ({
+    ts, reached: false, chain: [{ stage: 1, label }],
+    hops: [{
+      ttl: 1, ips: ["2001:db8:1234:5678:abcd:abcd:abcd:ffff", "192.0.2.1"], stage: 1, kind: "node",
+      title: "网关", sub: "示例网络", sent: 3, recv: 1, best: 101, avg: 103.5,
+    }, {
+      ttl: 2, ips: ["192.0.2.2"], stage: 2, kind: "node", title: "中转", sub: "", sent: 3, recv: 1, best: 20, avg: 20,
+    }, {
+      ttl: 3, ips: ["192.0.2.3"], stage: 2, kind: "node", title: "中转", sub: "", sent: 3, recv: 2, best: 70, avg: 80,
+    }],
+  })
   const summary = { carrier: "联通", level: "opt", line: "联通" }
   const change = (ts) => ({ ts, kind: "up", before: summary, after: summary })
   const tasks = [
@@ -133,6 +143,80 @@ try {
   await start.waitFor()
   assert.deepEqual(errors, [])
   console.log("route history follows the current selection and manual detection keeps a single read in flight")
+
+  // The overview ranks the current group, independent of availability on other nodes.
+  const metrics = {
+    uptime: 100, cpu: 1, load: [0, 0, 0], mem_total: 1024, mem_used: 512, swap_total: 0, swap_used: 0,
+    disk_total: 2048, disk_used: 1024, total_rx: 100, total_tx: 200, month_rx: 50, month_tx: 100, tcp: 3, udp: 4, procs: 20,
+  }
+  list = { nodes: [[1, 0], [2, 1], [2, 1], [0, 4], [9, 9], [0, 0]].map(([net_rx, net_tx], i) => ({
+    ...node, ...metrics, id: i + 1, name: `节点${i} · 测试`, group: i === 5 ? "静默" : "常规",
+    online: i !== 4, cpu_cores: 2, day_rx: i === 5 ? 1_000_000_000 : 0, day_tx: 20, traffic_base: i === 5 ? 1000 : 1024, traffic_limit: 0,
+    public_remark: "访客说明", remark: "内部记录",
+    metrics: { ...metrics, net_rx, net_tx },
+  })) }
+  await page.route("**/api/latency", (route) => route.fulfill({ json: {
+    step: 180, until: 7200, nodes: { 1: {
+      probes: { 1: "电信", 2: "联通" }, loss: { 2: 100 },
+      ping: [{ task_id: 1, ts: 7020, latency: 45 }, { task_id: 2, ts: 7200, latency: null }],
+    } },
+  } }))
+  await page.goto(base)
+  const leaders = page.getByRole("list", { name: /实时网速前三名/ })
+  await leaders.waitFor()
+  assert.deepEqual(await leaders.getByRole("listitem").evaluateAll((items) => items.map((item) => item.title)),
+    ["节点3 · 测试", "节点1 · 测试", "节点2 · 测试"])
+  await page.getByText("丢包率", { exact: true }).waitFor()
+  assert.deepEqual(await page.getByTitle("图示时段丢包率").allTextContents(), ["0%", "100%"])
+  await page.getByText("954 MiB", { exact: true }).waitFor()
+  await page.getByTitle(/当前时段暂无数据，上一时段/).getByLabel("上一时段").waitFor()
+  assert.equal(await page.getByLabel("上一时段").count(), 1)
+  await page.setViewportSize({ width: 320, height: 780 })
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await page.getByRole("button", { name: /静默/ }).click()
+  await leaders.getByText("0 B/s").waitFor()
+  await page.getByText("1.00 GB", { exact: true }).waitFor()
+  assert.equal(await leaders.getByRole("listitem").count(), 1)
+  assert.deepEqual(errors, [])
+  await page.route("**/api/nodes/1/metrics?*", (route) => route.fulfill({ json: {
+    metrics: [], probes: { 1: "湖北移动", 2: "湖北联通" }, loss: { 2: 100 },
+    ping: [{ task_id: 1, ts: 7200, latency: 1 }, { task_id: 2, ts: 7200, latency: null }],
+  } }))
+  await page.getByRole("button", { name: /常规/ }).click()
+  await page.getByRole("button", { name: /节点0 · 测试/ }).last().click()
+  const config = page.locator("details").filter({ hasText: "节点配置" })
+  await config.waitFor()
+  await page.getByText("访客说明").waitFor()
+  await page.getByText("内部记录").waitFor()
+  assert.equal(await config.evaluate((el) => el.open), false)
+  await config.locator("summary").click()
+  await page.getByRole("button", { name: "网络延迟" }).click()
+  const mobile = page.getByRole("button", { name: /湖北移动/ })
+  await mobile.waitFor()
+  assert.match(await mobile.innerText(), /0%/)
+  await mobile.click()
+  await page.getByText("所选线路在这段时间内全部超时").waitFor()
+  await page.getByRole("button", { name: /湖北联通/ }).click()
+  await page.getByRole("button", { name: "显示全部" }).click()
+  assert.equal(await mobile.getAttribute("aria-pressed"), "true")
+  assert.equal(await config.evaluate((el) => el.open), true)
+  await page.getByRole("button", { name: "路由", exact: true }).click()
+  await page.locator("td").filter({ hasText: "67%" }).waitFor()
+  await page.locator("td").filter({ hasText: "2001:db8" }).waitFor()
+  const merged = page.locator("tr").filter({ hasText: "192.0.2.3" })
+  await merged.getByText(/20\.0 \/ 60\.0/).waitFor()
+  assert.match(await merged.innerText(), /50%/)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await page.getByRole("button", { name: "返回节点列表" }).click()
+  assert.equal(await page.getByRole("button", { name: /常规/ }).getAttribute("aria-pressed"), "true")
+  assert.deepEqual(errors, [])
+  await page.route("**/api/me", (route) => route.fulfill({ json: { authed: false, public_page: true, site_name: "路线测试" } }))
+  await page.goto(base + "/node/1")
+  await page.getByText("访客说明").waitFor()
+  assert.equal(await page.getByText("内部记录").count(), 0)
+  assert.deepEqual(errors, [])
+  console.log("mobile details expose loss and addresses, restore lines and keep the selected group")
+  console.log("overview respects group, online state, tied speeds, zero throughput and packet loss")
 } finally {
   await browser?.close()
   const closed = once(server.httpServer, "close")

@@ -156,3 +156,32 @@
 
 /* Tabular figures keep live numbers from shifting as they update. */
 .tnum { font-variant-numeric: tabular-nums; }
+
+/* Keep addresses and loss visible on narrow screens. The same cells form
+   a description, address and measurements below each hop number. */
+@media (width < 48rem) {
+  .route-hops, .route-hops tbody { display: block; }
+  .route-hops thead { @apply sr-only; }
+  .route-hops tr {
+    display: grid;
+    grid-template-columns: 3rem minmax(0, 1fr) auto;
+    grid-template-areas: "hop info info" ". address address" ". loss time";
+    @apply gap-x-1 gap-y-1 border-b py-2;
+  }
+  .route-hops tbody tr td { @apply border-0 p-0; }
+  .route-hops td:first-child { grid-area: hop; }
+  .route-hops td:nth-child(2) { grid-area: address; }
+  .route-hops td:nth-child(3) { grid-area: info; }
+  .route-hops td:nth-child(4) { grid-area: loss; font-size: 0.75rem; }
+  .route-hops td:nth-child(5) { grid-area: time; font-size: 0.75rem; }
+  .route-hops tr:has(td:only-child) { display: block; padding: 0; }
+  .route-hops tbody tr td:only-child { @apply px-2 py-1; display: block; }
+}
+
+@media (width < 23rem) {
+  .route-hops tr {
+    grid-template-columns: 3rem minmax(0, 1fr);
+    grid-template-areas: "hop info" ". address" ". loss" ". time";
+  }
+  .route-hops td:nth-child(5) { text-align: left; }
+}

@@ -90,32 +90,32 @@ function Warn({ children }: { children: React.ReactNode }) {
 // column on a phone.
 function Chain({ steps }: { steps: Step[] }) {
   return (
-    <ol className="flex flex-col sm:flex-row">
+    <ol className="flex flex-col md:flex-row">
       {steps.map((s, i) => {
         const last = i === steps.length - 1
         return (
           <li
             key={i}
             className={cn(
-              "grid min-w-0 grid-cols-[10px_1fr] gap-x-2.5 pb-2.5 sm:block sm:pb-0",
-              last ? "sm:flex-none" : "sm:flex-1 sm:pr-2",
+              "grid min-w-0 grid-cols-[10px_4rem_minmax(0,1fr)] gap-x-2 pb-3 md:block md:pb-0",
+              last ? "md:max-w-40 md:flex-none" : "md:flex-1",
               s.dim && "text-muted-foreground",
             )}
           >
-            <div className="col-start-2 text-[11px] text-muted-foreground">{STAGES[s.stage]}</div>
-            <div className="relative col-start-1 row-span-2 row-start-1 sm:my-1.5 sm:h-2.5">
+            <div className="col-start-2 self-center text-xs text-muted-foreground">{STAGES[s.stage]}</div>
+            <div className="relative col-start-1 row-start-1 md:my-1.5 md:h-2.5">
               {!last && (
-                <span className="absolute top-1.5 -bottom-2.5 left-[4.5px] w-px bg-border sm:top-[4.5px] sm:-right-2 sm:bottom-auto sm:left-1.5 sm:h-px sm:w-auto" />
+                <span className="absolute top-1.5 -bottom-4 left-[4.5px] w-px bg-border md:top-[4.5px] md:right-0 md:bottom-auto md:left-1.5 md:h-px md:w-auto" />
               )}
               <span
                 className={cn(
-                  "relative z-[1] mt-1 block size-2.5 rounded-full sm:mt-0",
+                  "relative z-[1] mt-1 block size-2.5 rounded-full md:mt-0",
                   s.dim ? "border border-dashed border-muted-foreground bg-card" : "bg-foreground",
                 )}
               />
             </div>
-            <div className="col-start-2 flex min-w-0 items-center gap-1.5 text-[13px] whitespace-nowrap">
-              <span className="truncate">{s.label}</span>
+            <div className="col-start-3 flex min-w-0 flex-wrap items-center gap-1.5 text-[13px] font-medium wrap-anywhere md:pr-2">
+              <span className="min-w-0">{s.label}</span>
               {s.tier && <TierBadge level={s.tier}>{WORD[s.tier]}</TierBadge>}
               {s.warn && <Warn>{s.warn}</Warn>}
             </div>
@@ -145,9 +145,12 @@ function merge(hops: Hop[]): Row[] {
     prev.last = h.ttl
     prev.ips = [...new Set([...prev.ips, ...h.ips])]
     prev.sent += h.sent
+    // Each hop's average covers its replies, not its unanswered probes.
+    if (h.avg !== undefined && h.recv > 0) {
+      prev.avg = prev.avg === undefined ? h.avg : (prev.avg * prev.recv + h.avg * h.recv) / (prev.recv + h.recv)
+    }
     prev.recv += h.recv
     if (h.best !== undefined) prev.best = prev.best === undefined ? h.best : Math.min(prev.best, h.best)
-    if (h.avg !== undefined) prev.avg = h.avg
   }
   return rows
 }
@@ -161,14 +164,14 @@ function Hops({ hops }: { hops: Hop[] }) {
     if (i === 0 || rows[i - 1].stage !== r.stage) opens.set(i, opens.size)
   })
   return (
-    <table className="w-full border-collapse text-[13px] sm:table-fixed">
+    <table className="route-hops w-full table-fixed border-collapse text-[13px]">
       <thead>
         <tr className="border-b text-left text-xs text-muted-foreground [&>th]:px-1 [&>th]:py-1.5 [&>th]:font-medium sm:[&>th]:px-2">
-          <th className="w-11 sm:w-14">#</th>
-          <th className="hidden w-[24%] sm:table-cell">IP</th>
+          <th className="w-16">#</th>
+          <th className="w-[24%]">IP</th>
           <th>说明</th>
-          <th className="hidden w-16 text-right sm:table-cell">丢包</th>
-          <th className="w-28 text-right sm:w-44">最好 / 平均</th>
+          <th className="w-16 text-right">丢包</th>
+          <th className="w-48 text-right">最好 / 平均 (ms)</th>
         </tr>
       </thead>
       <tbody className="[&>tr>td]:border-b [&>tr>td]:px-1 [&>tr>td]:py-1.5 [&>tr>td]:align-top sm:[&>tr>td]:px-2">
@@ -177,7 +180,7 @@ function Hops({ hops }: { hops: Hop[] }) {
           const head =
             order !== undefined ? (
               <tr key={`s${r.ttl}`}>
-                <td colSpan={5} className="pt-4 text-xs font-medium text-muted-foreground">
+                <td colSpan={5} className="bg-muted text-xs font-medium text-muted-foreground">
                   {"①②③④⑤⑥"[order]} {STAGES[r.stage]}
                 </td>
               </tr>
@@ -188,7 +191,7 @@ function Hops({ hops }: { hops: Hop[] }) {
               head,
               <tr key={r.ttl} className="text-xs text-muted-foreground">
                 {num}
-                <td className="hidden sm:table-cell">*</td>
+                <td className="hidden md:table-cell">*</td>
                 <td colSpan={3}>无响应</td>
               </tr>,
             ]
@@ -197,36 +200,40 @@ function Hops({ hops }: { hops: Hop[] }) {
           const ips = r.ips.join(", ")
           return [
             head,
-            <tr key={r.ttl}>
+            <tr key={r.ttl} className="hover:bg-muted/50">
               {num}
-              <td className={cn("hidden truncate tnum sm:table-cell", r.kind === "internal" && "text-muted-foreground")} title={ips}>
+              <td className={cn("tnum break-all max-md:text-xs max-md:text-muted-foreground", r.kind === "internal" && "text-muted-foreground")} title={ips}>
                 {r.ips[0] ?? "*"}
                 {r.ips.slice(1).map((ip) => (
-                  <span key={ip} className="block truncate text-xs text-muted-foreground">{ip}</span>
+                  <span key={ip} className="block text-xs text-muted-foreground">{ip}</span>
                 ))}
               </td>
-              <td className="min-w-0">
+              <td className="min-w-0 wrap-anywhere">
                 <span className={cn("inline-flex flex-wrap items-center gap-1.5", r.kind === "target" && "font-semibold")}>
                   {r.kind === "internal" ? <Warn>局域网</Warn> : r.title}
                   {r.tier && <TierBadge level={r.tier.level}>{r.tier.name} {WORD[r.tier.level]}</TierBadge>}
                   {r.warn && <Warn>{r.warn}</Warn>}
                 </span>
                 {(r.sub || r.location) && (
-                  <small className="block wrap-break-word text-xs text-muted-foreground">
+                  <small className="block wrap-anywhere text-xs text-muted-foreground">
                     {[r.sub, r.location].filter(Boolean).join(" · ")}
                   </small>
                 )}
-                <small className="block text-xs break-all text-muted-foreground sm:hidden">{ips}</small>
               </td>
-              <td className={cn("hidden text-right tnum sm:table-cell", loss > 0 && "text-muted-foreground")}>{loss}%</td>
-              <td className="text-right whitespace-nowrap tnum">
+              <td className="tnum md:text-right">
+                <span className="text-muted-foreground md:hidden">丢包 </span>
+                {r.sent ? `${loss}%` : "—"}
+              </td>
+              <td className="tnum text-right whitespace-nowrap">
+                <span className="text-muted-foreground md:hidden">最好 / 平均 </span>
                 {r.best !== undefined && r.best >= 5 && (
                   <span
-                    className="mr-1.5 hidden h-1.5 rounded-full bg-muted-foreground/70 align-middle sm:inline-block"
+                    className="mr-1.5 hidden h-1.5 rounded-full bg-muted-foreground/70 align-middle lg:inline-block"
                     style={{ width: Math.max(4, Math.round((r.best / slowest) * 56)) }}
                   />
                 )}
                 {r.best !== undefined ? `${r.best.toFixed(1)} / ${(r.avg ?? r.best).toFixed(1)}` : "—"}
+                {r.best !== undefined && <span className="md:hidden"> ms</span>}
               </td>
             </tr>,
           ]
@@ -412,7 +419,7 @@ export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; o
   }
 
   const runButton = (
-    <Button variant="ghost" size="sm" className="h-6 border px-2 text-xs" disabled={busy || !online} onClick={run} title={online ? undefined : "节点离线"}>
+    <Button variant="ghost" size="sm" className="h-8 border px-2.5 text-xs" disabled={busy || !online} onClick={run} title={online ? undefined : "节点离线"}>
       {busy ? "检测中…" : "立即检测"}
     </Button>
   )
@@ -433,6 +440,7 @@ export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; o
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         {tasks.length > 1 ? (
           <Segmented
+            className="[&>button]:min-h-8 [&>button]:max-w-full [&>button]:truncate"
             options={tasks.map((t) => ({ value: t.id, label: t.name }))}
             value={task.id}
             onChange={(id) => {
@@ -443,13 +451,13 @@ export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; o
             }}
           />
         ) : (
-          <h4 className="text-sm font-medium">{task.name}</h4>
+          <h4 className="text-sm font-medium wrap-anywhere">{task.name}</h4>
         )}
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tnum">
           {historical && <span className="text-foreground">历史记录</span>}
           <span>{facts}</span>
           {historical ? (
-            <Button variant="ghost" size="sm" className="h-6 border px-2 text-xs" onClick={clearHistory}>返回最新</Button>
+            <Button variant="ghost" size="sm" className="h-8 border px-2.5 text-xs" onClick={clearHistory}>返回最新</Button>
           ) : runButton}
         </div>
       </div>

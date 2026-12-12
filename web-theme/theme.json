@@ -2,7 +2,7 @@
   "name": "默认主题",
   "short": "default",
   "description": "内置状态面板，黑白配色",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "author": "white-u",
   "url": "",
   "config": [
@@ -11,14 +11,14 @@
       "type": "boolean",
       "label": "显示汇总",
       "default": true,
-      "help": "节点列表上方的节点数、最忙节点、流量和网速四格"
+      "help": "节点列表上方的在线节点、实时网速与前三名、今日流量和累计流量"
     },
     {
       "key": "show_latency",
       "type": "boolean",
       "label": "卡片显示延迟",
       "default": true,
-      "help": "节点卡片底部最近一小时的延迟"
+      "help": "节点卡片底部最近一小时的延迟与丢包率"
     },
     {
       "key": "latency_probes",
