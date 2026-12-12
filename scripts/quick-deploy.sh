@@ -76,6 +76,7 @@ python3 management/tests/integration_http.py "$CARGO_TARGET_DIR/debug/monitor-hu
 echo '后台检查通过'
 
 # A hub serves both architectures' agents, so both go into the build.
+unset NODEHELM_REUSED_AGENT_VERSION
 mkdir -p target/agents
 for a in x86_64 aarch64; do
   out=target/agents/monitor-agent-$a-unknown-linux-musl
@@ -87,6 +88,27 @@ for a in x86_64 aarch64; do
     run "$@" > "$out" || die "后台没有提供 $a 监控 Agent，改用 --agent 在本机构建"
   fi
 done
+if [ -z "$AGENT" ]; then
+  # Read the agents' --help banner without executing downloaded binaries.
+  # Both architectures must advertise the same version.
+  NODEHELM_REUSED_AGENT_VERSION=$(python3 - <<'PYTHON'
+import pathlib
+import re
+
+versions = set()
+for arch in ('x86_64', 'aarch64'):
+    binary = pathlib.Path(f'target/agents/monitor-agent-{arch}-unknown-linux-musl')
+    matches = re.findall(rb'monitor-agent ([0-9]+\.[0-9]+\.[0-9]+)\n\nUsage: monitor-agent ', binary.read_bytes())
+    if len(matches) != 1:
+        raise SystemExit(f'无法确认 {arch} Agent 版本，请核对原后台或使用 --agent')
+    versions.add(matches[0])
+if len(versions) != 1:
+    raise SystemExit('两种架构的 Agent 版本不一致，已停止部署')
+print(versions.pop().decode('ascii'))
+PYTHON
+  )
+  export NODEHELM_REUSED_AGENT_VERSION
+fi
 NODEHELM_REQUIRE_AGENTS=1 cargo zigbuild --quiet --release --locked --target "$TARGET"
 
 CMD='umask 077 && d=$(mktemp -d) && cat > "$d/monitor-hub" && echo "$d/monitor-hub"'

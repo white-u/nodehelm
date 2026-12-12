@@ -46,7 +46,12 @@ fn agents() {
     let required = std::env::var("NODEHELM_REQUIRE_AGENTS").is_ok_and(|v| v == "1");
     assert!(!required || found == 2, "NODEHELM_REQUIRE_AGENTS is set but {AGENTS} lacks an agent");
     assert!(found != 1, "{AGENTS} holds one agent; a hub serves both architectures or neither");
-    let version = if found == 2 { agent_version() } else { String::new() };
+    println!("cargo:rerun-if-env-changed=NODEHELM_REUSED_AGENT_VERSION");
+    let version = if found == 2 {
+        env::var("NODEHELM_REUSED_AGENT_VERSION").unwrap_or_else(|_| agent_version())
+    } else {
+        String::new()
+    };
     code += &format!("pub const VERSION: &str = {version:?};\n");
     std::fs::write(out.join("agents.rs"), code).unwrap();
 }
