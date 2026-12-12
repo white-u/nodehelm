@@ -149,8 +149,9 @@ try {
     uptime: 100, cpu: 1, load: [0, 0, 0], mem_total: 1024, mem_used: 512, swap_total: 0, swap_used: 0,
     disk_total: 2048, disk_used: 1024, total_rx: 100, total_tx: 200, month_rx: 50, month_tx: 100, tcp: 3, udp: 4, procs: 20,
   }
+  const names = ["节点0 · 测试", "Tencent-新加坡", "QDE-阿姆斯特丹", "Aliyun-香港 · Central"]
   list = { nodes: [[1, 0], [2, 1], [2, 1], [0, 4], [9, 9], [0, 0]].map(([net_rx, net_tx], i) => ({
-    ...node, ...metrics, id: i + 1, name: `节点${i} · 测试`, group: i === 5 ? "静默" : "常规",
+    ...node, ...metrics, id: i + 1, name: names[i] ?? `节点${i} · 测试`, group: i === 5 ? "静默" : "常规",
     online: i !== 4, cpu_cores: 2, day_rx: i === 5 ? 1_000_000_000 : 0, day_tx: 20, traffic_base: i === 5 ? 1000 : 1024, traffic_limit: 0,
     public_remark: "访客说明", remark: "内部记录",
     metrics: { ...metrics, net_rx, net_tx },
@@ -165,7 +166,14 @@ try {
   const leaders = page.getByRole("list", { name: /实时网速前三名/ })
   await leaders.waitFor()
   assert.deepEqual(await leaders.getByRole("listitem").evaluateAll((items) => items.map((item) => item.title)),
-    ["节点3 · 测试", "节点1 · 测试", "节点2 · 测试"])
+    [names[3], names[1], names[2]])
+  for (const width of [1366, 1024, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 780 })
+    const labels = leaders.locator("li > span:first-child")
+    assert.deepEqual(await labels.allTextContents(), [names[3], names[1], names[2]])
+    assert(await labels.evaluateAll(items => items.every(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)), `leader names fit at ${width}px`)
+  }
+  await page.setViewportSize({ width: 1280, height: 780 })
   await page.getByText("丢包率", { exact: true }).waitFor()
   assert.deepEqual(await page.getByTitle("图示时段丢包率").allTextContents(), ["0%", "100%"])
   await page.getByText("954 MiB", { exact: true }).waitFor()
