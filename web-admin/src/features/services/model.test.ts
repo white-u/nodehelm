@@ -28,8 +28,10 @@ console.log("service name defaults, hidden configuration preservation and SB fie
 const pm: PmPolicy = { port: 23456, name: "PM", quota_gb: 0, quota_mode: "in_out", reset_day: 0, expiry_date: "", egress_mbps: 0 }
 assert.deepEqual(pmPayload(pmDraft(pm)), pm, "a rule without an IP limit keeps its earlier shape")
 // The form asks for the count that warns; the rule keeps the original PM's limit below it.
-const limitedDraft = { ...pmWarnChange(pmDraft(pm), 3), whitelist: " 203.0.113.7,2001:db8::1\n\n198.51.100.2，" }
-assert.deepEqual(pmPayload(limitedDraft).ip_limit, { max_ips: 3, cooldown_min: 30, whitelist: ["203.0.113.7", "2001:db8::1", "198.51.100.2"] })
+const legacyWhitelist = ["203.0.113.7", "2001:db8::1", "198.51.100.0/24"]
+const limitedDraft = pmDraft({ ...pm, ip_limit: { max_ips: 3, cooldown_min: 30, whitelist: legacyWhitelist } })
+assert.deepEqual(pmPayload(limitedDraft).ip_limit, { max_ips: 3, cooldown_min: 30, whitelist: legacyWhitelist })
+assert.deepEqual(pmPayload(pmWarnChange(limitedDraft, 4)).ip_limit?.whitelist, legacyWhitelist, "editing a threshold preserves the legacy IPs and CIDRs")
 assert.deepEqual(pmPayload(pmDraft(pmPayload(limitedDraft))), pmPayload(limitedDraft))
 assert.deepEqual(pmPayload({ ...limitedDraft, block: true }).ip_limit?.block, true)
 assert.deepEqual(pmPayload(pmDraft(pmPayload({ ...limitedDraft, block: true }))), pmPayload({ ...limitedDraft, block: true }))
@@ -59,11 +61,6 @@ assert.throws(() => pmPayload({ ...customSteps, block_ips: 8 }), /阻断阈值�
 assert.throws(() => pmPayload({ ...customSteps, block_ips: 4096 }), /最大 4095/)
 assert.equal(ipThresholds({ max_ips: 4, alarm_ips: 8, block_ips: 12, block: true }), ">4 告警 · >8 报警 · >12 阻断新增 IP")
 assert.equal(ipThresholds({ max_ips: 3, block: true }), ">3 告警 · >5 报警 · >6 阻断新增 IP")
-assert.doesNotThrow(() => pmPayload({ ...limitedDraft, whitelist: "203.0.113.0/24 2001:db8::/64" }))
-assert.throws(() => pmPayload({ ...limitedDraft, whitelist: "fe80::1%eth0" }))
-assert.throws(() => pmPayload({ ...limitedDraft, whitelist: "256.1.1.1" }))
-assert.throws(() => pmPayload({ ...limitedDraft, whitelist: Array.from({ length: 33 }, (_, n) => `192.0.2.${n}`).join(",") }), /32/)
-assert.doesNotThrow(() => pmPayload({ ...limitedDraft, whitelist: "::ffff:192.0.2.1 2001:DB8::1" }))
 assert.equal(pmSummary({ ...pm, quota_gb: 100, reset_day: 1, ip_limit: { max_ips: 3, cooldown_min: 30, whitelist: [] } }), "配额 100 GiB／每月 1 日重置／IP >3 告警 · >5 报警")
 assert.equal(pmSummary({ ...pm, ip_limit: { max_ips: 2, cooldown_min: 30, whitelist: [], block: true } }), "无限额／IP >2 告警 · >4 报警 · >5 阻断新增 IP")
 const empty = { installed: true, blocked: false, revision: "", resources: [] }
@@ -72,9 +69,7 @@ assert.equal(pmBlocked(root(), 23456), "")
 assert.match(pmBlocked(root(), 443), /1024/)
 assert.match(pmBlocked(root([23456]), 23456), /已有/)
 assert.match(pmBlocked({ ...empty }, 23456), /启用流量统计/)
-console.log("PM drafts, whitelist checks and eligibility passed")
-
-for (const whitelist of ["203.0.113.0/33", "2001:db8::/129", "203.0.113.0/", "203.0.113.0/24/1"]) assert.throws(() => pmPayload({ ...limitedDraft, whitelist }))
+console.log("PM drafts, legacy whitelist preservation and eligibility passed")
 
 // History is UTC, bounded to seven days, and never turns missing samples into zero.
 const trafficNow = Date.parse('2026-11-07T10:30:00Z') / 1000

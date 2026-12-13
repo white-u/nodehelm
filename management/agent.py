@@ -407,13 +407,19 @@ def run_action(action, args=None):
         except (OSError, ValueError) as error:
             print(f'未安装 nodehelm 命令：{error}', file=sys.stderr)
         return
-    def snapshot():
+    def snapshot(*, include_provinces=False):
         state = controller.snapshot()
         state['modules'] = {name:c.snapshot() for name,c in controllers.items() if name != 'snell'}
+        if not include_provinces:
+            # Older Hubs strictly validate snapshots. The independent cleanup
+            # worker also uses this baseline shape across Hub rollbacks.
+            pm_state = state['modules'].get('pm', {})
+            for key in ('provinces', 'province_data_ready'):
+                pm_state.pop(key, None)
         state['blocked'] = state['blocked'] or any(v['blocked'] for v in state['modules'].values())
         return state
     if action == 'status':
-        state = snapshot()
+        state = snapshot(include_provinces=True)
         for current in [state, *state['modules'].values()]:
             for item in current['resources']:
                 for key in ('psk', 'uuid', 'private_key'): item.pop(key, None)
@@ -473,6 +479,7 @@ def run_action(action, args=None):
     lifecycle = Lifecycle(controllers, execute_module_task, snapshot, binding, ROOT)
     # Never automatically erase an unresolved journal on boot.
     upkept = 0
+    province_snapshots = False
     while True:
         executed = False
         if time.monotonic() - upkept >= 60 and not lifecycle.active():
@@ -488,11 +495,12 @@ def run_action(action, args=None):
         try:
             receipt_path = ROOT / 'pending-result.json'
             pending = read(receipt_path)
-            payload = {'snapshot': snapshot(), 'result': pending}
+            payload = {'snapshot': snapshot(include_provinces=province_snapshots), 'result': pending}
             lifecycle_result = lifecycle.receipt()
             if lifecycle_result:
                 payload['lifecycle_result'] = lifecycle_result
             reply = exchange(binding, 'poll', payload)
+            province_snapshots = reply.get('pm_provinces_supported') is True
             lifecycle.acknowledge(reply.get('lifecycle_ack'))
             confirm_connection(binding)
             if receipt_path.exists():
@@ -507,6 +515,13 @@ def run_action(action, args=None):
                 # The Hub sends a failed recovery again until it is resolved on the node.
                 executed = result['status'] != 'recovery_failed'
         except urllib.error.HTTPError as error:
+            if (error.code == 422 and province_snapshots
+                    and (not error.headers or error.headers.get('X-Node-Manager-Pm-Provinces') != '1')):
+                # A Hub rolled back in place may have rejected the extended
+                # snapshot. Retry in baseline format with the same pending receipt.
+                province_snapshots = False
+                error.close()
+                continue
             if error.code == 409:
                 # Nothing was exchanged, so pending results survive until both sides match.
                 print('管理组件与后台协议不一致，暂停任务；请升级管理组件或后台。', file=sys.stderr, flush=True)

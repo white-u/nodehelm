@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Pencil, Plus, RotateCcw, Trash2 } from "lucide-react"
 import { InlinePanel, useServiceConfirmation } from "./ServiceInteractions"
-import { type ApplyIntent, type PmDraft, type PmPolicy, type PmUsage, type RootSnapshot, type Snapshot, type Status, pmAlerts, pmTrafficBars, type PmTrafficHour, type PmTrafficBar, gib, pmDraft, newPmDraft, pmPayload, pmSummary, pmAlarmChange, pmWarnChange, ipThresholdMax, ipThresholds, readManagement } from "./model"
+import { type ApplyIntent, type PmDraft, type PmPolicy, type PmUsage, type RootSnapshot, type Snapshot, type Status, pmAlerts, pmProvinces, pmTrafficBars, type PmTrafficHour, type PmTrafficBar, gib, pmDraft, newPmDraft, pmPayload, pmSummary, pmAlarmChange, pmWarnChange, ipThresholdMax, ipThresholds, readManagement } from "./model"
 
 export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, uncertain, retrying, live, writable, busy, feedback, refreshing, onDirtyChange, run, submit, opening, alerts = true }: {
   refreshes: number
@@ -51,6 +51,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
     return () => cancelAnimationFrame(frame)
   }, [])
   const [form, setForm] = useState<PmDraft | null>(start.form)
+  const [provinceDraft, setProvinceDraft] = useState<{ selected: string[]; initial: string[] } | null>(null)
   const [revision, setRevision] = useState(start.form ? view?.revision ?? "" : "")
   const [editing, setEditing] = useState(start.editing)
   const [initialForm, setInitialForm] = useState(start.form && !opening?.draft ? JSON.stringify(start.form) : "")
@@ -59,8 +60,11 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
   if (refreshes !== seenRefresh) { setSeenRefresh(refreshes); setDraftNotice("") }
   const [pending, setPending] = useState<{ id: string; uncertain?: boolean } | null>(null)
   const formTrigger = useRef<HTMLElement | null>(null)
-  const dirty = form !== null && JSON.stringify(form) !== initialForm
-  const draftStale = form !== null && revision !== view?.revision
+  const provinces = view?.provinces
+  const provincesDirty = provinceDraft !== null && (provinceDraft.selected.length !== provinceDraft.initial.length
+    || provinceDraft.selected.some(province => !provinceDraft.initial.includes(province)))
+  const dirty = provincesDirty || (form !== null && JSON.stringify(form) !== initialForm)
+  const draftStale = (form !== null || provinceDraft !== null) && revision !== view?.revision
   const portUnavailable = form !== null && !editing && !candidates.some(candidate => candidate.port === form.port)
   const formBusy = busy || pending !== null
   useLayoutEffect(() => { onDirtyChange(dirty) }, [dirty, onDirtyChange])
@@ -75,7 +79,10 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
     let cancelled = false
     queueMicrotask(() => {
       if (cancelled) return
-      if (operation?.status === "succeeded") setForm(null)
+      if (operation?.status === "succeeded") {
+        setForm(null)
+        setProvinceDraft(null)
+      }
       setPending(null)
     })
     return () => { cancelled = true }
@@ -84,6 +91,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
   function loadDraft(item?: PmPolicy) {
     const next = draftFor(item)
     if (!next) return
+    setProvinceDraft(null)
     setEditing(!!item)
     setRevision(view?.revision ?? "")
     setInitialForm(JSON.stringify(next)); setForm(next); setDraftNotice("")
@@ -94,15 +102,68 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
     if (form && editing === !!item && (!item || form.port === item.port)) { await closeForm(); return }
     if (await discard(dirty)) { formTrigger.current = trigger ?? null; loadDraft(item) }
   }
+  function loadProvinces() {
+    if (!view || !provinces) return
+    setForm(null)
+    setProvinceDraft({ selected: provinces, initial: provinces })
+    setRevision(view.revision)
+    setDraftNotice("")
+  }
+  async function editProvinces(trigger: HTMLElement) {
+    if (formBusy || !provinces) return
+    if (provinceDraft) { await closeForm(); return }
+    if (await discard(dirty)) { formTrigger.current = trigger; loadProvinces() }
+  }
   function restoreFocus() { if (formTrigger.current?.isConnected) formTrigger.current.focus({ preventScroll: true }) }
-  async function closeForm() { if (!formBusy && await discard(dirty)) { setForm(null); requestAnimationFrame(restoreFocus) } }
+  async function closeForm() {
+    if (!formBusy && await discard(dirty)) {
+      setForm(null)
+      setProvinceDraft(null)
+      requestAnimationFrame(restoreFocus)
+    }
+  }
   async function reloadDraft() {
-    if (formBusy || !view || !form || !await confirm("重新载入最新配置将替换当前草稿，是否继续？", { label: "重新载入" })) return
+    if (formBusy || !view || (!form && !provinceDraft) || !await confirm("重新载入最新配置将替换当前草稿，是否继续？", { label: "重新载入" })) return
+    if (provinceDraft) { loadProvinces(); return }
+    if (!form) return
     const latest = editing ? rules?.find(item => item.port === form.port) : undefined
     if (editing && !latest) { setForm(null); setDraftNotice("该流量统计规则已被删除，草稿已关闭。") }
     else if (!editing && !candidates.length) { setForm(null); setDraftNotice("暂无可用业务端口，草稿已关闭。") }
     else loadDraft(latest)
   }
+
+  const staleNotice = draftStale && !pending && <div role="alert" className="space-y-2 rounded-xl border border-destructive/30 bg-destructive/8 p-3 text-sm">
+    <p>服务器配置已更新，当前草稿已保留。请先重新载入最新配置，再修改并保存。</p>
+    <Button type="button" variant="outline" disabled={formBusy || refreshing || !view || !writable} onClick={() => { void reloadDraft() }}>重新载入最新配置</Button>
+  </div>
+
+  const provinceEditor = provinceDraft && <InlinePanel title="编辑省级白名单" testId="pm-province-editor" busy={formBusy} closable={false} embedded onClose={() => { void closeForm() }}>
+    {feedback}
+    <form className="space-y-4" onSubmit={event => {
+      event.preventDefault()
+      if (!writable || formBusy || !provincesDirty || draftStale || !provinces) return
+      void run(async () => {
+        if (!await confirm(`保存 ${node} 的省级白名单？这将应用于该节点所有受管端口。`, { label: "应用白名单" })) return
+        await submit("configure", { provinces: provinceDraft.selected }, revision, undefined, (id, uncertain) => setPending({ id, uncertain }))
+      })
+    }}>
+      {staleNotice}
+      <fieldset disabled={!writable || formBusy} className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
+        <legend className="sr-only">选择省级地区</legend>
+        {pmProvinces.map(province => <label key={province} className="flex min-w-0 items-center gap-2 rounded-lg border border-border/70 px-2.5 py-2 text-sm font-medium has-checked:border-primary/45 has-checked:bg-primary/10">
+          <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={provinceDraft.selected.includes(province)} onChange={event => {
+            const selected = event.target.checked ? [...provinceDraft.selected, province] : provinceDraft.selected.filter(item => item !== province)
+            setProvinceDraft({ ...provinceDraft, selected })
+          }} />
+          <span>{province}</span>
+        </label>)}
+      </fieldset>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button type="button" variant="outline" className="min-h-11" disabled={formBusy} onClick={() => { void closeForm() }}>取消</Button>
+        <Button type="submit" className="min-h-11" disabled={!writable || formBusy || !provincesDirty || draftStale || !provinces}>保存白名单</Button>
+      </div>
+    </form>
+  </InlinePanel>
 
   // Placed as in the other modules: a new rule under its button, an edited one in its own card.
   const editor = form && <InlinePanel title={editing ? `编辑 · ${rules?.find(rule => rule.port === form.port)?.name ?? form.port}` : "新增流量统计规则"} testId="pm-policy-editor" busy={formBusy} closable={false} embedded={editing} onClose={() => { void closeForm() }}>
@@ -117,7 +178,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
           await submit("apply", payload, revision, editing ? "update" : "create", (id, uncertain) => setPending({ id, uncertain }))
         })
       }}>
-        {draftStale && !pending && <div role="alert" className="space-y-2 rounded-xl border border-destructive/30 bg-destructive/8 p-3 text-sm"><p>服务器配置已更新，当前草稿已保留。请先重新载入最新配置，再修改并保存。</p><Button type="button" variant="outline" disabled={formBusy || refreshing || !view || !writable} onClick={() => { void reloadDraft() }}>重新载入最新配置</Button></div>}
+        {staleNotice}
         {/* A floated legend is laid out as a grid row inside the shaded box, not across its top edge. */}
         <fieldset disabled={formBusy} className="grid gap-3.5 rounded-xl bg-muted/35 p-3.5 sm:grid-cols-2">
           <legend className="float-left -mb-1 text-xs font-semibold text-muted-foreground sm:col-span-2">基础</legend>
@@ -138,13 +199,25 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
     </InlinePanel>
 
   return <div className="space-y-4">
-    {!form && feedback}
+    {!form && !provinceDraft && feedback}
     {draftNotice && <p role="status" className="text-sm">{draftNotice}</p>}
     <div className="space-y-3">
       {view?.blocked && <p className="text-sm text-destructive">流量统计状态需要在 VPS 核实。规则表确认已缺失时，可由 root 执行 python3 /opt/node-manager/pm.py repair --confirm-checkpoint-loss，从最近的持久检查点重建。</p>}
       {form && !view?.installed && editor}
       {!view ? <p>此管理组件尚未上报受管流量统计。绑定并升级组件后可配置。</p> :
         !view.installed ? <p className="text-sm text-muted-foreground">请先启用流量统计。</p> : <>
+          <div data-testid="pm-province-whitelist" className="min-w-0 space-y-2.5 rounded-xl border border-border/80 bg-card p-4 shadow-xs">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <h3 className="text-sm font-semibold">省级白名单</h3>
+                <p className="text-xs text-muted-foreground">{provinces ? "命中的来源 IP 免于本节点所有受管端口的在线 IP 计数和阈值阻断，流量和配额照常统计。" : "升级节点管理组件后可设置。"}</p>
+              </div>
+              {provinces && <Button type="button" variant="outline" className="min-h-10" disabled={!writable || formBusy} aria-expanded={provinceDraft !== null} onClick={event => { void editProvinces(event.currentTarget) }}><Pencil aria-hidden="true" />{provinceDraft ? "收起编辑" : "设置省级白名单"}</Button>}
+            </div>
+            {provinces && <p className="text-sm">{provinces.length ? provinces.join("、") : <span className="text-muted-foreground">未设置</span>}</p>}
+            {live && !!provinces?.length && view.province_data_ready !== true && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">归属数据尚未就绪，请稍后刷新此节点。</p>}
+            {provinceEditor}
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-3"><span className="text-xs font-medium text-muted-foreground">端口规则 · <span className="tnum">{rules?.length ?? 0}</span></span><Button className="min-h-10 shadow-xs" disabled={!writable || formBusy || !candidates.length} aria-expanded={!!form && !editing} onClick={event => { void edit(undefined, event.currentTarget) }}><Plus aria-hidden="true" />新增流量统计规则</Button></div>
           {form && (!editing || !rules?.some(rule => rule.port === form.port)) && editor}
           {!candidates.length && <p className="text-sm text-muted-foreground">{eligible.length ? "所有可用端口均已添加流量统计规则。" : "暂无可用业务端口。请先启动监听 1024–65535 的 Snell、singbox 或 realm 转发实例。"}</p>}
@@ -194,9 +267,13 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
                   <dd className="mt-0.5 font-medium tnum text-foreground">{rule.ip_limit ? ipThresholds(rule.ip_limit) : "未开启"}</dd>
                 </div>
                 <div>
-                  <dt className="text-muted-foreground">白名单 / 更新</dt>
-                  <dd className="mt-0.5 truncate font-mono text-foreground">{rule.ip_limit?.whitelist?.length ? rule.ip_limit.whitelist.join(", ") : "无白名单"}{usage ? ` · ${new Date(usage.sampled_at * 1000).toLocaleTimeString()}` : ""}</dd>
+                  <dt className="text-muted-foreground">用量更新</dt>
+                  <dd className="mt-0.5 tnum text-foreground">{usage ? new Date(usage.sampled_at * 1000).toLocaleTimeString() : "待确认"}</dd>
                 </div>
+                {!!rule.ip_limit?.whitelist.length && <div className="min-w-0 sm:col-span-3">
+                  <dt className="text-muted-foreground">旧版端口白名单</dt>
+                  <dd className="mt-0.5 break-all font-mono text-foreground">{rule.ip_limit.whitelist.join(", ")}</dd>
+                </div>}
               </dl>
               <div className="flex flex-wrap items-start gap-x-6 gap-y-2 text-xs">
                 <PortTraffic key={`${nodeId}:${rule.port}`} node={nodeId} port={rule.port} refreshes={refreshes} />
@@ -233,8 +310,6 @@ export function PmFields({ form, setForm, busy, alerts = true }: { form: PmDraft
         {form.max_ips > 0 && form.block && <label className="grid gap-1.5 text-sm font-medium">阻断：在线 IP 超过<Input className="block tnum sm:max-w-48" aria-label="阻断：在线 IP 超过" type="number" required min={form.alarm_ips + 1} max={ipThresholdMax} value={form.block_ips} onChange={e => setForm({ ...form, block_ips: Number(e.target.value) })} /></label>}
       </div>
       {form.max_ips > 0 && <p className="text-xs text-muted-foreground sm:col-span-2">{ipThresholds(form)}</p>}
-      <label className="grid gap-1.5 text-sm font-medium sm:col-span-2">白名单 IP / 网段（可选，最多 32 项）<textarea aria-label="白名单 IP / 网段（可选，最多 32 项）" className="block min-h-20 w-full rounded-md border border-input bg-transparent p-2.5 font-mono text-sm font-normal shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30" disabled={!form.max_ips} placeholder="例如：203.0.113.7、203.0.113.0/24、2001:db8::/64；每行或逗号分隔" value={form.whitelist} onChange={e => setForm({ ...form, whitelist: e.target.value })} /></label>
-      <p className="text-xs text-muted-foreground sm:col-span-2">白名单内的 IP 和网段不计数、不阻断。</p>
       <details className="text-xs text-muted-foreground sm:col-span-2"><summary className="cursor-pointer">统计与阻断说明</summary><p className="mt-2">每分钟检查，IP 连续两次在线才计数，所以新增 IP 被阻断前可能有 1–2 分钟可用；扫描和 Reality 验证失败不计入。超过阈值后按重复提醒间隔推送。修改白名单、告警或阻断阈值后，下一分钟重新判断；节点重启后阻断清空。</p></details>
     </fieldset>
     {!alerts && (form.quota_gb > 0 || form.max_ips > 0) && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">提醒推送未启用，可在“通知”页配置。</p>}

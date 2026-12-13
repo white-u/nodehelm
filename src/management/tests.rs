@@ -68,6 +68,38 @@ fn operation_rejects_unknown_actions_and_parameters() {
     op.action = "exec".into();
     assert!(validate_request(&op).is_err());
 }
+
+#[test]
+fn pm_province_allowlist_operation_has_an_exact_validated_payload() {
+    let mut op = Operation {
+        module: "pm".into(),
+        id: "a".repeat(32),
+        action: "configure".into(),
+        intent: None,
+        revision: "b".repeat(64),
+        payload: json!({"provinces":["江苏省", "北京市"]}),
+        then: None,
+    };
+    assert!(validate_request(&op).is_ok());
+    op.payload = json!({"provinces":["北京市", "北京市"]});
+    assert!(validate_request(&op).is_err());
+    op.payload = json!({"provinces":["不存在"]});
+    assert!(validate_request(&op).is_err());
+    op.payload = json!({"provinces":[], "extra":true});
+    assert!(validate_request(&op).is_err());
+    op.module = "fw".into();
+    op.payload = json!({"provinces":[]});
+    assert!(validate_request(&op).is_err());
+}
+
+#[test]
+fn pm_province_configuration_requires_an_installed_capable_module() {
+    let base = json!({"installed":true, "provinces":[]});
+    assert!(tasks::validate_province_config_capability(&base).is_ok());
+    assert!(tasks::validate_province_config_capability(&json!({"installed":true})).is_err());
+    assert!(tasks::validate_province_config_capability(&json!({"installed":false, "provinces":[]})).is_err());
+}
+
 #[test]
 fn export_input_rejects_config_injection() {
     let r = Resource {

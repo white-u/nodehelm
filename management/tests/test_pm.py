@@ -5,7 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from agent import execute_module_task
@@ -49,6 +49,62 @@ def limited(max_ips=1, cooldown_min=30, whitelist=()):
 
 
 class PmIpTests(unittest.TestCase):
+    def test_province_configuration_is_node_wide_and_revision_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            driver = Driver(directory)
+            controller = pm.PMController(directory, driver, SPECS['pm'])
+            before = {'installed': True, 'resources': [limited(whitelist=['203.0.113.9']), policy(port=34567)]}
+            write(controller.state, before)
+            request = dict(id='a' * 32, module='pm', action='configure', revision=revision(before),
+                           payload={'provinces': ['广东省', '北京市']})
+            with patch.object(driver, 'verify', return_value={}), patch.object(driver, 'reconcile') as reconcile:
+                result = controller.execute(request)
+                reconcile.assert_not_called()
+            state = read(controller.state)
+            self.assertEqual(result['status'], 'succeeded')
+            self.assertEqual(state['resources'], before['resources'])
+            self.assertEqual(state['provinces'], sorted(request['payload']['provinces']))
+            self.assertEqual(controller.execute(request), result)
+            clear = {**request, 'id': 'b' * 32, 'payload': {'provinces': []}}
+            with self.assertRaisesRegex(Rejected, '配置已变化'):
+                controller.execute(clear)
+            with patch.object(driver, 'verify', return_value={}):
+                controller.execute({**clear, 'revision': revision(state)})
+            self.assertNotIn('provinces', read(controller.state))
+
+    def test_one_province_list_exempts_both_ports_and_releases_existing_blocks(self):
+        output = SS + SS.replace(':23456', ':34567')
+        first = blocking(whitelist=['203.0.113.1'])
+        second = blocking() | {'port': 34567}
+        state = {'installed': True, 'resources': [first, second], 'provinces': ['广东省']}
+        ipv4 = Mock(province=lambda ip: '广东省' if str(ip) == '203.0.113.2' else None)
+        ipv6 = Mock(province=lambda ip: '广东省' if str(ip) == '2001:db8::2' else None)
+        blocked = {('203.0.113.2', '23456'), ('2001:db8::2', '34567')}
+        with tempfile.TemporaryDirectory() as directory:
+            driver = Driver(directory)
+            with patch('pm.connections', return_value=output), patch('pm.reality_probes', return_value={}), \
+                    patch('pm.pm_geo.load', side_effect=lambda _: nullcontext({4: ipv4, 6: ipv6})), \
+                    patch.object(driver, 'blocked', side_effect=[blocked, set()]), patch('pm.nft') as nft:
+                driver.watch_ips(state)
+                script = nft.call_args.kwargs['script']
+                self.assertIn('delete element inet node_manager_pm_block v4 { 203.0.113.2 . 23456 }', script)
+                self.assertIn('delete element inet node_manager_pm_block v6 { 2001:db8::2 . 34567 }', script)
+                driver.watch_ips(state)
+            samples = read(driver.ip_watch)['ports']
+            self.assertEqual(samples['23456']['ips'], ['fe80::3'])
+            self.assertEqual(samples['34567']['ips'], ['203.0.113.1', 'fe80::3'])
+
+    def test_missing_province_data_only_disables_matching_for_that_ip_family(self):
+        state = {'installed': True, 'resources': [limited(whitelist=['203.0.113.1'])], 'provinces': ['广东省']}
+        ipv6 = Mock(province=lambda ip: '广东省' if str(ip) == '2001:db8::2' else None)
+        with tempfile.TemporaryDirectory() as directory:
+            driver = Driver(directory)
+            with patch('pm.connections', return_value=SS), patch('pm.reality_probes', return_value={}), \
+                    patch('pm.pm_geo.load', side_effect=lambda _: nullcontext({6: ipv6})):
+                driver.watch_ips(state)
+                driver.watch_ips(state)
+            self.assertEqual(read(driver.ip_watch)['ports']['23456']['ips'], ['203.0.113.2', 'fe80::3'])
+
     def test_peers_are_distinct_normalized_addresses_on_watched_ports(self):
         self.assertEqual(peers(SS, {'23456'}), {'23456': {'203.0.113.1', '203.0.113.2', '2001:db8::2', 'fe80::3'}})
         self.assertEqual(peers(SS, {'80'}), {})

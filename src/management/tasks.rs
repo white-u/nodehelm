@@ -2,6 +2,7 @@
 //! receipts, snapshot events and housekeeping.
 
 use super::*;
+use axum::http::HeaderValue;
 
 pub async fn status(_: Admin, State(app): State<Shared>, Path(node): Path<i64>) -> Response {
     response(node_status(&app, node))
@@ -211,6 +212,17 @@ pub(super) fn validate_request(op: &Operation) -> Result<()> {
     if op.module != "snell" && op.action == "apply" {
         return models::resource(&op.module, &payload, false);
     }
+    if op.action == "configure" {
+        if op.module != "pm"
+            || op
+                .payload
+                .as_object()
+                .is_none_or(|fields| fields.len() != 1 || !fields.contains_key("provinces"))
+        {
+            refuse!("不支持的操作或参数");
+        }
+        return models::validate_provinces(&op.payload["provinces"]);
+    }
     match op.action.as_str() {
         "install" | "core_uninstall" if op.payload == json!({}) => (),
         "core_upgrade" | "core_rollback"
@@ -236,6 +248,17 @@ pub(super) fn validate_request(op: &Operation) -> Result<()> {
     }
     Ok(())
 }
+
+pub(super) fn validate_province_config_capability(selected: &Value) -> Result<()> {
+    if selected["installed"] != true {
+        refuse!("请先启用端口流量统计");
+    }
+    if !selected["provinces"].is_array() {
+        refuse!("节点管理组件尚不支持省级白名单，请先升级组件");
+    }
+    Ok(())
+}
+
 pub async fn submit(
     _: Admin,
     State(app): State<Shared>,
@@ -317,6 +340,9 @@ pub async fn submit(
         }
         if selected["blocked"] == true {
             refuse!("模块有未恢复操作");
+        }
+        if op.module == "pm" && op.action == "configure" {
+            validate_province_config_capability(selected)?;
         }
         if selected["revision"] != op.revision {
             refuse!("配置已变化，请刷新");
@@ -585,10 +611,12 @@ pub async fn poll_route(State(app): State<Shared>, headers: HeaderMap, body: axu
             Err(error) => response(Err(error)),
         };
     }
-    match Json::<Poll>::from_bytes(&body) {
+    let mut reply = match Json::<Poll>::from_bytes(&body) {
         Ok(input) => poll(State(app), headers, input).await,
         Err(rejection) => rejection.into_response(),
-    }
+    };
+    reply.headers_mut().insert("x-node-manager-pm-provinces", HeaderValue::from_static("1"));
+    reply
 }
 pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Poll>) -> Response {
     response((|| {
@@ -660,6 +688,7 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
                     ("succeeded", "install") => "已安装",
                     ("succeeded", "delete") => "已删除",
                     ("succeeded", "reset") => "已重置用量",
+                    ("succeeded", "configure") => "省级白名单已保存，统计定时任务将在下一轮检查时应用",
                     ("succeeded", _) => "已应用，公网连通性需另行验证",
                     ("rolled_back", action) if core_lifecycle(action) => {
                         "核心操作未完成，已保留或恢复原配置，请检查实例运行状态"
@@ -785,7 +814,8 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
         // Naming the node reads the database, so the writer lock goes first.
         drop(c);
         notify::management(&app, node, notes, ip_alerts);
-        Ok(json!({"task":task,"enabled":is_enabled,"lifecycle":lifecycle,"lifecycle_ack":lifecycle_ack}))
+        Ok(json!({"task":task,"enabled":is_enabled,"lifecycle":lifecycle,"lifecycle_ack":lifecycle_ack,
+            "pm_provinces_supported":true}))
     })())
 }
 /// Beside a stored report: its `blocked` is not announced yet. Never sent to the page.

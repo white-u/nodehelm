@@ -9,11 +9,11 @@ export type IpLimit = { max_ips: number; alarm_ips?: number; block_ips?: number;
 export type PmPolicy = Resource & { quota_gb: number; quota_mode: "in_out" | "out_only"; reset_day: number; expiry_date: string; egress_mbps: number; ip_limit?: IpLimit }
 export type PmUsage = { rx: number; tx: number; sampled_at: number; period_start: string; alert: string; ip_count?: number; ip_level?: number; ip_list?: string[] }
 /** The PM form: the IP limit flattened as the count that warns (the limit + 1),
- *  0 meaning off, and the whitelist as typed. */
-export type PmDraft = Omit<PmPolicy, "ip_limit"> & { max_ips: number; alarm_ips: number; block_ips: number; cooldown_min: number; whitelist: string; block: boolean }
+ *  0 meaning off. Older port allowlists are retained when editing a rule. */
+export type PmDraft = Omit<PmPolicy, "ip_limit"> & { max_ips: number; alarm_ips: number; block_ips: number; cooldown_min: number; legacyWhitelist: string[]; block: boolean }
 export type CoreAction = "core_upgrade" | "core_rollback" | "core_uninstall"
 export type Core = { version: string | null; sha256: string | null; previous_version: string | null; candidates: string[] }
-export type Snapshot = { core?: Core; usage?: Record<string, PmUsage>; runtime?: Record<string, string>; installed: boolean; blocked: boolean; revision: string; resources: Resource[] }
+export type Snapshot = { core?: Core; usage?: Record<string, PmUsage>; runtime?: Record<string, string>; installed: boolean; blocked: boolean; revision: string; resources: Resource[]; provinces?: string[]; province_data_ready?: boolean }
 export type RootSnapshot = Snapshot & { modules?: Record<string, Snapshot> }
 export type Lifecycle = { id: string; scope: Module | "all"; status: string; underlying_status?: string; stage: string; message: string; attempt: number }
 export const lifecycleActive = (job?: Lifecycle) => !!job && !["succeeded", "cancelled", "failed", "revoked"].includes(job.status)
@@ -27,7 +27,7 @@ export const runtimeLabels: Record<string, string> = { active: "运行中", inac
 export const runtimeDots: Record<string, string> = { active: "bg-emerald-500", activating: "bg-amber-500", deactivating: "bg-amber-500", failed: "bg-destructive" }
 /** How long a success note stays before it clears itself. */
 export const feedbackSeconds = 6
-export const actionLabels: Record<string, string> = { install: "安装", apply: "保存应用", delete: "删除", reset: "重置用量", check: "目标 TCP 检查", core_upgrade: "升级核心", core_rollback: "回退核心", core_uninstall: "卸载模块" }
+export const actionLabels: Record<string, string> = { install: "安装", apply: "保存应用", configure: "设置省级白名单", delete: "删除", reset: "重置用量", check: "目标 TCP 检查", core_upgrade: "升级核心", core_rollback: "回退核心", core_uninstall: "卸载模块" }
 export const labels: Record<string, string> = { checked: "目标检查完成", queued: "等待发送", delivered: "执行中／待核实", succeeded: "已完成", rolled_back: "操作未完成", rejected: "请求被拒绝", cancelled: "未发送，已取消", expired: "过期未执行" }
 export const sniChoices = ["addons.mozilla.org", "www.microsoft.com", "www.amazon.com", "swdist.apple.com", "updates.cdn-apple.com"]
 export function quote(s: string) { return "'" + s.replaceAll("'", "'\\''") + "'" }
@@ -91,6 +91,12 @@ export function serviceFeedbackClass(status: string, action = "") {
   return "text-blue-700 dark:text-blue-400"
 }
 export const modules = Object.keys(names) as Module[]
+export const pmProvinces = [
+  "北京市", "天津市", "河北省", "山西省", "内蒙古", "辽宁省", "吉林省", "黑龙江省", "上海市",
+  "江苏省", "浙江省", "安徽省", "福建省", "江西省", "山东省", "河南省", "湖北省", "湖南省",
+  "广东省", "广西", "海南省", "重庆市", "四川省", "贵州省", "云南省", "西藏", "陕西省", "甘肃省",
+  "青海省", "宁夏", "新疆", "香港特别行政区", "澳门特别行政区", "台湾省",
+]
 /** The component counts at most 4096 addresses a port, so a higher threshold never fires. */
 export const ipThresholdMax = 4095
 const ipAlarmDefault = (max: number) => max + 2
@@ -98,17 +104,11 @@ const ipBlockDefault = (max: number) => max + 3
 export function pmDraft({ ip_limit, ...rule }: PmPolicy): PmDraft {
   const max = ip_limit?.max_ips ?? 3
   const alarm_ips = ip_limit?.alarm_ips ?? ipAlarmDefault(max)
-  return { ...rule, max_ips: ip_limit?.max_ips ?? 0, alarm_ips, block_ips: ip_limit?.block_ips ?? Math.max(ipBlockDefault(max), alarm_ips + 1), cooldown_min: ip_limit?.cooldown_min ?? 30, whitelist: ip_limit?.whitelist.join("\n") ?? "", block: !!ip_limit?.block }
+  return { ...rule, max_ips: ip_limit?.max_ips ?? 0, alarm_ips, block_ips: ip_limit?.block_ips ?? Math.max(ipBlockDefault(max), alarm_ips + 1), cooldown_min: ip_limit?.cooldown_min ?? 30, legacyWhitelist: ip_limit?.whitelist ?? [], block: !!ip_limit?.block }
 }
 /** No quota by default. Warn above 3 IPs, alarm above 5, and block above 6. */
 export function newPmDraft(port: number, name: string): PmDraft {
   return pmDraft({ port, name, quota_gb: 0, quota_mode: "in_out", reset_day: 0, expiry_date: "", egress_mbps: 0, ip_limit: { max_ips: 3, cooldown_min: 30, whitelist: [], block: true } })
-}
-const ipv4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
-function ipAddress(value: string) {
-  if (ipv4.test(value)) return true
-  if (!value.includes(":") || !/^[0-9a-fA-F:.]+$/.test(value)) return false
-  try { new URL(`http://[${value}]/`); return true } catch { return false }
 }
 /** A new alarm count, raising the block count only when it passes it. */
 export function pmAlarmChange(form: PmDraft, alarm_ips: number): PmDraft {
@@ -118,24 +118,14 @@ export function pmAlarmChange(form: PmDraft, alarm_ips: number): PmDraft {
 export function pmWarnChange(form: PmDraft, max: number): PmDraft {
   return pmAlarmChange({ ...form, max_ips: max }, Math.max(form.alarm_ips, max))
 }
-/** An IP limit of 0 is left out, so the rule keeps the shape older components
- *  accept. The whitelist is checked here, before anything is submitted: the
- *  instance form applies it only after the instance exists. */
-export function pmPayload({ max_ips, alarm_ips, block_ips, cooldown_min, whitelist, block, ...rule }: PmDraft): PmPolicy {
+/** An IP limit of 0 is left out. Preserve previously saved port allowlists in active limits. */
+export function pmPayload({ max_ips, alarm_ips, block_ips, cooldown_min, legacyWhitelist, block, ...rule }: PmDraft): PmPolicy {
   if (!max_ips) return rule
   if (!Number.isInteger(max_ips) || max_ips < 1 || max_ips > ipThresholdMax) throw new Error(`告警阈值须为 1–${ipThresholdMax}，0 关闭`)
   if (!Number.isInteger(alarm_ips) || alarm_ips < max_ips || alarm_ips > ipThresholdMax) throw new Error(`报警阈值不能小于告警阈值，最大 ${ipThresholdMax}`)
   if (block && (!Number.isInteger(block_ips) || block_ips <= alarm_ips || block_ips > ipThresholdMax)) throw new Error(`阻断阈值须大于报警阈值，最大 ${ipThresholdMax}`)
-  const ips = whitelist.split(/[\s,，]+/).filter(Boolean)
-  const invalid = ips.find(item => {
-    const [ip, prefix, extra] = item.split("/")
-    return !ipAddress(ip) || extra !== undefined || (prefix !== undefined &&
-      (!/^\d{1,3}$/.test(prefix) || Number(prefix) > (ip.includes(":") ? 128 : 32)))
-  })
-  if (invalid) throw new Error(`IP 白名单中的 ${invalid} 不是有效的 IP 地址或 CIDR 网段`)
-  if (ips.length > 32) throw new Error("IP 白名单最多 32 个")
   return { ...rule, ip_limit: { max_ips, ...(alarm_ips !== ipAlarmDefault(max_ips) ? { alarm_ips } : {}), ...(block && block_ips !== ipBlockDefault(max_ips) ? { block_ips } : {}),
-    cooldown_min, whitelist: ips, ...(block ? { block: true as const } : {}) } }
+    cooldown_min, whitelist: legacyWhitelist, ...(block ? { block: true as const } : {}) } }
 }
 export function ipThresholds({ max_ips, alarm_ips, block_ips, block }: { max_ips: number; alarm_ips?: number; block_ips?: number; block?: boolean }) {
   return `>${max_ips} 告警 · >${alarm_ips ?? ipAlarmDefault(max_ips)} 报警${block ? ` · ${ipBlock(block_ips ?? ipBlockDefault(max_ips))}` : ""}`

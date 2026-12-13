@@ -172,6 +172,59 @@ fn pm(value: &Value, snapshot: bool) -> Result<()> {
     Ok(())
 }
 
+const PROVINCES: &[&str] = &[
+    "北京市",
+    "天津市",
+    "河北省",
+    "山西省",
+    "内蒙古",
+    "辽宁省",
+    "吉林省",
+    "黑龙江省",
+    "上海市",
+    "江苏省",
+    "浙江省",
+    "安徽省",
+    "福建省",
+    "江西省",
+    "山东省",
+    "河南省",
+    "湖北省",
+    "湖南省",
+    "广东省",
+    "广西",
+    "海南省",
+    "重庆市",
+    "四川省",
+    "贵州省",
+    "云南省",
+    "西藏",
+    "陕西省",
+    "甘肃省",
+    "青海省",
+    "宁夏",
+    "新疆",
+    "香港特别行政区",
+    "澳门特别行政区",
+    "台湾省",
+];
+
+/// Validate the shared PM province allowlist. Ordering is deliberately left to
+/// the component, while duplicates and names outside the agreed upstream list
+/// are rejected at the Hub boundary.
+pub fn validate_provinces(value: &Value) -> Result<()> {
+    let Some(items) = value.as_array() else { refuse!("省级白名单格式无效") };
+    let mut seen = HashSet::new();
+    if items.len() > PROVINCES.len()
+        || items
+            .iter()
+            .any(|item| item.as_str().is_none_or(|name| !PROVINCES.contains(&name) || !seen.insert(name)))
+    {
+        refuse!("省级白名单包含不支持的地区或重复项");
+    }
+    Ok(())
+}
+
 /// The component counts at most 4096 addresses a port, so a higher step never fires.
 const IP_STEP_MAX: u64 = 4095;
 
@@ -304,6 +357,12 @@ pub struct ModuleSnapshot {
     pub runtime: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub usage: BTreeMap<String, PmUsage>,
+    /// Presence indicates support for the shared province allowlist feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provinces: Option<Vec<String>>,
+    /// Whether the node currently has the data needed to apply selected provinces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub province_data_ready: Option<bool>,
 }
 impl ModuleSnapshot {
     pub fn validate(&self, module: &str) -> Result<()> {
@@ -316,8 +375,14 @@ impl ModuleSnapshot {
             || (module != "pm" && !self.usage.is_empty())
             || (module == "pm"
                 && (!self.runtime.is_empty() || (!self.installed && !self.resources.is_empty())))
+            || (module != "pm" && (self.provinces.is_some() || self.province_data_ready.is_some()))
+            || (self.province_data_ready.is_some()
+                && !self.provinces.as_ref().is_some_and(|items| !items.is_empty()))
         {
             refuse!("模块快照无效");
+        }
+        if let Some(provinces) = &self.provinces {
+            validate_provinces(&Value::Array(provinces.iter().cloned().map(Value::String).collect()))?;
         }
         if let Some(core) = &self.core {
             core.validate(module, self.installed)?;
@@ -467,6 +532,41 @@ mod tests {
         assert!(usage(json!(["203.0.113.1", "2001:db8::1"])).is_ok());
         assert!(usage(json!(["not an address"])).is_err());
         assert!(usage(json!(vec!["203.0.113.1"; 16])).is_err());
+    }
+    #[test]
+    fn pm_province_capability_and_state_validate_with_legacy_snapshots() {
+        let base = json!({
+            "installed":true,"blocked":false,"revision":"a".repeat(64),"resources":[]
+        });
+        let mut legacy = base.clone();
+        legacy["usage"] = json!({});
+        let legacy: ModuleSnapshot = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.validate("pm").is_ok());
+        assert!(legacy.provinces.is_none());
+
+        let mut capable = base.clone();
+        capable["provinces"] = json!([]);
+        capable["province_data_ready"] = json!(true);
+        let capable: ModuleSnapshot = serde_json::from_value(capable).unwrap();
+        assert!(capable.validate("pm").is_err(), "data readiness is meaningful only for a selection");
+
+        let mut configured = base.clone();
+        configured["provinces"] = json!(["江苏省", "北京市"]);
+        configured["province_data_ready"] = json!(false);
+        let configured: ModuleSnapshot = serde_json::from_value(configured).unwrap();
+        assert!(configured.validate("pm").is_ok(), "supported regions may be reported in any order");
+
+        for provinces in [json!(["北京市", "北京市"]), json!(["未知省份"])] {
+            let mut invalid = base.clone();
+            invalid["provinces"] = provinces;
+            let invalid: ModuleSnapshot = serde_json::from_value(invalid).unwrap();
+            assert!(invalid.validate("pm").is_err());
+        }
+
+        let mut non_pm = base;
+        non_pm["provinces"] = json!([]);
+        let non_pm: ModuleSnapshot = serde_json::from_value(non_pm).unwrap();
+        assert!(non_pm.validate("sb").is_err());
     }
     #[test]
     fn ip_note_names_levels_by_count() {

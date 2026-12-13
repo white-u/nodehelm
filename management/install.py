@@ -33,6 +33,10 @@ MODULES = ('sb', 'fw', 'pm')
 CORES = {'snell': 'snell-server', 'sb': 'sing-box', 'fw': 'realm'}
 PM_SERVICE = 'node-manager-pm.service'
 PM_TIMER = 'node-manager-pm.timer'
+PM_GEO_FILES = {'.geo-refresh.lock'} | {
+    name for family in (4, 6) for name in
+    (f'ip2region_v{family}.xdb', f'.ip2region_v{family}.xdb.part', f'.ip2region_v{family}.xdb.failed')
+}
 DIGEST = re.compile(r'[0-9a-f]{64}')
 BACKUP_ID = re.compile(r'[0-9a-f]{32}')
 # The Hub decides what a release contains, so adding a file needs no installer change.
@@ -612,8 +616,29 @@ def resume_unswitched(record, binding):
         finish(record, binding, 'restored')
 
 
+def check_province_downgrade(before, after):
+    if 'pm_geo.py' not in before or 'pm_geo.py' in after:
+        return False
+    state = read_json(ROOT / 'pm' / 'state.json', {})
+    if state.get('provinces'):
+        raise ValueError('请在新版后台清空并确认省级白名单，再回退节点组件')
+    return True
+
+
+def remove_pm_geo_cache():
+    directory = ROOT / 'pm'
+    if not present(directory):
+        return
+    owned_directory(directory, private=True)
+    paths = [owned_file(path, private=True)
+             for name in sorted(PM_GEO_FILES) if present(path := directory / name)]
+    for path in paths:
+        remove(path)
+
+
 def change(binding, before, after, incoming):
     check_current(before)
+    check_province_downgrade(before, after)
     if check_agent_unit().get('ActiveState') != 'active':
         raise ValueError('组件未在线，请先恢复管理服务')
     ensure_idle()
@@ -641,8 +666,12 @@ def change(binding, before, after, incoming):
         with lock(ROOT / 'agent.lock'):
             ensure_idle()
             check_current(before)
+            province_downgrade = check_province_downgrade(before, after)
             check_core_versions(incoming)
             record['active_instances'] = active_instances()
+            if province_downgrade:
+                # The old cleanup executor would treat these files as foreign.
+                remove_pm_geo_cache()
             record['phase'] = 'switching'
             write_json(ROOT / JOURNAL, record)
             write_version(after, incoming)
@@ -870,7 +899,7 @@ def purge_plan(*, lifecycle=False, preflight=False):
             raise ValueError('请先在后台删除所有受管实例和 PM 规则，再执行 pm.py disable-empty')
         extra = ({MANIFEST, 'agent.lock', 'lifecycle.lock', 'connection-confirmed.json', 'connection-request.json', 'lifecycle-job.json', 'component-backups', *MODULES}
                  | ({'binding.json', 'lifecycle-job.json'} if lifecycle else set()) if module is None
-                 else {'owner.json', 'checkpoint.json', 'ip-watch.json'} if module == 'pm' else set())
+                 else {'owner.json', 'checkpoint.json', 'ip-watch.json'} | PM_GEO_FILES if module == 'pm' else set())
         for path in validate(directory, lambda p: p.name in module_files | extra | {'configs', 'receipts'}):
             if path.name == 'configs':
                 names = {str(item['port']) + '.conf' for item in state['resources']} if preflight else set()
@@ -892,6 +921,13 @@ def purge_plan(*, lifecycle=False, preflight=False):
                         read_version(version, expected)
                         for item in validate(version, lambda p: p.name in expected):
                             leaf(item)
+            elif preflight and module == 'pm' and path.name in PM_GEO_FILES:
+                try:
+                    owned_file(path, private=True)
+                except FileNotFoundError:
+                    # The live downloader can replace a cache during preflight.
+                    # Actual purge inventories these files with the agent stopped.
+                    pass
             else:
                 leaf(path)
 

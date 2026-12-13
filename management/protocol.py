@@ -13,7 +13,7 @@ from typing import Callable, NamedTuple
 # What this component and the Hub must agree on; see PROTOCOL in src/management/mod.rs.
 PROTOCOL = 1
 CORE_ACTIONS = ('core_upgrade', 'core_rollback', 'core_uninstall')
-ACTIONS = ('install', 'apply', 'delete', 'check', 'reset', *CORE_ACTIONS)
+ACTIONS = ('install', 'apply', 'delete', 'check', 'reset', 'configure', *CORE_ACTIONS)
 # Actions only some modules take, refused before the revision is compared.
 OPTIONAL = {'check': '目标检查仅适用于 FW', 'reset': '用量重置仅适用于 PM'}
 
@@ -23,6 +23,7 @@ class Spec(NamedTuple):
     name: str
     actions: frozenset
     resource: Callable
+    configure: Callable | None = None
 
 class Rejected(ValueError):
     def __init__(self, message, code='rejected'):
@@ -91,6 +92,10 @@ def request(value, specs):
         value = {**value, 'payload': module.resource(value['payload'])}
         if value['payload'].get('rotate') and value.get('intent') != 'update':
             raise Rejected('更换密钥参数无效')
+    elif action == 'configure':
+        if action not in module.actions or module.configure is None:
+            raise Rejected('此模块不支持节点级配置')
+        value = {**value, 'payload': module.configure(value['payload'])}
     elif action in ('delete', 'check', 'reset'):
         p = value['payload']
         if not isinstance(p, dict) or set(p) != {'port'} or type(p['port']) is not int or not 1 <= p['port'] <= 65535:

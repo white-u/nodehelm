@@ -417,6 +417,33 @@ class NodeLifecycleTests(unittest.TestCase):
         self.assertEqual(sent, [None, outcome], 'the result goes out on the very next poll')
         sleep.assert_called_once_with(5)
 
+    def test_hub_rollback_preserves_pending_result_and_switches_to_baseline_snapshot(self):
+        write(self.root / 'binding.json', self.binding)
+        write(self.controllers['pm'].state, {'installed': True, 'resources': [], 'provinces': ['广东省']})
+        task = {'request': {'id': 'a' * 32}}
+        outcome = {'id': 'a' * 32, 'status': 'succeeded'}
+        requests = []
+
+        def poll(_binding, _path, payload):
+            requests.append(payload)
+            if len(requests) == 1:
+                return {'task': task, 'pm_provinces_supported': True}
+            if len(requests) == 2:
+                raise HTTPError('https://panel.example.com', 422, 'unknown field', {}, io.BytesIO())
+            return {'task': None}
+
+        with self.agent_runtime(), patch.object(agent, 'exchange', side_effect=poll), \
+                patch.object(agent, 'execute_module_task', return_value=outcome), \
+                patch.object(agent.time, 'sleep', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                agent.run_action('run')
+        snapshots = [request['snapshot']['modules']['pm'] for request in requests]
+        self.assertNotIn('provinces', snapshots[0])
+        self.assertEqual(snapshots[1]['provinces'], ['广东省'])
+        self.assertNotIn('provinces', snapshots[2])
+        self.assertEqual([request['result'] for request in requests], [None, outcome, outcome])
+        self.assertFalse((self.root / 'pending-result.json').exists())
+
     def test_poll_acknowledges_old_receipt_before_advancing_new_job(self):
         self.assertEqual(self.finish()['status'], 'succeeded')
         write(self.root / 'binding.json', self.binding)
@@ -783,16 +810,21 @@ class CleanupWorkerTests(unittest.TestCase):
             install.purge_plan(lifecycle=True, preflight=True)
         self.assertTrue((self.root / 'foreign').exists())
         self.assertTrue((self.code / 'agent.py').exists())
-    def test_pm_ip_watch_is_purged_with_pm_rather_than_blocking_preflight(self):
+    def test_pm_ip_watch_and_province_cache_are_purged_without_blocking_preflight(self):
         # Written by the IP limit's minute sampling; PM's own teardown removes it
         # only after the preflight has looked.
         pm = self.root / 'pm'
         pm.mkdir(mode=0o700)
         install.write_json(pm / 'owner.json', 'pm owner')
         install.write_json(pm / 'ip-watch.json', {'sampled_at': 1, 'ports': {}})
+        from pm_geo import _names
+        cache_paths = {pm / '.geo-refresh.lock', *(_names(pm, 4)), *(_names(pm, 6))}
+        for path in cache_paths:
+            install.write_file(path, b'', 0o600)
         install.purge_plan(lifecycle=True, preflight=True)
         plan = install.purge_plan(lifecycle=True)
-        self.assertIn(str(pm / 'ip-watch.json'), [entry[0] for entry in plan['files']])
+        self.assertTrue({str(pm / 'ip-watch.json'), *(str(path) for path in cache_paths)} <=
+                        {entry[0] for entry in plan['files']})
     def test_completed_module_job_allows_ordinary_purge_but_active_job_does_not(self):
         install.remove(self.root / 'binding.json')
         install.write_json(self.root / lifecycle.JOB, {**self.job, 'scope': 'snell', 'status': 'succeeded', 'stage': 'finished'})

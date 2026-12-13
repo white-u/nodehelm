@@ -3,6 +3,7 @@ import calendar
 from contextlib import ExitStack, contextmanager
 import datetime as dt
 import fcntl
+from functools import lru_cache
 import ipaddress
 import json
 import os
@@ -11,10 +12,12 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 
 from controller import Controller
 from core_driver import atomic, command
+import pm_geo
 from protocol import Rejected, Spec, fields, name, port, revision
 from storage import private_directory, read, remove, write
 
@@ -135,8 +138,13 @@ def resource(value):
     return rule
 
 
-SPEC = Spec('pm', frozenset({'install', 'apply', 'delete', 'reset', 'core_uninstall'}),
-            resource)
+def configure(value):
+    fields(value, {'provinces'})
+    return {'provinces': pm_geo.provinces(value.get('provinces'))}
+
+
+SPEC = Spec('pm', frozenset({'install', 'apply', 'delete', 'reset', 'configure', 'core_uninstall'}),
+            resource, configure)
 
 
 def period_start(today, day):
@@ -191,16 +199,16 @@ def address_order(value):
     return ip.version, ip
 
 
-def whitelisted(address, networks):
+def whitelisted(address, networks, province_match):
     ip = ipaddress.ip_address(address)
-    return any(ip in network for network in networks)
+    return any(ip in network for network in networks) or (province_match is not None and province_match(ip))
 
 
 def whitelist_networks(items):
     return tuple(ipaddress.ip_network(item, strict=False) for item in items)
 
 
-def watch(rules, output, previous, now, excluded=None):
+def watch(rules, output, previous, now, excluded=None, province_match=None):
     """Online addresses of every rule's port. An address counts only once seen
     in two consecutive minutes, so a port scan or a single short visit does not;
     `excluded` (blocked, or failed authentication) does not count at all.
@@ -220,7 +228,7 @@ def watch(rules, output, previous, now, excluded=None):
         before = before if isinstance(before, dict) else dict.fromkeys(before, now)
         seen = {ip: before.get(ip, now)
                 for ip in sorted(current.get(port, set()) - skipped, key=address_order)
-                if not whitelisted(ip, allowed)}
+                if not whitelisted(ip, allowed, province_match)}
         seen = dict(list(seen.items())[:IP_SEEN])
         online = [ip for ip in seen if ip in before]
         count = len(online)
@@ -400,6 +408,7 @@ class Driver:
         self.checkpoint = self.root / 'checkpoint.json'
         self.transition = self.root / 'nft-transition.json'
         self.ip_watch = self.root / 'ip-watch.json'
+        self.geo_refresh = None
         self.boot_id = pathlib.Path('/proc/sys/kernel/random/boot_id')
         self.owner = read(self.root / 'owner.json')
 
@@ -583,8 +592,12 @@ class Driver:
                 raise Rejected('检测到已有 PM 状态，已拒绝接管', 'pm_conflict')
             return {'installed': False}
         saved = self.verify(before, {})
-        if action == 'core_uninstall' and (before['resources'] or saved['plan']):
-            raise Rejected('请先删除所有受管 PM 规则', 'core_in_use')
+        if action == 'core_uninstall':
+            if before['resources'] or saved['plan']:
+                raise Rejected('请先删除所有受管 PM 规则', 'core_in_use')
+            after.pop('provinces', None)
+        elif action == 'configure' and not after['provinces']:
+            after.pop('provinces')
         return {'installed': True, 'state': before, 'checkpoint': saved,
                 'uninstall': action == 'core_uninstall',
                 'reset_port': str(payload['port']) if action == 'reset' else None}
@@ -604,6 +617,8 @@ class Driver:
         if action == 'core_uninstall':
             self.restore({'installed': False})
             return
+        if action == 'configure':
+            return  # The next IP sample uses the committed list. Metering is unchanged.
         port = payload['port']
         old = next((rule for rule in before['resources'] if rule['port'] == port), None)
         new_period = action == 'apply' and old and old['reset_day'] != payload['reset_day']
@@ -877,6 +892,14 @@ class Driver:
                 finally:
                     self.watch_ips(state)
 
+    def upkeep(self, state):
+        if (state['installed'] and state.get('provinces')
+                and (self.geo_refresh is None or not self.geo_refresh.is_alive())):
+            # Neither the Hub poller nor the PM timer waits for network I/O.
+            self.geo_refresh = threading.Thread(target=pm_geo.refresh, args=(self.root,), daemon=True,
+                                                name='pm-province-data')
+            self.geo_refresh.start()
+
     def blocked(self):
         """(address, port) pairs in our block table, None without one. A table
         of that name that is not ours is never read or changed."""
@@ -927,19 +950,30 @@ class Driver:
         excluded = reality_probes({str(rule['port']) for rule in rules}, self.units)
         for ip, port in current or ():
             excluded.setdefault(port, set()).add(ip)
-        ports = watch(rules, output, previous, now, excluded)
+        blocking = {str(rule['port']): whitelist_networks(rule['ip_limit']['whitelist'])
+                    for rule in rules if rule.get('ip_limit', {}).get('block')}
+        selected = frozenset(state.get('provinces', ()))
+        with ExitStack() as stack:
+            databases = stack.enter_context(pm_geo.load(self.root)) if selected else {}
+
+            @lru_cache(maxsize=IP_SEEN)
+            def province_match(ip):
+                database = databases.get(ip.version)
+                return database is not None and database.province(ip) in selected
+
+            match = province_match if databases else None
+            ports = watch(rules, output, previous, now, excluded, match)
+            drop = {(ip, port) for ip, port in current or ()
+                    if port not in blocking or whitelisted(ip, blocking[port], match)}
         changes = {port: entry.pop('block', []) for port, entry in ports.items()}
         write(self.ip_watch, {'sampled_at': now, 'ports': ports})
         if current is False:
             return
-        blocking = {str(rule['port']): whitelist_networks(rule['ip_limit']['whitelist'])
-                    for rule in rules if rule.get('ip_limit', {}).get('block')}
         # A changed limit is judged again from scratch: raising it frees the port at once.
         changed = {port for port, entry in ports.items()
                    if entry.get('max_ips') != previous.get(port, {}).get('max_ips')
                    or entry.get('block_at') != previous.get(port, {}).get('block_at', entry.get('block_at'))}
-        drop = {(ip, port) for ip, port in current or ()
-                if port not in blocking or whitelisted(ip, blocking[port]) or port in changed}
+        drop.update((ip, port) for ip, port in current or () if port in changed)
         add = {(ip, port) for port, ips in changes.items() if port in blocking for ip in ips}
         script = block_script(self.owner, current is not None, add, drop, bool(blocking))
         if script:
@@ -955,8 +989,10 @@ class PMController(Controller):
             fcntl.flock(lock, fcntl.LOCK_SH)
             state = read(self.state, {'installed': False, 'resources': []})
             drift, usage = self.driver.status(state)
+            provinces = state.get('provinces', [])
             return {**state, 'revision': revision(state), 'blocked': self.journal.exists() or drift,
-                    'usage': usage,
+                    'usage': usage, 'provinces': provinces,
+                    **({'province_data_ready': pm_geo.ready(self.root)} if provinces else {}),
                     'core': {'version': None, 'sha256': None, 'previous_version': None, 'candidates': []}}
 
 

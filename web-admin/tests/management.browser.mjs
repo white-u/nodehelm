@@ -281,6 +281,30 @@ try {
   snapshot.modules.pm.installed=false;await poll();await select('pm');await refresh()
   task=await submit(instances.getByRole('button',{name:'启用流量统计',exact:true}));assert.equal(task.request.action,'install')
   snapshot.modules.pm.installed=true;await finish(task)
+  // The node-level whitelist is offered only when its management component supports it.
+  const provinceWhitelist=instances.getByTestId('pm-province-whitelist')
+  const provinceEditor=provinceWhitelist.getByTestId('pm-province-editor')
+  const configureProvinces=provinceWhitelist.getByRole('button',{name:'设置省级白名单',exact:true})
+  await provinceWhitelist.getByText('升级节点管理组件后可设置。',{exact:true}).waitFor()
+  assert.equal(await configureProvinces.count(),0)
+  snapshot.modules.pm.provinces=[];await poll();await refresh()
+  await configureProvinces.click()
+  const saveProvinces=provinceEditor.getByRole('button',{name:'保存白名单',exact:true})
+  assert(await saveProvinces.isDisabled(),'an unchanged whitelist cannot be submitted')
+  await provinceEditor.getByRole('checkbox',{name:'北京市',exact:true}).check()
+  await provinceEditor.getByRole('checkbox',{name:'广东省',exact:true}).check()
+  task=await submit(saveProvinces)
+  assert.equal(task.request.module,'pm');assert.equal(task.request.action,'configure')
+  assert.equal(task.request.revision,snapshot.modules.pm.revision)
+  assert.deepEqual(task.request.payload,{provinces:['北京市','广东省']})
+  snapshot.modules.pm.provinces=task.request.payload.provinces;snapshot.modules.pm.revision='ab'.repeat(32)
+  snapshot.modules.pm.province_data_ready=false
+  await finish(task);await provinceEditor.waitFor({state:'detached'})
+  await provinceWhitelist.getByText('北京市、广东省',{exact:true}).waitFor()
+  await provinceWhitelist.getByText('归属数据尚未就绪，请稍后刷新此节点。',{exact:true}).waitFor()
+  snapshot.modules.pm.province_data_ready=true;await poll();await refresh()
+  await provinceWhitelist.getByText('归属数据尚未就绪，请稍后刷新此节点。',{exact:true}).waitFor({state:'detached'})
+
   await instances.getByRole('button',{name:'新增流量统计规则',exact:true}).click();await pmEditor.getByLabel('业务端口',{exact:true}).selectOption('23456');assert.equal(await page.locator('[data-testid^="pm-rule-"] [data-testid="pm-policy-editor"]').count(),0,'a new rule opens under its button')
   // A new rule warns at 3, alarms at 5 and blocks from the 6th.
   const warnAt=pmEditor.getByLabel('告警：在线 IP 超过（0 关闭）',{exact:true});assert.equal(await warnAt.inputValue(),'3')
@@ -303,15 +327,22 @@ try {
   await pmEditor.getByRole('button',{name:'取消',exact:true}).click();await pmEditor.waitFor({state:'detached'})
   await instances.getByRole('button',{name:'重置用量',exact:true}).click();assert(await decision().isVisible());await accept('取消操作')
   task=await submit(instances.getByRole('button',{name:'重置用量',exact:true}));assert.equal(task.request.action,'reset');await finish(task)
+  // A pre-existing port whitelist stays visible and survives an edit.
+  const legacyWhitelist=['203.0.113.9','2001:db8::/64']
+  snapshot.modules.pm.resources[0].ip_limit={max_ips:3,cooldown_min:30,whitelist:legacyWhitelist}
+  snapshot.modules.pm.revision='cd'.repeat(32);await poll();await refresh()
+  await instances.getByText('旧版端口白名单',{exact:true}).waitFor()
+  await instances.getByText(legacyWhitelist.join(', '),{exact:true}).waitFor()
   await instances.getByRole('button',{name:'编辑',exact:true}).click()
-  await pmEditor.getByLabel('告警：在线 IP 超过（0 关闭）',{exact:true}).fill('2');await pmEditor.getByLabel('白名单 IP / 网段（可选，最多 32 项）',{exact:true}).fill('203.0.113.9, 2001:db8::9')
+  await pmEditor.getByLabel('告警：在线 IP 超过（0 关闭）',{exact:true}).fill('2')
+  assert.equal(await pmEditor.getByLabel(/白名单 IP/).count(),0)
   // The alarm and block counts are the operator's; the block count appears with blocking on.
   const blockAt=pmEditor.getByLabel('阻断：在线 IP 超过',{exact:true});assert.equal(await blockAt.count(),0);assert.equal(await pmEditor.getByLabel('报警：在线 IP 超过',{exact:true}).inputValue(),'5')
   await pmEditor.getByLabel('报警：在线 IP 超过',{exact:true}).fill('7');await pmEditor.getByLabel('超过阈值时阻断新增 IP',{exact:true}).check();assert.equal(await blockAt.inputValue(),'8');await blockAt.fill('9')
   await pmEditor.getByText('>2 告警 · >7 报警 · >9 阻断新增 IP',{exact:true}).waitFor()
   await pmEditor.getByLabel('超过阈值时阻断新增 IP',{exact:true}).uncheck()
   task=await submit(pmEditor.getByRole('button',{name:'保存并应用',exact:true}))
-  assert.deepEqual(task.request.payload.ip_limit,{max_ips:2,alarm_ips:7,cooldown_min:30,whitelist:['203.0.113.9','2001:db8::9']})
+  assert.deepEqual(task.request.payload.ip_limit,{max_ips:2,alarm_ips:7,cooldown_min:30,whitelist:legacyWhitelist})
   snapshot.modules.pm.resources=[task.request.payload];snapshot.modules.pm.revision='d'.repeat(64)
   snapshot.modules.pm.usage={'23456':{rx:0,tx:0,sampled_at:Math.floor(Date.now()/1000),period_start:'',alert:'normal',ip_count:4,ip_level:1,ip_alert:1,ip_list:['198.51.100.1','198.51.100.2','198.51.100.3','198.51.100.4']}}
   await finish(task);await pmEditor.waitFor({state:'detached'});await instances.getByText(/>2 告警 · >7 报警/).waitFor()
@@ -345,10 +376,8 @@ try {
   let posts=0;const countPosts=request=>{if(request.method()==='POST'&&request.url().endsWith('/operations'))posts++};page.on('request',countPosts)
   await add.click();await editor.getByLabel('监听端口',{exact:true}).fill('40001');await editor.getByLabel(/同时启用流量统计/).check()
   await editor.getByLabel('配额（GiB，0 关闭）',{exact:true}).fill('100')
-  await editor.getByLabel('告警：在线 IP 超过（0 关闭）',{exact:true}).fill('3');await editor.getByLabel('白名单 IP / 网段（可选，最多 32 项）',{exact:true}).fill('203.0.113.0/33')
-  await editor.getByRole('button',{name:'保存并应用',exact:true}).click();await editor.getByText(/203\.0\.113\.0\/33 不是有效的 IP 地址/).waitFor()
-  assert.equal(await decision().count(),0,'an invalid PM field stops before anything is submitted')
-  await editor.getByLabel('白名单 IP / 网段（可选，最多 32 项）',{exact:true}).fill('203.0.113.0/24')
+  await editor.getByLabel('告警：在线 IP 超过（0 关闭）',{exact:true}).fill('3')
+  assert.equal(await editor.getByLabel(/白名单 IP/).count(),0)
   await editor.getByRole('button',{name:'保存并应用',exact:true}).click();assert.match(await decision().textContent(),/实例运行后应用流量统计规则（配额 100 GiB／IP >3 告警 · >5 报警 · >6 阻断新增 IP）/)
   let response=posted();await accept();await response;task=(await poll()).task
   assert.equal(task.request.module,undefined);assert.equal(task.request.payload.port,40001);assert.equal(task.request.then,undefined,'the node never sees the follow-up')
@@ -356,7 +385,7 @@ try {
   await refresh();await page.getByText('配置已刷新',{exact:true}).waitFor();assert(await progress.filter({hasText:'1/2 创建实例'}).isVisible(),'a refresh keeps a running step')
   addSnell(snellRow(40001));task=(await poll({id:task.request.id,status:'succeeded',message:'fixture applied'})).task
   assert.equal(task.request.module,'pm');assert.equal(task.request.intent,'create');assert.equal(task.request.revision,snapshot.modules.pm.revision)
-  assert.deepEqual(task.request.payload,{port:40001,name:'40001',quota_gb:100,quota_mode:'in_out',reset_day:0,expiry_date:'',egress_mbps:0,ip_limit:{max_ips:3,cooldown_min:30,whitelist:['203.0.113.0/24'],block:true}})
+  assert.deepEqual(task.request.payload,{port:40001,name:'40001',quota_gb:100,quota_mode:'in_out',reset_day:0,expiry_date:'',egress_mbps:0,ip_limit:{max_ips:3,cooldown_min:30,whitelist:[],block:true}})
   await progress.filter({hasText:'2/2 应用流量统计规则'}).waitFor();assert(await add.isDisabled())
   snapshot.modules.pm.resources.push(task.request.payload);snapshot.modules.pm.revision='e'.repeat(64);await poll({id:task.request.id,status:'succeeded',message:'fixture applied'})
   await progress.filter({hasText:'实例和流量统计规则已完成。'}).waitFor();assert(!await add.isDisabled())

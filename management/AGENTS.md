@@ -20,6 +20,7 @@
 | [core_driver.py](core_driver.py) | Snell／singbox／realm 转发 共用的核心驱动基类：可信核心下载、校验、切换与回退，实例文件及 systemd 单元归属；系统命令与原子写入 |
 | [storage.py](storage.py) | 状态文件读写、原子替换与目录操作 |
 | [core_assets.json](core_assets.json) | 核心版本、架构、发行地址与摘要清单 |
+| [pm_geo.py](pm_geo.py) | 端口流量统计的省级名单校验和节点本地 IPv4／IPv6 归属库 |
 | [tests/](tests/) | 执行器、业务驱动、安装及后台维护工具的回归和集成脚本；[operations.json](tests/operations.json) 是后台与组件共用的操作校验样例 |
 
 ## 四个业务模块入口
@@ -51,4 +52,4 @@
 
 `state.json` 表示模块状态，`recovery.json` 记录事务，`receipts/` 保存模块回执；`lifecycle-job.json` 保存节点卸载进度及本地确认，独立收尾材料位于 `/var/lib/node-manager-cleanup`。
 
-端口流量统计仅管理当前受管业务端口，不读取旧脚本配置；IPv4 与 IPv6 合并计量，旧节点的 IPv4 规则表在组件升级完成后由定时维护迁移；IP 白名单支持单个地址与 IPv4／IPv6 CIDR 网段，匹配来源不计数、不阻断。
+端口流量统计仅管理当前受管业务端口，不读取旧脚本配置；IPv4 与 IPv6 合并计量，旧节点的 IPv4 规则表在组件升级完成后由定时维护迁移。节点级省份白名单保存在 PM 模块状态中，由定时维护对所有受管端口执行，仅影响在线 IP 计数及 IP 阈值阻断。已有端口 IP／CIDR 条目仍参与匹配。

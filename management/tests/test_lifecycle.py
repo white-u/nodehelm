@@ -57,6 +57,65 @@ class ComponentLifecycleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             install.check_current(self.before_manifest)
 
+    def test_downgrade_to_a_component_without_provinces_requires_clearing_selection(self):
+        path = self.root / 'pm' / 'state.json'
+        path.parent.mkdir(mode=0o700)
+        old = {name: digest for name, digest in self.before_manifest.items() if name != 'pm_geo.py'}
+        install.write_json(path, {'installed': True, 'provinces': ['广东省'], 'resources': []})
+        with self.assertRaisesRegex(ValueError, '清空并确认省级白名单'):
+            install.check_province_downgrade(self.after_manifest, old)
+        install.check_province_downgrade(self.after_manifest, self.after_manifest)
+        install.write_json(path, {'installed': True, 'resources': []})
+        install.check_province_downgrade(self.after_manifest, old)
+
+    def test_downgrade_removes_province_cache_before_the_old_component_runs(self):
+        pm = self.root / 'pm'
+        pm.mkdir(mode=0o700)
+        cache = ('ip2region_v4.xdb', 'ip2region_v6.xdb', '.ip2region_v4.xdb.part',
+                 '.ip2region_v6.xdb.failed', '.geo-refresh.lock')
+        persistent = {'state.json': b'{"installed":true,"resources":[{"port":10086}]}',
+                      'checkpoint.json': b'{"counters":{"10086":42}}', 'local-note': b'keep'}
+        for name in cache:
+            install.write_file(pm / name, b'cache')
+        for name, data in persistent.items():
+            install.write_file(pm / name, data)
+        old = {name: data for name, data in self.before.items() if name != 'pm_geo.py'}
+        old_manifest = {name: install.digest(data) for name, data in old.items()}
+
+        def stop(_record):
+            self.assertTrue(all((pm / name).is_file() for name in cache))
+
+        def refresh():
+            install.check_current(old_manifest)
+            self.assertEqual({path.name: path.read_bytes() for path in pm.iterdir()}, persistent)
+
+        with patch.object(install, 'check_agent_unit', return_value={'ActiveState': 'active'}), \
+                patch.object(install, 'pm_info', return_value=({}, False)), \
+                patch.object(install, 'maintenance', return_value={'owned': True}), \
+                patch.object(install, 'stop_runtimes', side_effect=stop) as stopped, \
+                patch.object(install, 'refresh_instances', side_effect=refresh) as refreshed, \
+                patch.object(install, 'start_runtimes'), contextlib.redirect_stdout(io.StringIO()):
+            install.change(self.binding, self.before_manifest, old_manifest, old)
+        stopped.assert_called_once()
+        refreshed.assert_called_once()
+
+    def test_province_cache_cleanup_refuses_symlinks_before_removing_files(self):
+        pm = self.root / 'pm'
+        pm.mkdir(mode=0o700)
+        cache = pm / 'ip2region_v4.xdb'
+        install.write_file(cache, b'cache')
+        target = self.root / 'external'
+        install.write_file(target, b'keep')
+        symlink = pm / 'ip2region_v6.xdb'
+        symlink.symlink_to(target)
+
+        with self.assertRaisesRegex(ValueError, '独立普通文件'):
+            install.remove_pm_geo_cache()
+
+        self.assertEqual(cache.read_bytes(), b'cache')
+        self.assertTrue(symlink.is_symlink())
+        self.assertEqual(target.read_bytes(), b'keep')
+
     def test_unverified_receipt_refuses_before_service_changes(self):
         install.write_json(self.root / 'pending-result.json', {'id': 'still-pending'})
         with patch.object(install, 'check_agent_unit', return_value={'ActiveState': 'active'}), \

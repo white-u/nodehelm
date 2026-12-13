@@ -123,6 +123,8 @@ class Controller:
                         raise Rejected('每台 VPS 最多支持 64 个实例')
                     after['resources'].append(item)
                     after['resources'].sort(key=lambda r: r['port'])
+                elif action == 'configure':
+                    after.update(payload)
             # Driver inspection must not mutate anything.
             backup = self.driver.prepare(action, before, after, payload)
             return self._apply(req, digest, receipt, before, after, backup, local=local)

@@ -41,6 +41,7 @@
 | 链路拓扑与逐段 TCP 延迟 | [links/](src/management/links/mod.rs)、[Links.tsx](web-admin/src/features/links/Links.tsx) |
 | 前端业务目录与导航组合 | [业务文件索引](web-admin/AGENTS.md#业务文件索引) |
 | Snell／singbox／realm 转发／端口流量统计配置及驱动 | [四个业务模块入口](management/AGENTS.md#四个业务模块入口) |
+| 端口流量统计的节点级省份白名单 | [PM 配置与统计口径](NODE_MANAGEMENT_DEPLOY.md#在线-ip-与告警)、[节点归属库](management/pm_geo.py) |
 | 节点列表与工作区、页内表单与模态确认、实例详情与客户端配置、独立节点管理及顶部核心维护、卸载进度与历史 | [服务管理页面定位](web-admin/AGENTS.md#服务管理页面定位) |
 | 服务管理后端接口、模型与生命周期 | [management/](src/management/) |
 | 后台安装维护、组件维护与发行打包 | [部署工具索引](scripts/AGENTS.md)、[组件安装维护](management/install.py) |
