@@ -6,6 +6,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest.mock import patch, MagicMock
@@ -91,15 +92,46 @@ class NodeLifecycleTests(unittest.TestCase):
             if result['status'] != 'running':
                 return result
         self.fail('lifecycle did not converge')
-    def test_module_removes_only_dependent_pm_before_instances_and_core(self):
+    def test_module_removes_only_dependent_pm_after_instance_before_core(self):
         self.state('snell', [10086])
         self.state('sb', [20086])
         self.state('pm', [10086, 20086])
         result = self.finish()
         self.assertEqual(result['status'], 'succeeded')
-        self.assertEqual(self.calls, [('pm', 'delete', 10086), ('snell', 'delete', 10086), ('snell', 'core_uninstall', None)])
+        self.assertEqual(self.calls, [('snell', 'delete', 10086), ('pm', 'delete', 10086), ('snell', 'core_uninstall', None)])
         self.assertEqual([item['port'] for item in self.controllers['pm'].snapshot()['resources']], [20086])
         self.assertTrue(self.controllers['sb'].snapshot()['installed'])
+
+    def test_linked_delete_checks_pm_revision_and_reserves_port_until_cleanup(self):
+        self.state('snell', [10086])
+        self.state('pm', [10086])
+
+        def run(number, action, payload):
+            req = {'id': str(number) * 32, 'module': 'snell', 'action': action,
+                   'revision': self.controllers['snell'].snapshot()['revision'], 'payload': payload}
+            return agent.execute_module_task(self.controllers, {'request': req, 'expires': time.time() + 60})
+
+        port = {'port': 10086}
+        self.assertEqual(run(1, 'delete', port)['code'], 'pm_dependency')
+        self.assertEqual(run(2, 'delete', dict(port, pm_revision='f' * 64))['code'], 'revision_changed')
+        self.assertFalse(self.calls)
+        confirmed = self.controllers['pm'].snapshot()['revision']
+        self.assertEqual(run(3, 'delete', dict(port, pm_revision=confirmed))['status'], 'succeeded')
+        self.assertEqual(self.controllers['pm'].snapshot()['revision'], confirmed)
+        self.assertEqual(run(4, 'apply', dict(port, name='new', host='example.com'))['code'], 'pm_dependency')
+        self.assertEqual(self.calls, [('snell', 'delete', 10086)])
+
+    def test_failed_instance_delete_preserves_meter_until_resume(self):
+        self.state('snell', [10086])
+        self.state('pm', [10086])
+        with patch.object(self.controllers['snell'].driver, 'prepare', side_effect=Rejected('failed')):
+            self.assertEqual(self.finish()['status'], 'paused')
+        self.assertFalse(self.calls)
+        for module in ('snell', 'pm'):
+            self.assertEqual(self.controllers[module].snapshot()['resources'][0]['port'], 10086)
+        self.assertEqual(self.finish(dict(self.job, attempt=2))['status'], 'succeeded')
+        self.assertEqual(self.calls[:2], [('snell', 'delete', 10086), ('pm', 'delete', 10086)])
+
     def test_unknown_inventory_pauses_before_any_effect(self):
         self.state('snell', [10086])
         self.controllers['snell'].driver.unknown = True
@@ -457,6 +489,28 @@ class NodeLifecycleTests(unittest.TestCase):
                 agent.run_action('run')
         self.assertEqual([item.get('access_only') for item in snapshots], [None, True, None, None])
 
+    def test_online_locations_require_hub_support_even_when_access_is_supported(self):
+        write(self.root / 'binding.json', self.binding)
+        info = {'203.0.113.1': ['CN', '广东省', '深圳市', '电信']}
+        write(self.controllers['pm'].state, {'installed': True, 'resources': [], 'access_provinces': [],
+                                            'usage': {'12345': {'ip_list': list(info), 'ip_info': info}}})
+        reports = []
+
+        def poll(_binding, _path, payload):
+            reports.append(payload['snapshot']['modules']['pm']['usage']['12345'])
+            if len(reports) == 3:
+                raise HTTPError('https://panel.example.com', 422, 'unknown field',
+                                {'X-Node-Manager-Pm-Access': '1'}, io.BytesIO())
+            if len(reports) == 4:
+                raise KeyboardInterrupt
+            return {'pm_access_supported': True, 'pm_ip_info_supported': len(reports) == 2}
+
+        with self.agent_runtime(), patch.object(agent, 'exchange', side_effect=poll), patch.object(agent.time, 'sleep'):
+            with self.assertRaises(KeyboardInterrupt):
+                agent.run_action('run')
+        self.assertEqual([item.get('ip_info') for item in reports], [None, None, info, None])
+        self.assertTrue(all(item['ip_list'] == list(info) for item in reports))
+
     def test_hub_rollback_preserves_pending_result_and_switches_to_baseline_snapshot(self):
         write(self.root / 'binding.json', self.binding)
         write(self.controllers['pm'].state, {'installed': True, 'resources': [],
@@ -507,13 +561,14 @@ class NodeLifecycleTests(unittest.TestCase):
         self.engine.advance({**new_job, 'attempt': 2})
         self.assertNotIn('confirmed', read(self.engine.path))
 
-    def test_all_orders_every_pm_rule_before_business_and_pm_environment_last(self):
+    def test_all_orders_every_pm_rule_after_business_and_pm_environment_last(self):
         for index, module in enumerate(('snell', 'sb', 'fw')):
             self.state(module, [10086 + index])
         self.state('pm', [10086, 10087, 10088])
         result = self.finish({**self.job, 'scope': 'all'})
         self.assertEqual(result['status'], 'cleaning')
-        self.assertTrue(all(call[0] == 'pm' and call[1] == 'delete' for call in self.calls[:3]))
+        self.assertEqual({call[0] for call in self.calls[:3]}, {'snell', 'sb', 'fw'})
+        self.assertEqual(self.calls[3:6], [('pm', 'delete', port) for port in (10086, 10087, 10088)])
         self.assertEqual(self.calls[-1], ('pm', 'core_uninstall', None))
         self.assertFalse(any(controller.snapshot()['installed'] or controller.snapshot()['resources'] for controller in self.controllers.values()))
 
@@ -735,7 +790,7 @@ class CleanupWorkerTests(unittest.TestCase):
         self.assertFalse((self.root / 'enrollment.json').exists(), 'a refused new identity is not kept')
         self.assertFalse((self.root / 'binding.json').exists())
         # The right command then simply runs, and names the node it bound.
-        with self.installation_attempt('right') as args, patch.object(install, 'request', return_value=b'{"bound":true,"node":1,"name":"\u9999\u6e2f"}'), patch('builtins.print') as shown:
+        with self.installation_attempt('right') as args, patch.object(install, 'request', return_value=br'{"bound":true,"node":1,"name":"\u9999\u6e2f"}'), patch('builtins.print') as shown:
             install.install(args)
         self.assertIn('已接入为节点「香港」', [c.args[0] for c in shown.call_args_list if c.args])
         self.assertEqual(install.read_json(self.root / 'binding.json')['node'], self.binding['node'])

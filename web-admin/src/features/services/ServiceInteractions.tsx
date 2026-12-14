@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { api } from "@/lib/api"
+import type { Module } from "./model"
 
 /** A page panel. Forms leave out the "收起" header button, as their own 取消
  *  closes them, and an `embedded` one sits inside its row without a frame. */
@@ -31,7 +33,48 @@ export function InlinePanel({ title, description, children, footer, onClose, bus
   </section>
 }
 
-type Confirmation = { message: string; destructive?: boolean; expectedName?: string; label?: string; placement?: string }
+type RealmImpactScope = { node: number; module?: Exclude<Module, "pm">; port?: number; access?: boolean }
+type RealmImpactSource = { node: number; name: string; listen: number; target: string; ambiguous: boolean; stale?: "source" | "target" | "both" }
+type Confirmation = { message: string; destructive?: boolean; expectedName?: string; label?: string; placement?: string; realmImpact?: RealmImpactScope }
+
+const staleRealmImpact = { source: "来源状态待刷新", target: "目标状态待刷新", both: "两端状态待刷新" }
+
+function RealmImpactNotice({ node, module, port, access }: RealmImpactScope) {
+  const [sources, setSources] = useState<RealmImpactSource[] | null>()
+  useEffect(() => {
+    const request = new AbortController()
+    const timeout = AbortSignal.timeout(4_000)
+    const query = new URLSearchParams()
+    if (module) query.set("module", module)
+    if (port !== undefined) query.set("port", String(port))
+    const path = `/management/${node}/realm-impact${query.size ? `?${query}` : ""}`
+    void api<{ sources: RealmImpactSource[] }>(path, { cache: "no-store", signal: AbortSignal.any([request.signal, timeout]) })
+      .then(({ sources }) => {
+        if (!request.signal.aborted) setSources(sources.filter(source => {
+          if (source.node !== node) return true
+          // A public mapping can return via a non-loopback interface.
+          if (access) return !/^(?:localhost|127(?:\.\d{1,3}){3}):/i.test(source.target)
+          return module !== undefined && (module !== "fw" || (port !== undefined && source.listen !== port))
+        }))
+      })
+      .catch(() => { if (!request.signal.aborted) setSources(null) })
+    return () => request.abort()
+  }, [node, module, port, access])
+  if (sources?.length === 0) return null
+  if (!sources) return <p role="status" className="text-xs text-muted-foreground">{sources === undefined ? "正在核对 Realm 转发来源…" : "暂时无法核对 Realm 转发来源。"}</p>
+  return <aside aria-label="相关 Realm 转发" className="space-y-2 rounded-lg border border-amber-500/25 bg-amber-500/8 p-3 text-xs" data-testid="realm-impact">
+    <p className="font-medium text-amber-800 dark:text-amber-300">{access ? "来自以下节点的 Realm 转发可能被省级白名单拦截。" : "相关 Realm 转发可能无法连接到目标。"}</p>
+    {access && <p className="text-muted-foreground">目标节点按转发节点的实际出口 IP 判断归属。{sources.some(source => source.node === node) && "本机经公网映射回流时也可能受限。"}</p>}
+    <ul className="max-h-40 space-y-2 overflow-y-auto">
+      {sources.map(source => <li key={`${source.node}:${source.listen}:${source.target}`} className="break-words">
+        <span className="font-medium">{source.name}</span> · <span className="font-mono">:{source.listen} → {source.target}</span>
+        {(source.ambiguous || source.stale) && <p className="text-muted-foreground">
+          {[source.ambiguous ? "目标归属待确认" : "", source.stale ? staleRealmImpact[source.stale] : ""].filter(Boolean).join(" · ")}
+        </p>}
+      </li>)}
+    </ul>
+  </aside>
+}
 
 export function useServiceConfirmation() {
   const [pending, setPending] = useState<(Confirmation & { id: number }) | null>(null)
@@ -70,7 +113,7 @@ export function useServiceConfirmation() {
   return { confirm, discard, confirmation: confirmationFor(), confirmationFor }
 }
 
-function ServiceConfirmation({ message, destructive, expectedName, label = "确认操作", settle }: Confirmation & { settle: (accepted: boolean) => void }) {
+function ServiceConfirmation({ message, destructive, expectedName, label = "确认操作", realmImpact, settle }: Confirmation & { settle: (accepted: boolean) => void }) {
   const [typed, setTyped] = useState("")
   const cancel = useRef<HTMLButtonElement>(null)
   const id = useId()
@@ -96,6 +139,7 @@ function ServiceConfirmation({ message, destructive, expectedName, label = "确�
             {message}
           </DialogDescription>
         </DialogHeader>
+        {realmImpact && <RealmImpactNotice {...realmImpact} />}
         {expectedName !== undefined && (
           <label className="block space-y-2 text-sm">
             <span>输入节点名称「<strong>{expectedName}</strong>」确认</span>

@@ -1,5 +1,7 @@
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr
 import datetime as dt
+import io
+import json
 import pathlib
 import sys
 import tempfile
@@ -172,6 +174,27 @@ class PmIpTests(unittest.TestCase):
             with self.assertRaisesRegex(Rejected, '归属'):
                 driver.owned_access_dropins()
 
+    def test_online_locations_without_access_policy_and_partial_database(self):
+        from test_pm_geo import database
+        state = {'installed': True, 'resources': [policy()]}
+        with tempfile.TemporaryDirectory() as directory:
+            driver = Driver(directory)
+            with patch('pm.pm_geo.refresh') as refresh:
+                driver.upkeep(state)
+                driver.geo_refresh.join()
+                refresh.assert_called_once_with(driver.root)
+            with patch('pm.connections', return_value=SS), patch('pm.reality_probes', return_value={}):
+                driver.watch_ips(state)
+                driver.watch_ips(state)
+                initial = read(driver.ip_watch)['ports']['23456']
+                self.assertNotIn('ip_info', initial)
+                database(driver.root / pm.pm_geo.FILES[6], 6, pm.ipaddress.ip_address('2001:db8::2'))
+                driver.watch_ips(state)
+                current = read(driver.ip_watch)['ports']['23456']
+                self.assertEqual(current['ip_info'], {'2001:db8::2': ['CN', '广东省', '深圳市', '电信']})
+                self.assertEqual(current['ips'], initial['ips'])
+                self.assertEqual(current['count'], initial['count'])
+
     def test_province_selection_does_not_exempt_statistics_or_threshold_blocks(self):
         state = {'installed': True, 'resources': [limited(whitelist=['203.0.113.1'])],
                  'access_provinces': ['江苏省']}
@@ -185,7 +208,7 @@ class PmIpTests(unittest.TestCase):
 
     def test_legacy_province_keeps_statistical_exemption_until_migration(self):
         state = {'installed': True, 'resources': [limited()], 'provinces': ['广东省']}
-        data = Mock(province=lambda ip: '广东省' if str(ip) == '203.0.113.2' else None)
+        data = Mock(location=lambda ip: None, province=lambda ip: '广东省' if str(ip) == '203.0.113.2' else None)
         with tempfile.TemporaryDirectory() as directory:
             driver = Driver(directory)
             with patch('pm.connections', return_value=SS), patch('pm.reality_probes', return_value={}), \
@@ -260,6 +283,16 @@ class PmIpTests(unittest.TestCase):
         self.assertEqual(peers(SS, {'23456'}), {'23456': {'203.0.113.1', '203.0.113.2', '2001:db8::2', 'fe80::3'}})
         self.assertEqual(peers(SS, {'80'}), {})
 
+    def test_loopback_peers_and_ipv4_mapped_loopback_do_not_count(self):
+        loopback = '[::1]', '127.0.0.2', '[::ffff:127.0.0.3]'
+        output = SS + ''.join(f'0 0 192.0.2.10:23456 {host}:50000\n' for host in loopback)
+        old = watch([blocking()], SS, {}, 1000)
+        old['23456']['seen'].update({'::1': 1000, '127.0.0.2': 1000, '127.0.0.3': 1000})
+        sample = watch([blocking()], output, old, 1060)['23456']
+        self.assertEqual(sample['count'], 4)
+        self.assertNotIn('block', sample)
+        self.assertEqual(set(sample['seen']), peers(SS, {'23456'})['23456'])
+
     def test_addresses_count_from_their_second_minute_and_whitelist_is_skipped(self):
         rules = [limited(whitelist=['2001:db8::2'])]
         first = watch(rules, SS, {}, 1000)['23456']
@@ -328,6 +361,7 @@ class PmIpTests(unittest.TestCase):
             data = {'plan': {'23456': rule}, 'values': {'23456': {'rx': 1, 'tx': 2}}, 'quotas': {}, 'sampled_at': now}
             write(driver.checkpoint, data)
             entry = {'seen': [], 'count': 4, 'level': 1, 'ips': ['203.0.113.1'], 'seq': 2, 'last': now}
+            entry['ip_info'] = {'203.0.113.1': ['CN', '广东省', '深圳市', '电信']}
             states = {'node-manager-pm.service': {'ActiveState': 'inactive'}}
             with patch.object(driver, 'units_match', return_value=True), \
                     patch.object(driver, 'timer_active', return_value=True), \
@@ -339,6 +373,7 @@ class PmIpTests(unittest.TestCase):
                                                           (now, [policy()], True, False)):
                     write(driver.ip_watch, {'sampled_at': sampled, 'ports': {'23456': entry}})
                     usage = driver.status({'installed': True, 'resources': rules})[1]['23456']
+                    self.assertEqual(usage.get('ip_info'), entry['ip_info'] if counted else None)
                     self.assertEqual(('ip_count' in usage, 'ip_alert' in usage, 'ip_level' in usage),
                                      (counted, alerting, alerting))
                 write(driver.ip_watch, {'sampled_at': now, 'ports': {'23456': entry}})
@@ -419,7 +454,8 @@ class PmBlockTests(unittest.TestCase):
             for previous, released in (({**base, 'block_at': 4}, True), (base, False), ({**base, 'block_at': 9}, False)):
                 write(driver.ip_watch, {'sampled_at': 1, 'ports': {'23456': previous}})
                 with patch('pm.connections', return_value=''), patch('pm.reality_probes', return_value={}), \
-                        patch.object(driver, 'blocked', return_value={('203.0.113.9', '23456')}), patch('pm.nft') as nft:
+                        patch.object(driver, 'blocked', return_value=({('203.0.113.9', '23456')}, True)), \
+                        patch('pm.nft') as nft:
                     driver.watch_ips({'installed': True, 'resources': [rule]})
                 self.assertEqual(nft.called, released, previous)
 
@@ -436,7 +472,8 @@ class PmBlockTests(unittest.TestCase):
         owner = 'node-manager/pm/' + '0' * 32
         created = block_script(owner, False, {('203.0.113.6', '23456'), ('2001:db8::6', '23456')}, set(), True)
         self.assertIn(f'add table {pm.BLOCK_TABLE} {{ comment "{owner}"; }}', created)
-        self.assertEqual(created.count('add rule'), 2)
+        self.assertEqual(created.count('add rule'), 3)
+        self.assertLess(created.index('iifname "lo" return'), created.index('@v4 drop'))
         self.assertIn('add element inet node_manager_pm_block v4 { 203.0.113.6 . 23456 timeout 30m }', created)
         self.assertIn('add element inet node_manager_pm_block v6 { 2001:db8::6 . 23456 timeout 30m }', created)
         changed = block_script(owner, True, set(), {('203.0.113.6', '23456')}, True)
@@ -445,6 +482,64 @@ class PmBlockTests(unittest.TestCase):
         self.assertEqual(block_script(owner, False, set(), set(), True), '', 'no table before the first block')
         self.assertEqual(block_script(owner, True, set(), set(), False), 'delete table inet node_manager_pm_block\n')
         self.assertEqual(block_script(owner, False, set(), set(), False), '')
+
+    def test_delete_clears_only_its_port_after_the_delete_is_durable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            driver = Driver(directory)
+            controller = pm.PMController(driver.root, driver, SPECS['pm'])
+            before = {'installed': True, 'resources': [blocking(), policy(port=34567)]}
+            sample = {'sampled_at': 1000, 'ports': {'23456': {'count': 4}, '34567': {'count': 2}}}
+            write(controller.state, before)
+            write(driver.ip_watch, sample)
+            request = {'id': 'a' * 32, 'module': 'pm', 'action': 'delete',
+                       'revision': revision(before), 'payload': {'port': 23456}}
+            with patch.object(driver, 'reconcile'), patch.object(driver, 'restore') as restore, \
+                    patch.object(driver, 'verify', side_effect=[{}, Rejected('verify failed')]), patch('pm.nft') as nft:
+                result = controller.execute(request)
+            self.assertEqual(result['status'], 'rolled_back')
+            self.assertEqual(read(controller.state), before)
+            self.assertEqual(read(driver.ip_watch), sample)
+            restore.assert_called_once()
+            nft.assert_not_called()
+
+            request['id'] = 'b' * 32
+            blocked = {('203.0.113.6', '23456'), ('2001:db8::6', '23456'), ('203.0.113.6', '34567')}
+            with patch.object(driver, 'reconcile'), patch.object(driver, 'verify', return_value={}), \
+                    patch.object(driver, 'recover_committed'), patch.object(driver, 'blocked', return_value=blocked), \
+                    patch('pm.nft', side_effect=[Rejected('nft failed'), None]) as nft:
+                result = controller.execute(request)
+                self.assertEqual(result['status'], 'recovery_failed')
+                self.assertEqual(read(controller.journal)['phase'], 'committed')
+                self.assertEqual(read(controller.state)['resources'], [policy(port=34567)])
+                self.assertEqual(read(driver.ip_watch), sample)
+                self.assertFalse((controller.receipts / (request['id'] + '.json')).exists())
+
+                result = controller.recover()
+                self.assertEqual(result['status'], 'succeeded')
+                self.assertFalse(controller.journal.exists())
+                self.assertEqual(read(driver.ip_watch), {'sampled_at': 1000, 'ports': {'34567': {'count': 2}}})
+                self.assertEqual(set(nft.call_args.kwargs['script'].splitlines()), {
+                    f'delete element {pm.BLOCK_TABLE} v4 {{ 203.0.113.6 . 23456 }}',
+                    f'delete element {pm.BLOCK_TABLE} v6 {{ 2001:db8::6 . 23456 }}',
+                })
+                self.assertEqual(controller.execute(request), result)
+                self.assertEqual(nft.call_count, 2)
+
+    def test_old_loopback_blocks_are_migrated_without_tcp_connection_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            driver = Driver(directory)
+            driver.owner = 'node-manager/pm/' + '0' * 32
+            blocked = {('::1', '23456'), ('127.0.0.2', '23456'), ('::ffff:7f00:3', '23456'),
+                       ('203.0.113.6', '23456')}
+            with patch('pm.connections', return_value=None), \
+                    patch.object(driver, 'blocked', return_value=(blocked, False)), patch('pm.nft') as nft:
+                driver.watch_ips({'installed': True, 'resources': [blocking()]})
+            script = nft.call_args.kwargs['script']
+            self.assertEqual(script.splitlines()[0], f'insert rule {pm.BLOCK_TABLE} input iifname "lo" return')
+            self.assertIn('v4 { 127.0.0.2 . 23456 }', script)
+            self.assertIn('v6 { ::1 . 23456 }', script)
+            self.assertIn('v6 { ::ffff:7f00:3 . 23456 }', script)
+            self.assertNotIn('203.0.113.6', script)
 
     def test_only_our_table_is_read(self):
         driver = Driver.__new__(Driver)
@@ -478,16 +573,50 @@ class PmBlockTests(unittest.TestCase):
         nft.assert_not_called()
 
     def test_failed_reality_handshakes_are_read_from_managed_sb_units_only(self):
-        log = ('process connection from 203.0.113.9:40000: TLS handshake: REALITY: processed invalid connection\n'
-               'process connection from [2001:db8::9]:40001: TLS handshake: REALITY: processed invalid connection\n'
-               'process connection from 203.0.113.1:40002: mux connection closed: read frame header: EOF\n')
+        def event(port, address):
+            return json.dumps({'_SYSTEMD_UNIT': f'node-manager-sb-{port}.service',
+                               'MESSAGE': f'process connection from {address}:40000: TLS handshake: '
+                                          'REALITY: processed invalid connection'})
+
+        log = '\n'.join((event(23456, '203.0.113.9'), event(34567, '[2001:db8::9]'),
+                         event(23456, '[::ffff:203.0.113.8]'), event(45678, '203.0.113.3')))
         with tempfile.TemporaryDirectory() as directory:
             units = pathlib.Path(directory)
             (units / 'node-manager-sb-23456.service').write_text('')
+            (units / 'node-manager-sb-34567.service').write_text('')
             done = type('Result', (), {'returncode': 0, 'stdout': log})()
             with patch('pm.subprocess.run', return_value=done) as run:
-                self.assertEqual(reality_probes({'23456', '34567'}, units), {'23456': {'203.0.113.9', '2001:db8::9'}})
-            self.assertEqual(run.call_count, 1, 'no SB unit on 34567, no journal read')
+                self.assertEqual(reality_probes({'23456', '34567', '45678'}, units),
+                                 {'23456': {'203.0.113.8', '203.0.113.9'}, '34567': {'2001:db8::9'}})
+                run.assert_called_once()
+                self.assertEqual([arg for arg in run.call_args.args[0] if arg.startswith('_SYSTEMD_UNIT=')],
+                                 ['_SYSTEMD_UNIT=node-manager-sb-23456.service',
+                                  '_SYSTEMD_UNIT=node-manager-sb-34567.service'])
+
+    def test_watch_requests_reality_logs_only_for_reality_ports_under_pm(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            sb = root / 'sb'
+            sb.mkdir()
+            write(sb / 'state.json', {'resources': [{'port': 23456, 'protocol': 'reality'},
+                                                    {'port': 34567, 'protocol': 'tls'},
+                                                    {'port': 45678, 'protocol': 'ss2022'},
+                                                    {'port': 56789, 'protocol': 'reality'}]})
+            driver = Driver(root / 'pm', root / 'units')
+            watched = [policy(port=port) for port in (23456, 34567, 45678)]
+            with patch('pm.connections', return_value=SS), patch('pm.reality_probes', return_value={}) as probes:
+                driver.watch_ips({'installed': True, 'resources': watched})
+            probes.assert_called_once_with({'23456'}, driver.units)
+
+    def test_reality_log_query_errors_are_reported_without_returning_probes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            units = pathlib.Path(directory)
+            (units / 'node-manager-sb-23456.service').write_text('')
+            diagnostics = io.StringIO()
+            failed = Mock(returncode=1, stderr='journal unavailable', stdout='')
+            with patch('pm.subprocess.run', return_value=failed), redirect_stderr(diagnostics):
+                self.assertEqual(reality_probes({'23456'}, units), {})
+            self.assertIn('journal unavailable', diagnostics.getvalue())
 
     def test_adding_a_whitelist_network_releases_existing_blocks(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -495,7 +624,7 @@ class PmBlockTests(unittest.TestCase):
             driver.owner = 'node-manager/pm/' + 'a' * 32
             with patch('pm.connections', return_value=online(*range(1, 8))), \
                     patch('pm.nft') as nft, \
-                    patch.object(Driver, 'blocked', return_value={('203.0.113.6', '23456')}):
+                    patch.object(Driver, 'blocked', return_value=({('203.0.113.6', '23456')}, True)):
                 driver.watch_ips({'installed': True, 'resources': [blocking(whitelist=['203.0.113.0/24'])]})
                 self.assertIn('delete element inet node_manager_pm_block v4 { 203.0.113.6 . 23456 }', nft.call_args.kwargs['script'])
                 self.assertEqual(read(driver.ip_watch)['ports']['23456']['count'], 0)
@@ -518,7 +647,8 @@ class PmBlockTests(unittest.TestCase):
                 self.assertNotIn('block', read(driver.ip_watch)['ports']['23456'])
                 nft.reset_mock()
                 # A whitelisted address is let go, and so is every address once blocking is off.
-                with patch.object(Driver, 'blocked', return_value={('203.0.113.9', '23456'), ('203.0.113.6', '23456')}):
+                blocked = {('203.0.113.9', '23456'), ('203.0.113.6', '23456')}
+                with patch.object(Driver, 'blocked', return_value=(blocked, True)):
                     driver.watch_ips({'installed': True, 'resources': [rule]})
                     self.assertIn('delete element inet node_manager_pm_block v4 { 203.0.113.9 . 23456 }', nft.call_args.kwargs['script'])
                     driver.watch_ips({'installed': True, 'resources': [limited()]})
@@ -527,7 +657,7 @@ class PmBlockTests(unittest.TestCase):
                 # A changed limit lets the port's blocks go and judges again.
                 driver.watch_ips({'installed': True, 'resources': [rule]})
                 raised = blocking(max_ips=3, whitelist=['203.0.113.9'])
-                with patch.object(Driver, 'blocked', return_value={('203.0.113.6', '23456')}):
+                with patch.object(Driver, 'blocked', return_value=({('203.0.113.6', '23456')}, True)):
                     driver.watch_ips({'installed': True, 'resources': [raised]})
                     self.assertIn('delete element inet node_manager_pm_block v4 { 203.0.113.6 . 23456 }', nft.call_args.kwargs['script'])
                     nft.reset_mock()
@@ -833,6 +963,56 @@ class PmTests(unittest.TestCase):
             }}
             self.assertEqual(execute_module_task(controllers, delete)['code'], 'pm_dependency')
             self.assertEqual(read(snell.state), snell_state)
+
+    def test_agent_deletes_unmetered_business_only_during_isolated_metering_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            snell = Controller(root, FakeDriver(), SPECS['snell'])
+            sb = Controller(root / 'sb', FakeDriver(), SPECS['sb'])
+            driver = Driver(root / 'pm', root / 'units')
+            driver.owner = 'node-manager/pm/' + 'a' * 32
+            meter = pm.PMController(driver.root, driver, SPECS['pm'])
+            controllers = {'pm': meter, 'snell': snell, 'sb': sb}
+            listeners = {'installed': True, 'resources': [{'port': 443}, {'port': 23456}]}
+            rules = {'installed': True, 'resources': [policy()], 'access_provinces': ['广东省']}
+            write(snell.state, listeners)
+            write(meter.state, rules)
+
+            def task(port=443, **payload):
+                return {'expires': time.time() + 60, 'request': {
+                    'id': 'c' * 32, 'action': 'delete', 'payload': {'port': port, **payload},
+                    'revision': revision(listeners),
+                }}
+
+            def execute(port=443, **payload):
+                return execute_module_task(controllers, task(port, **payload), allow_unmetered_delete=True)
+
+            def check_access(state):
+                self.assertEqual(state, rules)
+                checked.append([r['port'] for r in read(snell.state)['resources']])
+
+            checked = []
+            with patch.object(driver, 'status', return_value=(True, {})), \
+                    patch.object(driver, 'access_ready', return_value=False) as access_ready, \
+                    patch.object(driver, 'sync_access', side_effect=check_access) as sync_access:
+                self.assertEqual(execute()['code'], 'config_changed')
+                access_ready.return_value = True
+                self.assertEqual(execute_module_task(controllers, task())['code'], 'config_changed')
+                self.assertEqual(execute(23456)['code'], 'config_changed')
+                self.assertEqual(execute(pm_revision=revision(rules))['code'], 'config_changed')
+                for pending in (meter.journal, driver.transition, sb.journal, snell.journal):
+                    write(pending, {'id': 'd' * 32})
+                    self.assertEqual(execute()['status'], 'rejected')
+                    pending.unlink()
+                sync_access.assert_not_called()
+                self.assertEqual(read(snell.state), listeners)
+                sync_access.side_effect = Rejected('访问规则已变化', 'pm_access')
+                self.assertEqual(execute()['code'], 'pm_access')
+                self.assertEqual(read(snell.state), listeners)
+                sync_access.side_effect = check_access
+                self.assertEqual(execute()['status'], 'succeeded')
+                self.assertEqual(checked, [[443, 23456], [23456]])
+                self.assertEqual(read(meter.state), rules)
 
     def test_agent_keeps_existing_rules_editable_while_their_service_is_down(self):
         class Stopped(FakeDriver):

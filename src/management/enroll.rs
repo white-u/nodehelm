@@ -68,7 +68,9 @@ pub async fn enroll(State(app): State<Shared>, Json(input): Json<Enrollment>) ->
         // An anti-mistake check, not a security control; skipped while the node's
         // monitor agent is not connected.
         if live_boot_id(&app, node).is_some_and(|id| id != input.boot_id.trim()) {
-            refuse!("此命令属于节点「{name}」，但本机不是该节点监控 Agent 所在的机器。请到本机对应的节点复制命令，或在「{name}」上执行");
+            refuse!(
+                "此命令属于节点「{name}」，但本机不是该节点监控 Agent 所在的机器。请到本机对应的节点复制命令，或在「{name}」上执行"
+            );
         }
         // Credentials alone identify a node, so one already held elsewhere never binds a second.
         let changed = c.execute(

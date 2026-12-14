@@ -62,7 +62,15 @@ def exchange(binding, path, payload):
     target = (server.hostname, server.port or 443)
     route = '/api/management-agent/v1/' + path
     body = json.dumps(payload).encode()
+    if path == 'poll' and len(body) > 512 * 1024:
+        # Optional display data must never crowd out the receipt or counters.
+        pm = payload['snapshot'].get('modules', {}).get('pm', {})
+        for usage in pm.get('usage', {}).values():
+            usage.pop('ip_info', None)
+        body = json.dumps(payload).encode()
     headers = {'User-Agent': 'NodeManager/1', 'Content-Type': 'application/json', 'Authorization':'Bearer ' + binding['credential'], 'X-Node-Manager-Protocol':str(PROTOCOL), 'X-Node-Manager-Component':component_digest()}
+    headers['X-Node-Manager-Linked-Delete'] = '1'
+    headers['X-Node-Manager-Unmetered-Delete'] = '1'
     for attempt in (0, 1):
         reused = _connection.get('target') == target
         if not reused:
@@ -133,7 +141,7 @@ def business_access(controllers, prospective=None):
     return protect(prospective) if protect is not None else nullcontext()
 
 
-def execute_module_task(controllers, task):
+def execute_module_task(controllers, task, *, allow_unmetered_delete=False):
     raw = task['request']
     try:
         req = request(raw)
@@ -152,9 +160,18 @@ def execute_module_task(controllers, task):
         return execute_task(controller, task)
     port, action = req['payload'].get('port'), req['action']
     related = {module: other.snapshot() for module, other in controllers.items() if module != name}
-    if any(state['blocked'] for state in related.values()):
-        return reject_module(controllers[name], req, 'config_changed', '其他模块有未恢复状态')
     owners = {module for module, state in related.items() if any(r['port'] == port for r in state['resources'])}
+    blocked = {module for module, state in related.items() if state['blocked']}
+    if blocked:
+        pm = related.get('pm', {})
+        provinces = pm.get('access_provinces')
+        isolated_delete = (allow_unmetered_delete and blocked == {'pm'} and action == 'delete'
+                           and name in ('snell', 'sb', 'fw')
+                           and 'pm_revision' not in req['payload'] and 'pm' not in owners
+                           and pm.get('access_only') is True and isinstance(provinces, list)
+                           and (not provinces or pm.get('access_ready') is True))
+        if not isolated_delete or controller.snapshot()['blocked']:
+            return reject_module(controller, req, 'config_changed', '模块有未恢复状态')
     if name == 'pm' and action == 'apply':
         # A rule already in place stays editable while its service is down.
         ruled = any(r['port'] == port for r in read(controller.state, {}).get('resources', ()))
@@ -162,9 +179,16 @@ def execute_module_task(controllers, task):
             return reject_module(controllers[name], req, 'pm_port', 'PM 只允许管理受管业务端口，新规则需业务正在运行')
     if name != 'pm' and action == 'apply' and owners - {'pm'}:
         return reject_module(controllers[name], req, 'port_in_use', '监听端口已被其他模块保留')
+    if name != 'pm' and action == 'apply' and 'pm' in owners:
+        if not any(r['port'] == port for r in read(controller.state, {}).get('resources', ())):
+            return reject_module(controller, req, 'pm_dependency', '请先清理该端口遗留的 PM 规则')
     if name != 'pm' and action in ('delete', 'core_uninstall'):
-        if action == 'delete' and 'pm' in owners:
-            return reject_module(controller, req, 'pm_dependency', '请先移除该端口的 PM 规则')
+        if action == 'delete':
+            confirmed = req['payload'].get('pm_revision')
+            if 'pm' in owners and not confirmed:
+                return reject_module(controller, req, 'pm_dependency', '请确认关联 PM 规则后再删除')
+            if confirmed and ('pm' not in owners or confirmed != related['pm']['revision']):
+                return reject_module(controller, req, 'revision_changed', '关联 PM 规则已变化，请刷新')
         if action == 'core_uninstall':
             other_ports = {r['port'] for module, state in related.items() if module != 'pm'
                            for r in state['resources']}
@@ -425,12 +449,15 @@ def run_action(action, args=None):
         except (OSError, ValueError) as error:
             print(f'未安装 nodehelm 命令：{error}', file=sys.stderr)
         return
-    def snapshot(*, include_access=False):
+    def snapshot(*, include_access=False, include_ip_info=False):
         state = controller.snapshot()
         state['modules'] = {name:c.snapshot() for name,c in controllers.items() if name != 'snell'}
         pm_state = state['modules'].get('pm', {})
         if state['blocked'] or any(m['blocked'] for name, m in state['modules'].items() if name != 'pm'):
             pm_state.pop('access_only', None)
+        if not include_ip_info:
+            for usage in pm_state.get('usage', {}).values():
+                usage.pop('ip_info', None)
         if not include_access:
             # Older Hubs strictly validate snapshots. The independent cleanup
             # worker also uses this baseline shape across Hub rollbacks.
@@ -439,7 +466,7 @@ def run_action(action, args=None):
         state['blocked'] = state['blocked'] or any(v['blocked'] for v in state['modules'].values())
         return state
     if action == 'status':
-        state = snapshot(include_access=True)
+        state = snapshot(include_access=True, include_ip_info=True)
         for current in [state, *state['modules'].values()]:
             for item in current['resources']:
                 for key in ('psk', 'uuid', 'private_key'): item.pop(key, None)
@@ -502,7 +529,7 @@ def run_action(action, args=None):
     lifecycle = Lifecycle(controllers, execute_module_task, snapshot, binding, ROOT)
     # Never automatically erase an unresolved journal on boot.
     upkept = 0
-    access_snapshots = False
+    access_snapshots = ip_info_snapshots = False
     while True:
         executed = False
         if time.monotonic() - upkept >= 60 and not lifecycle.active():
@@ -519,12 +546,14 @@ def run_action(action, args=None):
         try:
             receipt_path = ROOT / 'pending-result.json'
             pending = read(receipt_path)
-            payload = {'snapshot': snapshot(include_access=access_snapshots), 'result': pending}
+            payload = {'snapshot': snapshot(include_access=access_snapshots, include_ip_info=ip_info_snapshots),
+                       'result': pending}
             lifecycle_result = lifecycle.receipt()
             if lifecycle_result:
                 payload['lifecycle_result'] = lifecycle_result
             reply = exchange(binding, 'poll', payload)
             access_snapshots = reply.get('pm_access_supported') is True
+            ip_info_snapshots = reply.get('pm_ip_info_supported') is True
             lifecycle.acknowledge(reply.get('lifecycle_ack'))
             confirm_connection(binding)
             if receipt_path.exists():
@@ -534,16 +563,18 @@ def run_action(action, args=None):
             elif reply.get('task') and lifecycle.active():
                 raise Rejected('生命周期卸载尚未完成，拒绝普通操作')
             elif reply.get('task'):
-                result = execute_module_task(controllers, reply['task'])
+                result = execute_module_task(controllers, reply['task'], allow_unmetered_delete=True)
                 write(ROOT / 'pending-result.json', result)
                 # The Hub sends a failed recovery again until it is resolved on the node.
                 executed = result['status'] != 'recovery_failed'
         except urllib.error.HTTPError as error:
-            if (error.code == 422 and access_snapshots
-                    and (not error.headers or error.headers.get('X-Node-Manager-Pm-Access') != '1')):
+            headers = error.headers or {}
+            if error.code == 422 and (
+                    (ip_info_snapshots and headers.get('X-Node-Manager-Pm-Ip-Info') != '1')
+                    or (access_snapshots and headers.get('X-Node-Manager-Pm-Access') != '1')):
                 # A Hub rolled back in place may have rejected the extended
                 # snapshot. Retry in baseline format with the same pending receipt.
-                access_snapshots = False
+                access_snapshots = ip_info_snapshots = False
                 error.close()
                 continue
             if error.code == 409:

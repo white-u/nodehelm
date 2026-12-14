@@ -7,7 +7,7 @@ export type Resource = { name: string; port: number; host?: string; public_port?
  *  last two are left out at their defaults, `max_ips` + 2 and + 3. */
 export type IpLimit = { max_ips: number; alarm_ips?: number; block_ips?: number; cooldown_min: number; whitelist: string[]; block?: true }
 export type PmPolicy = Resource & { quota_gb: number; quota_mode: "in_out" | "out_only"; reset_day: number; expiry_date: string; egress_mbps: number; ip_limit?: IpLimit }
-export type PmUsage = { rx: number; tx: number; sampled_at: number; period_start: string; alert: string; ip_count?: number; ip_level?: number; ip_list?: string[] }
+export type PmUsage = { rx: number; tx: number; sampled_at: number; period_start: string; alert: string; ip_count?: number; ip_level?: number; ip_list?: string[]; ip_info?: Record<string, [country: string, province: string, city: string, isp: string]> }
 /** The PM form: the IP limit flattened as the count that warns (the limit + 1),
  *  0 meaning off. Older port allowlists are retained when editing a rule. */
 export type PmDraft = Omit<PmPolicy, "ip_limit"> & { max_ips: number; alarm_ips: number; block_ips: number; cooldown_min: number; legacyWhitelist: string[]; block: boolean }
@@ -18,7 +18,7 @@ export type RootSnapshot = Snapshot & { modules?: Record<string, Snapshot> }
 export type Lifecycle = { id: string; scope: Module | "all"; status: string; underlying_status?: string; stage: string; message: string; attempt: number }
 export const lifecycleActive = (job?: Lifecycle) => !!job && !["succeeded", "cancelled", "failed", "revoked"].includes(job.status)
 export const lifecycleLabels: Record<string, string> = { running: "正在卸载", paused: "卸载已暂停", interrupted: "节点离线，结果未确认", cleaning: "正在清理管理组件", finalizing: "正在确认清理结果", succeeded: "卸载已确认完成", revoked: "恢复备份后原卸载授权已失效" }
-export type Status = { lifecycle?: Lifecycle; compatible?: boolean; abandonable?: boolean; component_current?: boolean; bound: boolean; online?: boolean; last_seen?: number; snapshot?: RootSnapshot; operations?: { id: string; status: string; message: string; created: number; module?: string; action?: string; after?: string }[] }
+export type Status = { unmetered_delete?: boolean; lifecycle?: Lifecycle; compatible?: boolean; abandonable?: boolean; component_current?: boolean; bound: boolean; online?: boolean; last_seen?: number; snapshot?: RootSnapshot; operations?: { id: string; status: string; message: string; created: number; module?: string; action?: string; after?: string }[] }
 /** A manual read that succeeded, with the status shown when it started: what was
  *  finished by then has been seen and goes; what finished since is shown first. */
 export type ManualRefresh = { count: number; before?: Status }
@@ -31,6 +31,59 @@ export const actionLabels: Record<string, string> = { install: "安装", apply: 
 export const labels: Record<string, string> = { checked: "目标检查完成", queued: "等待发送", delivered: "执行中／待核实", succeeded: "已完成", rolled_back: "操作未完成", rejected: "请求被拒绝", cancelled: "未发送，已取消", expired: "过期未执行" }
 export const sniChoices = ["addons.mozilla.org", "www.microsoft.com", "www.amazon.com", "swdist.apple.com", "updates.cdn-apple.com"]
 export function quote(s: string) { return "'" + s.replaceAll("'", "'\\''") + "'" }
+
+function realmRemoteHost(host: string): boolean {
+  if (host.includes(":") || /^localhost\.?$/i.test(host)) return false
+  const labels = host.split(".")
+  if (!labels.every(label => /^(?:[0-9]+|0x[0-9a-f]+)$/i.test(label))) return true
+  // Realm also rejects alternate IPv4 notations, such as 127.1 and 0x7f000001.
+  if (labels.length !== 4 || !labels.every(label => /^(?:0|[1-9]\d{0,2})$/.test(label) && Number(label) <= 255)) return false
+  const [first, second] = labels.map(Number)
+  return first !== 0 && first !== 127 && !(first === 169 && second === 254) && !(first >= 224 && first <= 239)
+}
+
+/** A one-time copy from the last reported service state. Never copy credentials. */
+export function realmTargets(nodes: Pick<Node, "id" | "name">[], records: Record<number, NodeStatus>, source: number, listen: number) {
+  const candidates = nodes.flatMap(node => {
+    const record = records[node.id]
+    const status = record?.status
+    if (record?.error || !status?.bound || !status.compatible || !status.online || status.snapshot?.blocked
+      || lifecycleActive(status.lifecycle)) return []
+    const local = node.id === source
+    return (["snell", "sb"] as const).flatMap(module => {
+      const view = moduleView(status, module)
+      if (!view?.installed || view.blocked) return []
+      return view.resources.flatMap(item => {
+        if (view.runtime?.[String(item.port)] !== "active") return []
+        const host = local ? "127.0.0.1" : item.host
+        const port = local ? item.port : item.public_port ?? item.port
+        if (!host || (local ? port === listen : !realmRemoteHost(host))) return []
+        return [{ node: node.id, target: {
+          key: `${node.id}/${module}/${item.port}`, host, port,
+          label: `${local ? "本机" : node.name} · ${names[module]} · ${item.name} · ${host}:${port}`,
+        } }]
+      })
+    })
+  })
+  const endpoints = new Map<string, typeof candidates>()
+  for (const candidate of candidates) {
+    const { host, port } = candidate.target
+    const endpoint = `${host.toLowerCase()}:${port}`
+    const group = endpoints.get(endpoint)
+    if (group) group.push(candidate)
+    else endpoints.set(endpoint, [candidate])
+  }
+  return Array.from(endpoints.values()).flatMap(group => {
+    const { node, target } = group[0]
+    if (group.some(candidate => candidate.node !== node)) {
+      // Realm saves an endpoint, so it cannot choose a specific node here.
+      return [{ key: `${target.host.toLowerCase()}:${target.port}`, host: target.host, port: target.port,
+        label: `${target.host}:${target.port} · 多个节点共用` }]
+    }
+    return group.map(candidate => candidate.target)
+  })
+}
+
 export function defaultHost(node?: Node): string {
   // A present effective-address list is authoritative, including IPv6-only nodes.
   const candidates = node?.addresses !== undefined ? node.addresses.map(item => item.address)
@@ -144,12 +197,9 @@ export function pmBlocked(snapshot: RootSnapshot | undefined, port: number) {
   if (pm.resources.some(rule => rule.port === port)) return "该端口已有流量统计规则"
   return ""
 }
-/** A second operation submitted once the first succeeds: PM after a new
- *  instance, or the instance after its PM rule is deleted. One per node at a
- *  time, as the hub accepts one operation per node. */
 /** The second step of a two-module change, which the hub queues once the first succeeds. */
 export type FollowUp = {
-  module: Module; action: string; payload: object; intent?: ApplyIntent
+  module: Module; action: string; payload: object; intent?: ApplyIntent; revision?: string
   steps: [string, string]; done: string
   /** Kept for "添加流量统计" when the PM step does not go through. */
   draft?: PmDraft

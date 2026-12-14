@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
 use axum::{
-    extract::State,
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -40,7 +40,7 @@ mod watch;
 #[cfg(test)]
 mod tests;
 
-use graph::{add_starts, derive, latency_probes, managed, Graph, Status};
+use graph::{add_starts, derive, latency_probes, managed, realm_sources, Graph, Status};
 pub use watch::{record, tasks_for, tick, Watch};
 use watch::{status, sync, Series};
 
@@ -394,6 +394,84 @@ fn view(app: &App, (graph, layout): (Graph, Layout)) -> Result<Value> {
 
 pub async fn links(_: Admin, State(app): State<Shared>) -> Response {
     let result = tokio::task::block_in_place(|| build(&app, None).and_then(|built| view(&app, built)));
+    super::response(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RealmImpactQuery {
+    module: Option<String>,
+    port: Option<u16>,
+}
+
+#[derive(Serialize)]
+struct RealmImpactSource {
+    node: i64,
+    name: String,
+    listen: u16,
+    target: String,
+    ambiguous: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stale: Option<&'static str>,
+}
+
+/// The Realm rules that currently target one of this node's managed listeners.
+/// This is a read-only projection of the same management snapshots and address
+/// ownership rules as the topology view.
+pub(super) async fn realm_impact(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(target_node): Path<i64>,
+    Query(query): Query<RealmImpactQuery>,
+) -> Response {
+    let result = (|| -> Result<Value> {
+        if query.port.is_some() && query.module.is_none() {
+            refuse!("端口影响查询须指定模块");
+        }
+        if query.module.as_deref().is_some_and(|m| !matches!(m, "snell" | "sb" | "fw")) {
+            refuse!("影响查询模块无效");
+        }
+        if query.port == Some(0) {
+            refuse!("影响查询端口无效");
+        }
+
+        let c = app.db.conn();
+        let nodes = Db::nodes_on(&c)?;
+        if !nodes.iter().any(|node| node.id == target_node) {
+            return Ok(json!({"sources": []}));
+        }
+        let (managed, pending) = managed(&c)?;
+        let Some(target) = managed.get(&target_node) else {
+            return Ok(json!({"sources": []}));
+        };
+        let names: HashMap<i64, &str> = nodes.iter().map(|node| (node.id, node.name.as_str())).collect();
+        let mut sources = Vec::new();
+        for source in realm_sources(&nodes, &managed, &pending) {
+            if !source.candidates.contains(&target_node) {
+                continue;
+            }
+            let listeners =
+                target.matching_listeners(&source.target_host, source.target_port, source.target_local);
+            let matched = listeners.iter().any(|(module, port)| {
+                query.module.as_deref().is_none_or(|selected| selected == *module)
+                    && query.port.is_none_or(|selected| selected == *port)
+            });
+            if !matched {
+                continue;
+            }
+            let Some(name) = names.get(&source.node) else { continue };
+            sources.push(RealmImpactSource {
+                node: source.node,
+                name: (*name).to_owned(),
+                listen: source.listen,
+                target: source.target,
+                ambiguous: source.ambiguous,
+                stale: source.stale,
+            });
+        }
+        sources.sort_by(|a, b| (a.node, a.listen, &a.target).cmp(&(b.node, b.listen, &b.target)));
+        Ok(json!({"sources": sources}))
+    })();
     super::response(result)
 }
 

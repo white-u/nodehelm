@@ -98,7 +98,11 @@ def request(value, specs):
         value = {**value, 'payload': module.configure(value['payload'])}
     elif action in ('delete', 'check', 'reset'):
         p = value['payload']
-        if not isinstance(p, dict) or set(p) != {'port'} or type(p['port']) is not int or not 1 <= p['port'] <= 65535:
+        fields = {'port'}
+        if (action == 'delete' and value.get('module', 'snell') != 'pm' and isinstance(p, dict)
+                and isinstance(p.get('pm_revision'), str) and re.fullmatch(r'[a-f0-9]{64}', p['pm_revision'])):
+            fields.add('pm_revision')
+        if not isinstance(p, dict) or set(p) != fields or type(p['port']) is not int or not 1 <= p['port'] <= 65535:
             raise Rejected('删除目标无效')
     elif action in ('core_upgrade', 'core_rollback'):
         p = value['payload']

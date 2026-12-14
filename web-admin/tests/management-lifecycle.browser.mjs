@@ -50,7 +50,7 @@ try {
     await poll(node);return node
   }
   async function poll(node,result=null,lifecycleResult){
-    const response=await context.request.post(base+'/api/management-agent/v1/poll',{data:{snapshot:node.snapshot,result,...(lifecycleResult?{lifecycle_result:lifecycleResult}:{})},headers:{Authorization:'Bearer '+node.credential,...(node.supported?{'X-Node-Manager-Protocol':'1'}:{})}})
+    const response=await context.request.post(base+'/api/management-agent/v1/poll',{data:{snapshot:node.snapshot,result,...(lifecycleResult?{lifecycle_result:lifecycleResult}:{})},headers:{Authorization:'Bearer '+node.credential,...(node.supported?{'X-Node-Manager-Protocol':'1','X-Node-Manager-Linked-Delete':'1'}:{})}})
     if(!node.supported){assert.equal(response.status(),409,'another protocol must exchange nothing');return null}
     assert(response.ok(),`agent poll: HTTP ${response.status()}`);return response.json()
   }
@@ -67,6 +67,16 @@ try {
     const response=await route.fetch(),all=await response.json()
     for(const [id,fixture] of fixtures)all[id]=fixture
     return route.fulfill({response,json:all})
+  })
+  await page.route(/\/api\/management\/\d+\/realm-impact(?:\?|$)/, route => {
+    const url=new URL(route.request().url()), node=Number(url.pathname.split('/').at(-2))
+    if(node!==single.id && node!==all.id)return route.continue()
+    assert.equal(url.searchParams.get('module'),node===single.id?'snell':null)
+    assert.equal(url.searchParams.has('port'),false)
+    return route.fulfill({json:{sources:[
+      {node:lost.id,name:'另一节点的转发',listen:27001,target:'203.0.113.60:12345',ambiguous:false},
+      {node,name:'本机转发',listen:27002,target:'127.0.0.1:12345',ambiguous:false},
+    ]}})
   })
   await page.goto(base+'/admin/manage')
   const maintenance=page.getByTestId('node-maintenance'),moduleMaintenance=page.getByTestId('module-maintenance'),instances=page.getByTestId('instance-config'),progress=maintenance.getByTestId('lifecycle-progress')
@@ -97,7 +107,13 @@ try {
   const revisions=snapshot=>({snell:snapshot.revision,sb:snapshot.modules.sb.revision,fw:snapshot.modules.fw.revision,pm:snapshot.modules.pm.revision})
   async function submit(button,node,scope,resume=false,snapshot=node.snapshot,attempt){
     const posted=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===`/api/management/${node.id}/lifecycle`)
-    await button.click();const confirmation=page.getByTestId('service-confirmation');assert((await confirmation.textContent()).includes(node.name),'lifecycle confirmation omitted target node');const action=confirmation.getByRole('button',{name:resume?'继续卸载':'确认卸载',exact:true});if(scope==='all'&&!resume){assert(await action.isDisabled());await confirmation.getByRole('textbox').fill(node.name+'!');assert(await action.isDisabled());await confirmation.getByRole('textbox').fill(node.name)}else assert.equal(await confirmation.getByRole('textbox').count(),0);await action.click();const response=await posted;assert(response.ok(),`lifecycle submit: HTTP ${response.status()}`)
+    await button.click();const confirmation=page.getByTestId('service-confirmation');assert((await confirmation.textContent()).includes(node.name),'lifecycle confirmation omitted target node')
+    if(node.id===single.id || node.id===all.id){
+      const impact=confirmation.getByTestId('realm-impact')
+      await impact.getByText('另一节点的转发',{exact:true}).waitFor()
+      assert.equal(await impact.getByText('本机转发',{exact:true}).count(),scope==='all'?0:1)
+    }
+    const action=confirmation.getByRole('button',{name:resume?'继续卸载':'确认卸载',exact:true});if(scope==='all'&&!resume){assert(await action.isDisabled());await confirmation.getByRole('textbox').fill(node.name+'!');assert(await action.isDisabled());await confirmation.getByRole('textbox').fill(node.name)}else assert.equal(await confirmation.getByRole('textbox').count(),0);await action.click();const response=await posted;assert(response.ok(),`lifecycle submit: HTTP ${response.status()}`)
     const request=response.request().postDataJSON()
     assert(/^[0-9a-f]{32}$/.test(request.id));assert.equal(request.scope,scope);assert.equal(request.resume,resume)
     assert.deepEqual(request.revisions,revisions(snapshot))
@@ -135,19 +151,19 @@ try {
   // Non-empty module removal uses the real lifecycle API and all four revisions.
   await select(single,'snell','module')
   assert(await moduleMaintenance.getByRole('button',{name:'卸载 Snell',exact:true}).isEnabled(),'non-empty module could not use cascade lifecycle')
-  await moduleMaintenance.getByText('卸载会先清理关联受管流量统计规则，再删除此模块的实例和核心；其他模块保留。',{exact:true}).waitFor()
+  await moduleMaintenance.getByText('卸载会先删除此模块的实例，再清理关联流量统计规则和计数，最后移除核心。',{exact:true}).waitFor()
   const job=await submit(moduleMaintenance.getByRole('button',{name:'卸载 Snell',exact:true}),single,'snell')
   await instances.getByRole('button',{name:'查看进度',exact:true}).click();await progress.waitFor();const actual=await api(`/api/management/${single.id}`);assert.equal(actual.lifecycle.id,job.id)
-  const running={...actual,online:true,lifecycle:{...actual.lifecycle,status:'running',stage:'delete_related_pm',message:'fixture running',attempt:1}}
+  const running={...actual,online:true,lifecycle:{...actual.lifecycle,status:'running',stage:'delete_snell',message:'fixture running',attempt:1}}
   fixtures.set(single.id,running);await refresh();await progress.getByText('fixture running',{exact:true}).waitFor()
   await closePanel()
   assert(await instances.getByRole('button',{name:'新增实例',exact:true}).isDisabled())
   assert(await instances.getByTestId('instance-12345').getByRole('button',{name:'详情',exact:true}).isDisabled())
   await page.getByTestId(`node-manage-${single.id}`).click()
   assert(await maintenance.getByRole('button',{name:'全部卸载此节点',exact:true}).isDisabled())
-  const pausedSnapshot=structuredClone(actual.snapshot);pausedSnapshot.modules.pm.resources=pausedSnapshot.modules.pm.resources.filter(rule=>rule.port!==12345);pausedSnapshot.modules.pm.revision='e'.repeat(64)
-  const paused={...running,snapshot:pausedSnapshot,lifecycle:{...running.lifecycle,status:'paused',stage:'delete_snell',message:'fixture paused after PM cleanup',attempt:3}}
-  fixtures.set(single.id,paused);await refresh();await progress.getByText('fixture paused after PM cleanup',{exact:true}).waitFor()
+  const pausedSnapshot=structuredClone(actual.snapshot);pausedSnapshot.resources=[];pausedSnapshot.runtime={};pausedSnapshot.revision='e'.repeat(64)
+  const paused={...running,snapshot:pausedSnapshot,lifecycle:{...running.lifecycle,status:'paused',stage:'delete_related_pm',message:'fixture paused after instance removal',attempt:3}}
+  fixtures.set(single.id,paused);await refresh();await progress.getByText('fixture paused after instance removal',{exact:true}).waitFor()
   assert(await progress.getByRole('button',{name:'继续卸载',exact:true}).isEnabled());await assertIdle('paused lifecycle kept polling')
   fixtures.set(single.id,{...paused,online:false,lifecycle:{...paused.lifecycle,status:'interrupted',underlying_status:'running',message:'fixture offline while running'}})
   await refresh();await progress.getByText('fixture offline while running',{exact:true}).waitFor()
@@ -156,13 +172,14 @@ try {
   await maintenance.getByText('节点离线，无法执行卸载；已有请求保持未确认，恢复在线后继续。',{exact:true}).waitFor()
   fixtures.set(single.id,{...paused,online:false,lifecycle:{...paused.lifecycle,status:'interrupted',underlying_status:'paused',message:'fixture offline while paused'}})
   await refresh();await progress.getByText('fixture offline while paused',{exact:true}).waitFor();assert(await progress.getByRole('button',{name:'继续卸载',exact:true}).isDisabled())
-  fixtures.set(single.id,paused);await refresh();await progress.getByText('fixture paused after PM cleanup',{exact:true}).waitFor()
+  fixtures.set(single.id,paused);await refresh();await progress.getByText('fixture paused after instance removal',{exact:true}).waitFor()
   // Resume state is a UI fixture; native tests exercise the underlying recovery.
   const resumeRoute=`**/api/management/${single.id}/lifecycle`
   await page.route(resumeRoute,route=>{fixtures.set(single.id,{...paused,lifecycle:{...paused.lifecycle,status:'running',attempt:4,message:'fixture resumed'}});return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({id:job.id})})})
   const resumed=await submit(progress.getByRole('button',{name:'继续卸载',exact:true}),single,'snell',true,pausedSnapshot,3)
   assert.equal(resumed.id,job.id);await page.unroute(resumeRoute);await progress.getByText('fixture resumed',{exact:true}).waitFor()
-  const singleDone=structuredClone(pausedSnapshot);singleDone.installed=false;singleDone.resources=[];singleDone.runtime={};singleDone.core=structuredClone(emptyCore);singleDone.revision='f'.repeat(64)
+  const singleDone=structuredClone(pausedSnapshot);singleDone.installed=false;singleDone.core=structuredClone(emptyCore);singleDone.revision='f'.repeat(64)
+  singleDone.modules.pm.resources=singleDone.modules.pm.resources.filter(rule=>rule.port!==12345);singleDone.modules.pm.revision='1'.repeat(64)
   fixtures.set(single.id,{...running,snapshot:singleDone,lifecycle:{...running.lifecycle,status:'succeeded',stage:'completed',attempt:4,message:'fixture module completed'}})
   await refresh();await completedHistory('fixture module completed')
   await closePanel()

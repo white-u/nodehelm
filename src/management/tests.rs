@@ -130,6 +130,57 @@ fn access_only_marker_bypasses_only_pm_configuration_block() {
 }
 
 #[test]
+fn unmetered_business_delete_requires_an_isolated_metering_failure() {
+    let mut op = Operation {
+        module: "snell".into(),
+        id: "a".repeat(32),
+        action: "delete".into(),
+        intent: None,
+        revision: "b".repeat(64),
+        payload: json!({"port":443}),
+        then: None,
+    };
+    let mut state = json!({
+        "blocked":true,"resources":[{"port":443}],
+        "modules":{
+            "pm":{"blocked":true,"access_only":true,"access_provinces":[],"resources":[{"port":23456}]},
+            "sb":{"blocked":false,"resources":[{"port":443}]},
+            "fw":{"blocked":false,"resources":[{"port":443}]}
+        }
+    });
+    for module in ["snell", "sb", "fw"] {
+        op.module = module.into();
+        assert!(tasks::allows_unmetered_delete(&op, &state), "{module}");
+    }
+    for (path, value) in [
+        ("/modules/pm/resources", json!([{"port":443}])),
+        ("/modules/pm/resources", Value::Null),
+        ("/modules/pm/access_only", Value::Null),
+        ("/modules/pm/access_provinces", json!(["广东省"])),
+        ("/modules/sb/blocked", json!(true)),
+        ("/modules/fw/blocked", json!(true)),
+    ] {
+        let mut faulty = state.clone();
+        *faulty.pointer_mut(path).unwrap() = value;
+        assert!(!tasks::allows_unmetered_delete(&op, &faulty), "{path}");
+    }
+    state["modules"]["pm"]["access_provinces"] = json!(["广东省"]);
+    state["modules"]["pm"]["access_ready"] = json!(true);
+    assert!(tasks::allows_unmetered_delete(&op, &state));
+    op.then = Some(tasks::FollowUp {
+        revision: Some("c".repeat(64)),
+        module: "pm".into(),
+        action: "delete".into(),
+        intent: None,
+        payload: op.payload.clone(),
+    });
+    assert!(!tasks::allows_unmetered_delete(&op, &state));
+    op.then = None;
+    op.action = "apply".into();
+    assert!(!tasks::allows_unmetered_delete(&op, &state));
+}
+
+#[test]
 fn export_input_rejects_config_injection() {
     let r = Resource {
         name: "x\n[General]".into(),

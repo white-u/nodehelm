@@ -259,6 +259,21 @@ pub(super) async fn start(
         enabled_for_start(&tx)?;
         guard(&tx, node)?;
         let state = ready(&tx, &bytes, node, &input.revisions, false)?;
+        if input.scope != "pm" {
+            for rule in state["modules"]["pm"]["resources"].as_array().into_iter().flatten() {
+                let port = &rule["port"];
+                let mut owners = ["snell", "sb", "fw"]
+                    .into_iter()
+                    .filter(|name| tasks::owns_port(&state, name, port))
+                    .peekable();
+                if owners.peek().is_none() && input.scope != "all" {
+                    refuse!("存在未关联业务的统计规则，请先到端口流量统计核实并清理");
+                }
+                if owners.any(|name| input.scope == "all" || input.scope == name) {
+                    tasks::require_linked_delete(&state)?;
+                }
+            }
+        }
         if input.scope == "pm"
             && module_state(&state, "pm")["access_provinces"]
                 .as_array()
@@ -297,13 +312,14 @@ fn empty_module(state: &Value, module: &str) -> bool {
         && selected["resources"].as_array().is_some_and(Vec::is_empty)
 }
 
+/// True only for an accepted PM deletion stage or terminal inventory.
 pub(super) fn progress(
     c: &Connection,
     bytes: &[u8; 32],
     node: i64,
     input: &Progress,
     state: &Value,
-) -> Result<()> {
+) -> Result<bool> {
     if !valid_hex(&input.id, 32)
         || input.attempt < 1
         || !matches!(input.status.as_str(), "running" | "paused" | "succeeded" | "cleaning")
@@ -334,10 +350,10 @@ pub(super) fn progress(
         refuse!("卸载进度的尝试编号无效");
     }
     if input.attempt < attempt || !matches!(status.as_str(), "running" | "paused" | "cleaning") {
-        return Ok(());
+        return Ok(false);
     }
     if status == "paused" {
-        return Ok(());
+        return Ok(false);
     }
     if status == "cleaning" && !matches!(input.status.as_str(), "cleaning" | "paused") {
         refuse!("节点已进入组件清理，请使用收尾执行器确认");
@@ -383,7 +399,7 @@ pub(super) fn progress(
         "UPDATE managed_lifecycle SET status=?1,stage=?2,message=?3,updated=?4 WHERE id=?5",
         params![input.status, stage, message, now(), input.id],
     )?;
-    Ok(())
+    Ok(stage == "pm" || matches!(input.status.as_str(), "succeeded" | "cleaning"))
 }
 
 /// A local terminal step is safe to discard only after this transaction has
@@ -594,6 +610,84 @@ mod tests {
         let data = to_bytes(response.into_body(), 262144).await.unwrap();
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&data));
         serde_json::from_slice(&data).unwrap()
+    }
+
+    #[tokio::test]
+    async fn old_component_cannot_uninstall_a_metered_business() {
+        let f = Fixture::new();
+        let mut state = f.snapshot();
+        state["installed"] = json!(true);
+        state["resources"] = json!([{"port":12345}]);
+        state["modules"]["pm"]["installed"] = json!(true);
+        state["modules"]["pm"]["resources"] = json!([{"port":12345}]);
+        let bytes = key(&f.app.db).unwrap();
+        let save = |state: &Value| {
+            let cipher = seal(&bytes, f.node, state).unwrap();
+            f.app
+                .db
+                .conn()
+                .execute("UPDATE managed_node SET snapshot=?1 WHERE node=?2", params![cipher, f.node])
+                .unwrap();
+        };
+        save(&state);
+        for scope in ["snell", "all"] {
+            assert_eq!(f.start("a", scope).await.status(), StatusCode::BAD_REQUEST);
+        }
+        state["linked_delete"] = json!(true);
+        save(&state);
+        value(f.start("a", "snell").await).await;
+    }
+
+    #[tokio::test]
+    async fn partial_pm_uninstall_forgets_only_confirmed_absent_rules() {
+        let f = Fixture::new();
+        value(f.start("a", "pm").await).await;
+        let snapshot = |ports: &[i64], blocked| {
+            let mut state = f.snapshot();
+            state["blocked"] = json!(blocked);
+            state["modules"]["pm"] = json!({"installed":true, "blocked":blocked,
+                "revision":"b".repeat(64), "resources":ports.iter().map(|port| json!({
+                    "port":port, "name":"rule", "quota_gb":0, "quota_mode":"in_out",
+                    "reset_day":0, "expiry_date":"", "egress_mbps":0
+                })).collect::<Vec<_>>()});
+            state
+        };
+        for port in [1100, 2000, 3000, 4000] {
+            f.app
+                .db
+                .conn()
+                .execute(
+                    "INSERT INTO managed_port_traffic(node,port,hour,rx,tx) VALUES(?1,?2,?3,1,1)",
+                    params![f.node, port, now()],
+                )
+                .unwrap();
+        }
+        let progress = f.progress("a", 1, "running", "pm");
+        value(f.poll(snapshot(&[1100, 2000, 3000], false), progress.clone()).await).await;
+        // The committed deletion and an uncommitted deletion appear together.
+        // Neither missing port is confirmed while the journal is still present.
+        for _ in 0..2 {
+            value(f.poll(snapshot(&[3000], true), progress.clone()).await).await;
+        }
+        let has_history = |port| -> bool {
+            f.app
+                .db
+                .conn()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM managed_port_traffic WHERE node=?1 AND port=?2)",
+                    params![f.node, port],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert!(has_history(1100));
+        assert!(has_history(2000));
+        // Recovery rolls back 2000. Only the committed 1100 should be forgotten.
+        value(f.poll(snapshot(&[2000, 3000], false), f.progress("a", 1, "paused", "pm")).await).await;
+        assert!(!has_history(1100));
+        assert!(has_history(2000));
+        assert!(has_history(3000));
+        assert!(has_history(4000));
     }
 
     #[tokio::test]

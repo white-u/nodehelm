@@ -85,6 +85,42 @@ pub(super) fn forget(c: &Connection, node: i64, port: i64) -> Result<()> {
     Ok(())
 }
 
+/// A controller may report its updated inventory before its delete receipt is
+/// durable. Carry only the missing ports through recovery, never stale usage.
+pub(super) const PENDING_REMOVALS: &str = "pending_pm_removals";
+
+pub(super) fn reconcile_uninstall(
+    c: &Connection,
+    node: i64,
+    old: &Value,
+    stored: &mut Value,
+    confirmed: bool,
+) -> Result<()> {
+    let ports = |state: &Value| {
+        state["modules"]["pm"]["resources"].as_array().map(|items| {
+            items.iter().filter_map(|r| r["port"].as_i64()).collect::<std::collections::BTreeSet<_>>()
+        })
+    };
+    let mut missing = ports(old).unwrap_or_default();
+    missing.extend(old[PENDING_REMOVALS].as_array().into_iter().flatten().filter_map(Value::as_i64));
+    let remaining = ports(stored);
+    if let Some(current) = &remaining {
+        missing.retain(|port| !current.contains(port));
+    }
+    if confirmed
+        && remaining.is_some()
+        && stored["blocked"] == false
+        && stored["modules"]["pm"]["blocked"] == false
+    {
+        for port in missing {
+            forget(c, node, port)?;
+        }
+    } else if !missing.is_empty() {
+        stored[PENDING_REMOVALS] = json!(missing);
+    }
+    Ok(())
+}
+
 /// The kept week of one port, oldest first, as `[hour, rx, tx]`.
 pub(super) fn read(c: &Connection, node: i64, port: i64, now: i64) -> Result<Value> {
     let mut statement = c.prepare_cached(

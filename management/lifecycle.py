@@ -125,13 +125,18 @@ class Lifecycle:
         if scope == 'all':
             install.purge_plan(lifecycle=True, preflight=True)
         steps = []
-        for item in states['pm']['resources']:
-            if scope in ('all', 'pm') or item['port'] in ports:
-                steps.append({'module': 'pm', 'action': 'delete', 'payload': {'port': item['port']}, 'stage': 'pm'})
+        rules = [item['port'] for item in states['pm']['resources']
+                 if scope in ('all', 'pm') or item['port'] in ports]
         for name in selected:
-            if name != 'pm':
-                steps.extend({'module': name, 'action': 'delete', 'payload': {'port': item['port']}, 'stage': 'instances'}
-                             for item in states[name]['resources'])
+            if name == 'pm':
+                continue
+            for item in states[name]['resources']:
+                payload = {'port': item['port']}
+                if item['port'] in rules:
+                    payload['pm_revision'] = states['pm']['revision']
+                steps.append({'module': name, 'action': 'delete', 'payload': payload, 'stage': 'instances'})
+        steps.extend({'module': 'pm', 'action': 'delete', 'payload': {'port': port}, 'stage': 'pm'}
+                     for port in rules)
         for name in selected:
             if states[name]['installed']:
                 steps.append({'module': name, 'action': 'core_uninstall', 'payload': {}, 'stage': 'cores'})

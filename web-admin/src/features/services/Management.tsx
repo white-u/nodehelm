@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { ArrowLeft, PanelLeftClose, PanelLeftOpen, RefreshCw, Search, SlidersHorizontal } from "lucide-react"
 import { ManagementDetail, NodeManagement, moduleIcons } from "./ServiceDetail"
 import { useServiceConfirmation } from "./ServiceInteractions"
-import { type ManualRefresh, type UncertainRequest, type FollowUp, type Module, type PmDraft, type Status, type NodeStatus, names, modules, moduleView, lifecycleActive, lifecycleLabels, defaultHost, readManagement, feedbackSeconds, requestObserved } from "./model"
+import { type ManualRefresh, type UncertainRequest, type FollowUp, type Module, type PmDraft, type Status, type NodeStatus, names, modules, moduleView, lifecycleActive, lifecycleLabels, defaultHost, realmTargets, readManagement, feedbackSeconds, requestObserved } from "./model"
 
 function scrollToNode(id: number) {
   document.getElementById(`node-row-${id}`)?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" })
@@ -161,6 +161,7 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
   const advance = useCallback((id: number, status: Status, result: { id: string; status: string; message: string }) => {
     const finish = (step: FollowUp, outcome: typeof result) => {
       if (outcome.status === "succeeded") endChain(id, step.done, false)
+      else if (step.action === "delete") endChain(id, "实例已删除，统计规则清理未确认。请到端口流量统计核实并清理。")
       else endChain(id, `${step.steps[1]}未成功：${(outcome.message || "请展开操作记录查看详情").replace(/。$/, "")}。`)
     }
     const chain = chains.current.get(id)
@@ -169,7 +170,7 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
     if (!next) return false
     if (result.status !== "succeeded") { endChain(id, `${next.steps[0]}未成功，未${next.steps[1]}。${result.message}`, false, "failed"); return false }
     const follow = status.operations?.find(operation => operation.after === result.id)
-    if (!follow) { endChain(id, `${next.steps[0]}已完成，${next.steps[1]}未执行。`); return false }
+    if (!follow) { endChain(id, next.action === "delete" ? "实例已删除，未执行统计规则清理。请到端口流量统计核实并清理。" : `${next.steps[0]}已完成，${next.steps[1]}未执行。`); return false }
     chains.current.set(id, { operation: follow.id, final: next })
     if (!["queued", "delivered"].includes(follow.status)) { finish(next, follow); return false }
     const suspended = stopped.current.has(id)
@@ -233,18 +234,23 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
     const updatedAt = Date.now()
     setRecords(previous => ({ ...previous, [id]: { status, loading: false, updatedAt, refreshed: manual, uncertain: uncertainRequests.current.get(id), retrying: retrying.current.has(id) } }))
     if (manual) setTimeout(() => setRecords(previous => previous[id]?.updatedAt === updatedAt ? { ...previous, [id]: { ...previous[id], refreshed: false } } : previous), feedbackSeconds * 1000)
-    const active = status.operations?.some(operation => ["queued", "delivered"].includes(operation.status))
+    const active = status.operations?.find(operation => ["queued", "delivered"].includes(operation.status))
     const blocked = status.snapshot?.blocked || Object.values(status.snapshot?.modules ?? {}).some(view => view.blocked)
     const watch = watches.current.get(id)
     const operationId = chains.current.get(id)?.operation ?? watch?.operation
-    const result = status.operations?.find(operation => operation.id === operationId && !["queued", "delivered"].includes(operation.status))
+    const tracked = operationId ? status.operations?.find(operation => operation.id === operationId) : active
+    const result = tracked && !["queued", "delivered"].includes(tracked.status) ? tracked : undefined
+    // PM can remain blocked after accepting an independent delete or an access change.
+    const independent = status.snapshot?.modules?.pm?.access_only && tracked
+      && ((tracked.module === "pm" && tracked.action === "configure")
+        || (tracked.module !== "pm" && tracked.action === "delete" && !chains.current.has(id)))
     const following = result && advance(id, status, result)
     if (status.lifecycle && ["paused", "interrupted"].includes(status.lifecycle.status)) stopWatching(id, "卸载尚未完成，请查看管理页中的进度和恢复提示。", true)
-    else if (blocked) stopWatching(id, "配置待核实，已停止自动确认。核实后请手动刷新。", true)
+    else if (blocked && !independent) stopWatching(id, "配置待核实，已停止自动确认。核实后请手动刷新。", true)
     else if (!status.bound && !lifecycleActive(status.lifecycle)) stopWatching(id, watch && status.lifecycle?.status !== "succeeded" ? "管理绑定尚未确认，请安装完成后手动刷新配置。" : "", chains.current.has(id))
     else if ((result && !following) || (watch?.operation && status.lifecycle?.id === watch.operation && status.lifecycle.status === "succeeded")) stopWatching(id)
     else if ((following || active || lifecycleActive(status.lifecycle) || watch?.operation) && !stopped.current.has(id)) {
-      if (!watches.current.has(id)) watches.current.set(id, { deadline: Date.now() + 120_000 })
+      if (!watches.current.has(id)) watches.current.set(id, { deadline: Date.now() + 120_000, operation: independent ? tracked.id : undefined })
       schedule(id)
     } else if (watch) stopWatching(id)
   }, [advance, schedule, stopWatching])
@@ -463,7 +469,7 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
   const activeWorking = activeStatus?.lifecycle?.scope === "all" && lifecycleActive(activeStatus.lifecycle) ? lifecycleLabels[activeStatus.lifecycle.status] ?? "卸载待确认" : ""
 
   const moduleDetail = <div ref={detail} hidden={!!managementTarget || record?.status?.bound === false} id="service-detail" tabIndex={-1} aria-label={`${activeNodeObj?.name ?? "节点"} · ${names[module]}配置`} className="focus:outline-none" data-testid="node-detail" data-node-id={node}>
-      <ManagementDetail key={`${node}/${module}`} node={node} module={module} selectedName={activeNodeObj?.name ?? ""} record={record} refresh={refreshes[node] ?? noRefresh} defaultAddress={defaultHost(activeNodeObj)} notice={notices[node]} progress={progress[node]?.text} progressStatus={progress[node]?.status} progressAction={progress[node]?.action} alerts={alerts} onSubmitted={(operation, next) => submitted(node, operation, next)} onUncertain={request => rememberUncertain(node, request)} onOpenPm={port => { void openPm(port) }} pmOpening={pmOpening?.node === node && module === "pm" ? pmOpening : undefined} onDirtyChange={onDirtyChange} onNodeManagement={trigger => openNodeManagement(node, trigger)} enabled={enabled} settingsError={settingsError} reload={async (manual = false) => { await Promise.all([refreshSettings(), node ? refreshNode(node, true, manual) : Promise.resolve()]) }} />
+      <ManagementDetail key={`${node}/${module}`} node={node} module={module} selectedName={activeNodeObj?.name ?? ""} targetsFor={port => realmTargets(nodes, records, node, port)} record={record} refresh={refreshes[node] ?? noRefresh} defaultAddress={defaultHost(activeNodeObj)} notice={notices[node]} progress={progress[node]?.text} progressStatus={progress[node]?.status} progressAction={progress[node]?.action} alerts={alerts} onSubmitted={(operation, next) => submitted(node, operation, next)} onUncertain={request => rememberUncertain(node, request)} onOpenPm={port => { void openPm(port) }} pmOpening={pmOpening?.node === node && module === "pm" ? pmOpening : undefined} onDirtyChange={onDirtyChange} onNodeManagement={trigger => openNodeManagement(node, trigger)} enabled={enabled} settingsError={settingsError} reload={async (manual = false) => { await Promise.all([refreshSettings(), node ? refreshNode(node, true, manual) : Promise.resolve()]) }} />
     </div>
 
   return <section className="space-y-4">

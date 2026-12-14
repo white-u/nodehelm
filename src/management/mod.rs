@@ -370,6 +370,7 @@ fn render_instance(mut value: Value, format: &str, port: u16) -> Result<String> 
     if rows.len() != 1 {
         refuse!("实例不存在，请刷新配置");
     }
+    tasks::strip_internal_fields(&mut value);
     let snap: Snapshot = serde_json::from_value(value)?;
     snap.validate()?;
     if snap.blocked {
@@ -429,6 +430,7 @@ pub fn admin_routes() -> Router<Shared> {
         .route("/api/management/{node}/lifecycle", post(lifecycle::start))
         .route("/api/management/{node}/export", get(export_configuration))
         .route("/api/management/{node}/traffic", get(port_traffic))
+        .route("/api/management/{node}/realm-impact", get(links::realm_impact))
         .route("/api/links", get(links::links))
         .route("/api/links/layout", axum::routing::put(links::save_layout))
 }

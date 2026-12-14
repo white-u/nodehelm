@@ -20,7 +20,7 @@
 | [core_driver.py](core_driver.py) | Snell／singbox／realm 转发 共用的核心驱动基类：可信核心下载、校验、切换与回退，实例文件及 systemd 单元归属；系统命令与原子写入 |
 | [storage.py](storage.py) | 状态文件读写、原子替换与目录操作 |
 | [core_assets.json](core_assets.json) | 核心版本、架构、发行地址与摘要清单 |
-| [pm_geo.py](pm_geo.py) | 端口流量统计的省级名单校验和节点本地 IPv4／IPv6 归属库 |
+| [pm_geo.py](pm_geo.py) | PM 省级名单校验、在线 IP 地区与运营商查询，复用节点本地 IPv4／IPv6 归属库 |
 | [pm_access.py](pm_access.py) | PM 省级访问白名单独占的 nftables 入站规则和地址范围 |
 | [tests/](tests/) | 执行器、业务驱动、安装及后台维护工具的回归和集成脚本；[operations.json](tests/operations.json) 是后台与组件共用的操作校验样例 |
 
@@ -45,7 +45,7 @@
 ## 执行与状态关系
 
 - 普通操作：`agent.py` → `Controller.execute` → 业务驱动；恢复通过 `Controller.recover`。
-- 模块卸载：`Lifecycle` 生成关联流量统计规则、实例、核心的顺序计划，每步复用 Controller。
+- 模块卸载：`Lifecycle` 按实例、关联流量统计规则、核心的顺序生成计划，每步复用 Controller。
 - 全部卸载：模块清理后，`node-manager-cleanup.service` 使用独立材料完成组件清理与收尾确认。
 - 安装登记：后台的 `enroll.sh` 校验并运行 `install.py`，后台凭登记码确定节点；`install.py` 持久待登记身份，完成绑定后，由 Agent 的本次首次上报确认安装结果。后台明确拒绝时显示其原因，并清除本次新建的待登记身份。
 
@@ -55,4 +55,6 @@
 
 端口流量统计仅管理当前受管业务端口，不读取旧脚本配置；IPv4 与 IPv6 合并计量，旧节点的 IPv4 规则表在组件升级完成后由定时维护迁移。PM 省级访问白名单按节点保存，用独立入站规则保护 Snell、singbox、Realm 的受管监听，包括未计量端口。Agent 在启动新监听前纳入规则，PM 启动单元负责开机恢复。已有端口 IP／CIDR 仍只用于在线 IP 统计和阈值阻断豁免。
 
-白名单配置使用 PM 写锁和恢复日志，单独核实访问规则。仅计量异常且没有待恢复事务或其他模块异常时，Agent 上报 `modules.pm.access_only`，仅允许 PM 的 `configure` 操作。
+带统计规则的实例删除要求组件上报 `X-Node-Manager-Linked-Delete`。首步核对业务版本和 `pm_revision`，业务删除成功后由 Hub 复核端口归属和 PM 版本，决定是否继续删除规则。PM 在提交后、成功回执前清除该端口的 IP 阻断与在线记录，失败沿用原事务恢复。
+
+白名单配置使用 PM 写锁和恢复日志，单独核实访问规则。仅计量异常且没有待恢复事务或其他模块异常时，Agent 上报 `modules.pm.access_only`，允许 PM 的 `configure` 操作。支持 `X-Node-Manager-Unmetered-Delete` 的组件在访问策略正常时也可单独删除未计量业务。

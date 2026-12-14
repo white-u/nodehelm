@@ -42,8 +42,8 @@ npm run dev
 (cd web-theme && npm run lint && npm test && npm run build)
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
-python3 -m unittest discover -s management/tests
-sudo unshare -n python3 management/tests/integration_pm.py   # Linux，需要 nftables
+python3 -B -m unittest discover -s management/tests
+sudo unshare -n python3 -B management/tests/integration_pm.py   # Linux，需要 nftables
 cargo test
 (cd agent && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked)
 shellcheck -S warning install.sh install-hub.sh update-hub.sh nodehelm.sh scripts/*.sh
@@ -56,6 +56,8 @@ scripts/e2e.sh target/debug/monitor-hub agent/target/release/monitor-agent
 ```
 
 `integration_http.py` 用真实后台和管理组件走一遍登录、绑定、上报与回执；管理界面的五个 `*.browser.mjs` 用 Playwright 在临时后台上走管理界面流程（Playwright 由 `PLAYWRIGHT_PACKAGE` 指向其 `package.json`，CI 在临时目录安装，不进入 `web-admin` 依赖；修改服务页面或管理接口时必跑）。默认主题的路由测试复用 Playwright，用构建产物和模拟接口验证异步交互。`e2e.sh` 用后台与监控 agent 在回环上核对节点上报和公开字段。
+
+`integration_pm.py` 在独立网络命名空间中核对 IPv4／IPv6 计量、白名单、回环豁免和删除后立即复用端口。浏览器脚本 `management` 和 `management-lifecycle` 共用本地端口 `19917`，请按上面的循环顺序运行。
 
 前端 `npm test` 使用 Node 直接运行 TypeScript，建议与 CI 一样使用 Node 24。浏览器流程需单独运行。
 

@@ -47,6 +47,7 @@ for line in sys.stdin:
 """], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         assert peer.stdout.readline().strip() == 'ready'
+        ip('link', 'set', 'lo', 'up')
         ip('link', 'add', 'pm-host', 'type', 'veth', 'peer', 'name', 'pm-peer')
         ip('link', 'set', 'pm-peer', 'netns', str(peer.pid))
         ip('addr', 'add', '192.0.2.1/24', 'dev', 'pm-host')
@@ -174,10 +175,53 @@ for line in sys.stdin:
                 assert task(controller, 'apply', blocking, 30)['status'] == 'succeeded'
                 minutes(read(controller.state)['resources'][0], others, others, others + ['192.0.2.2'], others + ['192.0.2.2'])
                 assert driver.blocked() == {('192.0.2.2', str(port))}, driver.blocked()
+
+                # Simulate an older rule chain and preserve its external
+                # block while migrating three forms of loopback addresses.
+                block_table = pm.BLOCK_TABLE.split()
+                guard = next(row['rule'] for row in entries('list', 'table', *block_table)
+                             if row.get('rule', {}).get('expr') == pm.BLOCK_LOOPBACK_EXPR)
+                nft('delete', 'rule', *block_table, 'input', 'handle', str(guard['handle']))
+                nft('-f', '-', script=f'add element {pm.BLOCK_TABLE} v4 '
+                    f'{{ 127.0.0.1 . {port} timeout 30m, 192.0.2.1 . {port} timeout 30m }}\n'
+                    f'add element {pm.BLOCK_TABLE} v6 '
+                    f'{{ ::1 . {port} timeout 30m, ::ffff:127.0.0.3 . {port} timeout 30m }}\n')
+                minutes(read(controller.state)['resources'][0], others, others)
+                assert driver.blocked(inspect_loopback=True) == ({('192.0.2.1', str(port)),
+                                                                    ('192.0.2.2', str(port))}, True)
+                # A local packet routed through lo may use the node's public
+                # address. The kernel exemption covers it even with a set hit.
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as local:
+                    local.sendto(b'local', ('192.0.2.1', port))
+                    assert server.recvfrom(2048)[0] == b'local'
+                nft('-f', '-', script=f'delete element {pm.BLOCK_TABLE} v4 {{ 192.0.2.1 . {port} }}\n')
+
                 before = driver.inspect()['values'][str(port)]
                 traffic(100, blocked=True)
                 assert driver.inspect()['values'][str(port)] == before, 'blocked traffic is not metered'
                 driver.sample(driver.inspect(), read(driver.checkpoint))  # the PM table is unchanged
+
+                # Deletion releases both families immediately, even if an
+                # identical blocking policy is recreated before the timer runs.
+                other_port = port + 1
+                assert task(controller, 'apply', {**blocking, 'port': other_port}, 35)['status'] == 'succeeded'
+                nft('-f', '-', script=f'add element {pm.BLOCK_TABLE} v6 '
+                    f'{{ 2001:db8::2 . {port} timeout 30m, 2001:db8::2 . {other_port} timeout 30m }}\n')
+                recent = read(driver.ip_watch)
+                recent['ports'][str(other_port)] = recent['ports'][str(port)].copy()
+                write(driver.ip_watch, recent)
+                traffic(100, blocked=True, ipv6=True)
+                assert task(controller, 'delete', {'port': port}, 36)['status'] == 'succeeded'
+                assert driver.blocked() == {('2001:db8::2', str(other_port))}
+                assert read(driver.ip_watch)['ports'] == {str(other_port): recent['ports'][str(other_port)]}
+                assert task(controller, 'apply', blocking, 37)['status'] == 'succeeded'
+                assert str(port) not in read(driver.ip_watch)['ports']
+                traffic(100)
+                traffic(100, ipv6=True)
+                assert task(controller, 'delete', {'port': other_port}, 38)['status'] == 'succeeded'
+                minutes(blocking, others, others, others + ['192.0.2.2'], others + ['192.0.2.2'])
+                assert driver.blocked() == {('192.0.2.2', str(port))}
+
                 listed = {**blocking, 'ip_limit': {**limit, 'whitelist': ['192.0.2.2']}}
                 assert task(controller, 'apply', listed, 31)['status'] == 'succeeded'
                 minutes(read(controller.state)['resources'][0], others + ['192.0.2.2'])

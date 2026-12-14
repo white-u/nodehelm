@@ -299,6 +299,9 @@ pub struct PmUsage {
     pub ip_alert: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ip_list: Option<Vec<String>>,
+    /// Display only: country code or name, province, city and ISP by sampled IP.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ip_info: BTreeMap<String, [String; 4]>,
 }
 
 pub fn core_version(value: &str) -> bool {
@@ -423,6 +426,10 @@ impl ModuleSnapshot {
                 || usage.ip_list.as_ref().is_some_and(|ips| {
                     ips.len() > 15 || ips.iter().any(|ip| ip.parse::<std::net::IpAddr>().is_err())
                 })
+                || usage.ip_info.iter().any(|(ip, fields)| {
+                    !usage.ip_list.as_ref().is_some_and(|ips| ips.contains(ip))
+                        || fields.iter().any(|s| s.len() > 64 || s.chars().any(char::is_control))
+                })
                 || (!usage.period_start.is_empty() && !pm_date(&usage.period_start))
                 || !matches!(
                     usage.alert.as_str(),
@@ -538,18 +545,21 @@ mod tests {
         uncounted["ip_limit"]["max_ips"] = json!(4096);
         assert!(resource("pm", &uncounted, false).is_err());
         assert!(resource("pm", &uncounted, true).is_ok(), "a saved rule keeps reporting");
-        let usage = |list: Value| {
+        let usage = |list: Value, info: Value| {
             serde_json::from_value::<ModuleSnapshot>(json!({
                 "installed":true,"blocked":false,"revision":"a".repeat(64),"resources":[limited.clone()],
                 "usage":{"12345":{"rx":1,"tx":2,"sampled_at":1,"period_start":"","alert":"normal",
-                    "ip_count":4,"ip_level":1,"ip_alert":1,"ip_list":list}}
+                    "ip_count":4,"ip_level":1,"ip_alert":1,"ip_list":list,"ip_info":info}}
             }))
             .unwrap()
             .validate("pm")
         };
-        assert!(usage(json!(["203.0.113.1", "2001:db8::1"])).is_ok());
-        assert!(usage(json!(["not an address"])).is_err());
-        assert!(usage(json!(vec!["203.0.113.1"; 16])).is_err());
+        let list = json!(["203.0.113.1", "2001:db8::1"]);
+        assert!(usage(list.clone(), json!({"2001:db8::1":["CN","广东省","深圳市","电信"]})).is_ok());
+        assert!(usage(list.clone(), json!({"203.0.113.2":["SG","","",""]})).is_err());
+        assert!(usage(list, json!({"203.0.113.1":["SG","","","x".repeat(65)]})).is_err());
+        assert!(usage(json!(["not an address"]), json!({})).is_err());
+        assert!(usage(json!(vec!["203.0.113.1"; 16]), json!({})).is_err());
     }
     #[test]
     fn pm_province_access_state_validates_and_keeps_legacy_fields() {

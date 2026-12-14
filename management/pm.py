@@ -71,6 +71,11 @@ LEGACY_TABLE = 'ip node_manager_pm'
 # and go every minute, which the PM table's fingerprint must not see.
 BLOCK_TABLE = 'inet node_manager_pm_block'
 BLOCK_TIMEOUT = '30m'
+BLOCK_LOOPBACK_RULE = 'iifname "lo" return'
+BLOCK_LOOPBACK_EXPR = [
+    {'match': {'op': '==', 'left': {'meta': {'key': 'iifname'}}, 'right': 'lo'}},
+    {'return': None},
+]
 # The source of a connection that failed REALITY authentication, in sing-box's log.
 REALITY_PROBE = re.compile(r'process connection from \[?([0-9A-Fa-f:.]+?)\]?:\d+: .*REALITY: processed invalid connection')
 GIB = 1073741824
@@ -191,6 +196,11 @@ def counted(values, mode):
     return values['tx'] if mode == 'out_only' else values['tx'] + values['rx']
 
 
+def client_address(value):
+    address = ipaddress.ip_address(value)
+    return getattr(address, 'ipv4_mapped', None) or address
+
+
 def peers(output, ports):
     """Peer addresses per watched local port in `ss -Hnt state established`."""
     found = {}
@@ -203,10 +213,11 @@ def peers(output, ports):
             continue
         host = fields[3].rpartition(':')[0].strip('[]').partition('%')[0]
         try:
-            ip = ipaddress.ip_address(host)
+            ip = client_address(host)
         except ValueError:
             continue
-        found.setdefault(port, set()).add(str(getattr(ip, 'ipv4_mapped', None) or ip))
+        if not ip.is_loopback:
+            found.setdefault(port, set()).add(str(ip))
     return found
 
 
@@ -216,8 +227,9 @@ def address_order(value):
 
 
 def whitelisted(address, networks, legacy_match=None):
-    ip = ipaddress.ip_address(address)
-    return any(ip in network for network in networks) or (legacy_match is not None and legacy_match(ip))
+    ip = client_address(address)
+    return (ip.is_loopback or any(ip in network for network in networks)
+            or (legacy_match is not None and legacy_match(ip)))
 
 
 def whitelist_networks(items):
@@ -277,24 +289,48 @@ def reality_probes(ports, units):
     """Sources of failed REALITY handshakes on managed SB ports in the last few
     minutes. REALITY hands such a connection to its cover site, where it can
     stay established long enough to count as a client."""
+    sources = {}
+    for port in sorted(ports):
+        path = units / f'node-manager-sb-{port}.service'
+        if path.is_file() and not path.is_symlink():
+            sources[path.name] = port
+    if not sources:
+        return {}
+    try:
+        result = subprocess.run(
+            ['journalctl', '--since', '-3min', '-o', 'json', '--output-fields=_SYSTEMD_UNIT,MESSAGE',
+             '-q', '--no-pager', *(f'_SYSTEMD_UNIT={unit}' for unit in sources)],
+            text=True, capture_output=True, timeout=15, env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'},
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f'PM REALITY 日志读取失败：{error}', file=sys.stderr, flush=True)
+        return {}
+    if result.returncode:
+        diagnostic = result.stderr.strip()[:512] or f'journalctl 返回 {result.returncode}'
+        print(f'PM REALITY 日志读取失败：{diagnostic}', file=sys.stderr, flush=True)
+        return {}
+
     found = {}
-    for port in ports:
-        unit = f'node-manager-sb-{port}.service'
-        if not (units / unit).exists():
-            continue
+    invalid = 0
+    for line in result.stdout.splitlines():
         try:
-            result = subprocess.run(
-                ['journalctl', '-u', unit, '--since', '-3min', '-o', 'cat', '-q', '--no-pager'],
-                text=True, capture_output=True, timeout=15, env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'},
-            )
-        except (OSError, subprocess.TimeoutExpired):
+            record = json.loads(line)
+            if not isinstance(record, dict):
+                raise ValueError('日志记录格式无效')
+        except ValueError:
+            invalid += 1
             continue
-        for match in REALITY_PROBE.finditer(result.stdout if not result.returncode else ''):
+        unit, message = record.get('_SYSTEMD_UNIT'), record.get('MESSAGE')
+        if not isinstance(unit, str) or unit not in sources or not isinstance(message, str):
+            continue
+        for match in REALITY_PROBE.finditer(message):
             try:
-                ip = ipaddress.ip_address(match[1])
+                ip = client_address(match[1])
             except ValueError:
                 continue
-            found.setdefault(port, set()).add(str(getattr(ip, 'ipv4_mapped', None) or ip))
+            found.setdefault(sources[unit], set()).add(str(ip))
+    if invalid:
+        print(f'PM 无法解析 {invalid} 条 REALITY 日志记录', file=sys.stderr, flush=True)
     return found
 
 
@@ -302,7 +338,7 @@ def block_set(ip):
     return 'v6' if ':' in ip else 'v4'
 
 
-def block_script(owner, exists, add, drop, keep):
+def block_script(owner, exists, add, drop, keep, *, repair_loopback=False):
     """Create the table at the first block, then delete and add (address, port)
     elements; without `keep` the whole table goes. Every rule is created once:
     `add rule` on a table that exists would repeat it."""
@@ -316,9 +352,13 @@ def block_script(owner, exists, add, drop, keep):
         f'add set {BLOCK_TABLE} v6 {{ type ipv6_addr . inet_service; flags timeout; }}',
         # Before the PM counters at priority 10: blocked traffic is not metered.
         f'add chain {BLOCK_TABLE} input {{ type filter hook input priority 0; policy accept; }}',
+        f'add rule {BLOCK_TABLE} input {BLOCK_LOOPBACK_RULE}',
         f'add rule {BLOCK_TABLE} input meta l4proto {{ tcp, udp }} ip saddr . th dport @v4 drop',
         f'add rule {BLOCK_TABLE} input meta l4proto {{ tcp, udp }} ip6 saddr . th dport @v6 drop',
     ]
+    if exists and repair_loopback:
+        # Insert before either legacy drop rule, keeping its live sets and timers.
+        lines.append(f'insert rule {BLOCK_TABLE} input {BLOCK_LOOPBACK_RULE}')
     lines += [f'delete element {BLOCK_TABLE} {block_set(ip)} {{ {ip} . {port} }}' for ip, port in sorted(drop)]
     lines += [f'add element {BLOCK_TABLE} {block_set(ip)} {{ {ip} . {port} timeout {BLOCK_TIMEOUT} }}'
               for ip, port in sorted(add)]
@@ -1113,6 +1153,8 @@ class Driver:
             if port in ips:
                 entry = ips[port]
                 usage[port].update(ip_count=entry['count'], ip_list=entry['ips'])
+                if entry.get('ip_info'):
+                    usage[port]['ip_info'] = entry['ip_info']
                 if port in limited:
                     usage[port].update(ip_level=entry['level'], ip_alert=entry['seq'])
         return failed or time.time() - saved['sampled_at'] > 150, usage
@@ -1203,30 +1245,38 @@ class Driver:
                     self.watch_ips(state)
 
     def upkeep(self, state):
-        if (state['installed'] and (state.get('access_provinces') or state.get('provinces'))
+        if (state['installed'] and (state['resources'] or state.get('access_provinces') or state.get('provinces'))
                 and (self.geo_refresh is None or not self.geo_refresh.is_alive())):
             # Neither the Hub poller nor the PM timer waits for network I/O.
             self.geo_refresh = threading.Thread(target=pm_geo.refresh, args=(self.root,), daemon=True,
                                                 name='pm-province-data')
             self.geo_refresh.start()
 
-    def blocked(self):
+    def blocked(self, *, inspect_loopback=False):
         """(address, port) pairs in our block table, None without one. A table
-        of that name that is not ours is never read or changed."""
+        of that name that is not ours is never read or changed. The watcher
+        additionally asks whether the first rule already exempts loopback."""
         family, name = BLOCK_TABLE.split()
         if not any(row.get('table', {}).get('family') == family and row['table'].get('name') == name
                    for row in entries('list', 'tables')):
             return None
+        rows = entries('list', 'table', family, name)
+        table = next((row['table'] for row in rows if 'table' in row), None)
+        if not (table and self.owner and table_comment(table) == self.owner):
+            raise Rejected('存在同名但不属于 PM 的阻断表，已跳过阻断', 'pm_conflict')
+
         found = set()
-        for row in entries('list', 'table', family, name):
-            if 'table' in row and not (self.owner and table_comment(row['table']) == self.owner):
-                raise Rejected('存在同名但不属于 PM 的阻断表，已跳过阻断', 'pm_conflict')
+        for row in rows:
             for item in row.get('set', {}).get('elem', []):
                 value = item.get('elem', {}).get('val', item) if isinstance(item, dict) else item
                 pair = value.get('concat') if isinstance(value, dict) else None
                 if isinstance(pair, list) and len(pair) == 2:
-                    ip = ipaddress.ip_address(pair[0])
-                    found.add((str(getattr(ip, 'ipv4_mapped', None) or ip), str(pair[1])))
+                    # Keep the original address family for deleting legacy
+                    # IPv4-mapped entries from their IPv6 set.
+                    found.add((str(ipaddress.ip_address(pair[0])), str(pair[1])))
+        if inspect_loopback:
+            first = next((row['rule'] for row in rows if row.get('rule', {}).get('chain') == 'input'), {})
+            return found, first.get('expr') == BLOCK_LOOPBACK_EXPR
         return found
 
     def unblock_all(self):
@@ -1236,14 +1286,51 @@ class Driver:
         except (Rejected, ValueError) as error:
             print(f'PM 阻断表未删除：{error}', file=sys.stderr, flush=True)
 
+    def clear_port_ips(self, port):
+        port = str(port)
+        drop = {(ip, listen) for ip, listen in self.blocked() or () if listen == port}
+        if drop:
+            nft('-f', '-', script=block_script(self.owner, True, (), drop, True))
+        try:
+            recent = read(self.ip_watch, {})
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            # A corrupt sample already has no usable per-port history.
+            remove(self.ip_watch)
+            return
+        ports = recent.get('ports', {}) if isinstance(recent, dict) else None
+        if not isinstance(ports, dict):
+            remove(self.ip_watch)
+            return
+        if port in ports:
+            del ports[port]
+            write(self.ip_watch, recent)
+
+    def update_blocks(self, exists, add, drop, keep, repair_loopback):
+        script = block_script(self.owner, exists, add, drop, keep, repair_loopback=repair_loopback)
+        if script:
+            try:
+                nft('-f', '-', script=script)
+            except Rejected as error:
+                print(f'PM 阻断未生效：{error}', file=sys.stderr, flush=True)
+
     def watch_ips(self, state):
         rules = state['resources']
         if not rules:
             remove(self.ip_watch)
             self.unblock_all()
             return
+        # Blocking is best effort: it never stops the count or the alerts.
+        try:
+            live = self.blocked(inspect_loopback=True)
+            current, guarded = live if live is not None else (None, True)
+        except (Rejected, ValueError) as error:
+            print(f'PM 阻断状态不可读：{error}', file=sys.stderr, flush=True)
+            current, guarded = False, True
         output = connections()
         if output is None:
+            if current is not None and current is not False:
+                loopback = {(ip, port) for ip, port in current if client_address(ip).is_loopback}
+                self.update_blocks(True, (), loopback, True, not guarded)
             print('PM 无法读取 TCP 连接，跳过本轮 IP 检查', file=sys.stderr, flush=True)
             return
         now = int(time.time())
@@ -1251,15 +1338,17 @@ class Driver:
             previous = read(self.ip_watch, {}).get('ports', {})
         except ValueError:
             previous = {}
-        # Blocking is best effort: it never stops the count or the alerts.
+        watched_ports = {str(rule['port']) for rule in rules}
         try:
-            current = self.blocked()
-        except (Rejected, ValueError) as error:
-            print(f'PM 阻断状态不可读：{error}', file=sys.stderr, flush=True)
-            current = False
-        excluded = reality_probes({str(rule['port']) for rule in rules}, self.units)
+            singbox = read(self.root.parent / 'sb' / 'state.json', {})
+            reality_ports = {str(item['port']) for item in singbox.get('resources', ())
+                             if item.get('protocol', 'reality') == 'reality'}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            print(f'PM 无法读取 sing-box Reality 实例：{error}', file=sys.stderr, flush=True)
+            reality_ports = set()
+        excluded = reality_probes(watched_ports & reality_ports, self.units)
         for ip, port in current or ():
-            excluded.setdefault(port, set()).add(ip)
+            excluded.setdefault(port, set()).add(str(client_address(ip)))
         blocking = {str(rule['port']): whitelist_networks(rule['ip_limit']['whitelist'])
                     for rule in rules if rule.get('ip_limit', {}).get('block')}
         # The earlier release counted selected provinces differently. Preserve
@@ -1277,6 +1366,18 @@ class Driver:
             ports = watch(rules, output, previous, now, excluded, match)
             drop = {(ip, port) for ip, port in current or ()
                     if port not in blocking or whitelisted(ip, blocking[port], match)}
+            # Only enrich the display sample, never the counting or block decisions.
+            if not legacy and any(entry['ips'] for entry in ports.values()):
+                databases = stack.enter_context(pm_geo.load(self.root))
+            for entry in ports.values():
+                info = {}
+                for ip in entry['ips']:
+                    address = client_address(ip)
+                    database = databases.get(address.version)
+                    if database and (location := database.location(address)):
+                        info[ip] = location
+                if info:
+                    entry['ip_info'] = info
         changes = {port: entry.pop('block', []) for port, entry in ports.items()}
         write(self.ip_watch, {'sampled_at': now, 'ports': ports})
         if current is False:
@@ -1287,18 +1388,25 @@ class Driver:
                    or entry.get('block_at') != previous.get(port, {}).get('block_at', entry.get('block_at'))}
         drop.update((ip, port) for ip, port in current or () if port in changed)
         add = {(ip, port) for port, ips in changes.items() if port in blocking for ip in ips}
-        script = block_script(self.owner, current is not None, add, drop, bool(blocking))
-        if script:
-            try:
-                nft('-f', '-', script=script)
-            except Rejected as error:
-                print(f'PM 阻断未生效：{error}', file=sys.stderr, flush=True)
+        self.update_blocks(current is not None, add, drop, bool(blocking), not guarded)
 
 
 class PMController(Controller):
     def _commit(self, journal, receipt, message):
         after = journal['after']
         backup = journal.get('backup', {})
+        remaining = {rule['port'] for rule in after['resources']}
+        deleted = {rule['port'] for rule in journal.get('before', {}).get('resources', [])} - remaining
+        if deleted:
+            # Keep the old IP state through rollback. Finish cleanup under the
+            # writer lock before acknowledging deletion or allowing port reuse.
+            try:
+                for port in deleted:
+                    self.driver.clear_port_ips(port)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                write(self.root / 'last-error.json', {'id': journal['id'], 'stage': 'commit', 'reason': str(error)})
+                return {'id': journal['id'], 'status': 'recovery_failed',
+                        'message': 'PM 端口 IP 状态待清理，请在 VPS 运行 sudo nodehelm'}
         if after['installed'] and not after.get('access_provinces') and 'access_before' in backup:
             # Keep the boot dependencies until a disable is durable. A reboot
             # during a prepared operation can still restore the previous ACL.

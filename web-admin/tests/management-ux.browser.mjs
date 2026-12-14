@@ -56,8 +56,10 @@ try {
   const enrollment = page.getByTestId('node-management-panel')
   const button = (scope, name) => scope.getByRole('button', { name, exact: true })
   const confirm = label => button(page.getByTestId('service-confirmation'), label).click()
+  const statusRead = () => page.waitForResponse(response => response.request().method() === 'GET'
+    && new URL(response.url()).pathname === '/api/management/' + id)
   const refresh = async () => {
-    const read = page.waitForResponse(response => response.request().method() === 'GET' && /\/api\/management\/\d+$/.test(new URL(response.url()).pathname))
+    const read = statusRead()
     await button(page, '刷新此节点').click()
     await read
   }
@@ -71,7 +73,7 @@ try {
   const withPm = instance.getByRole('checkbox', { name: /同时启用流量统计/ })
   const save = scope => button(scope, '保存并应用')
   const first = detail.getByTestId('instance-34567')
-  const pm = { installed: false, resources: [], revision: 'a'.repeat(64), blocked: false, runtime: {}, core: { candidates: [] } }
+  const pm = { installed: false, resources: [], revision: 'a'.repeat(64), blocked: false, runtime: {}, core: { candidates: [] }, access_provinces: [] }
   const snell = { name: '现有实例', port: 34567, public_port: 34567, host: 'client.example.com', mode: 'default', psk: 's'.repeat(32) }
   const snapshot = {
     installed: true, resources: [snell, { ...snell, name: '另一个实例', port: 45678, public_port: 45678 }],
@@ -79,9 +81,10 @@ try {
     core: { version: '6.0.0', sha256: 'a'.repeat(64), candidates: [] }, modules: { pm },
   }
   const credential = 'c'.repeat(64)
+  let unmeteredDelete = false
   async function poll(result = null, nodeCredential = credential) {
     const response = await context.request.post(base + '/api/management-agent/v1/poll', {
-      data: { snapshot, result }, headers: { Authorization: 'Bearer ' + nodeCredential, 'X-Node-Manager-Protocol': '1' },
+      data: { snapshot, result }, headers: { Authorization: 'Bearer ' + nodeCredential, 'X-Node-Manager-Protocol': '1', ...(unmeteredDelete ? { 'X-Node-Manager-Unmetered-Delete': '1' } : {}) },
     })
     assert(response.ok(), `poll: HTTP ${response.status()} ${await response.text()}`)
     return response.json()
@@ -202,6 +205,34 @@ try {
   await button(first, '收起详情').click()
   await config.waitFor({ state: 'detached' })
 
+  const impactRoute = new RegExp(`/api/management/${id}/realm-impact(?:\\?|$)`)
+  const dialog = page.getByTestId('service-confirmation')
+  const realmImpact = dialog.getByTestId('realm-impact')
+  const sources = [
+    { node: id + 1, name: '外部转发节点', listen: 21001, target: 'client.example.com:34567', ambiguous: true, stale: 'source' },
+    { node: id, name: '同节点转发', listen: 21002, target: '127.0.0.1:34567', ambiguous: false },
+  ]
+  await page.route(impactRoute, route => {
+    const { searchParams } = new URL(route.request().url())
+    assert.equal(searchParams.get('module'), 'snell')
+    assert.equal(searchParams.get('port'), '34567')
+    return route.fulfill({ json: { sources } })
+  })
+  await button(first, '删除').click()
+  await realmImpact.getByText('外部转发节点', { exact: true }).waitFor()
+  await realmImpact.getByText('同节点转发', { exact: true }).waitFor()
+  await realmImpact.getByText('目标归属待确认 · 来源状态待刷新', { exact: true }).waitFor()
+  assert(await button(dialog, '删除实例').isEnabled())
+  await confirm('取消操作')
+  await page.unroute(impactRoute)
+  await page.route(impactRoute, route => route.abort('failed'))
+  await button(first, '删除').click()
+  await dialog.getByText('暂时无法核对 Realm 转发来源。', { exact: true }).waitFor()
+  assert(await button(dialog, '删除实例').isEnabled(), 'an unavailable link check does not prevent deletion')
+  await confirm('取消操作')
+  await page.unroute(impactRoute)
+  assert.equal((await poll()).task,null)
+
   // Loss of runtime eligibility does not choose another port on the user's behalf.
   await select('pm')
   await button(detail, '新增流量统计规则').click()
@@ -233,7 +264,68 @@ try {
   pm.revision = 'f'.repeat(64)
   await report(submitted.task, 'succeeded')
   await policy.waitFor({ state: 'detached' })
-  await detail.getByTestId('pm-rule-45678').waitFor()
+  const linkedRule = detail.getByTestId('pm-rule-45678')
+  await linkedRule.getByText('保留计量策略', { exact: true }).waitFor()
+  await linkedRule.getByText('Snell · 另一个实例', { exact: true }).waitFor()
+
+  // Access control affects traffic from other nodes, not local forwarding.
+  await page.route(impactRoute, route => {
+    assert.equal(new URL(route.request().url()).search, '')
+    return route.fulfill({ json: { sources: [...sources, { node: id, name: '本机公网映射', listen: 21003, target: 'client.example.com:34567', ambiguous: false }] } })
+  })
+  const provinceEditor = detail.getByTestId('pm-province-editor')
+  await button(detail, '设置省级白名单').click()
+  await provinceEditor.getByRole('checkbox', { name: '北京市', exact: true }).check()
+  await button(provinceEditor, '保存白名单').click()
+  await realmImpact.getByText('外部转发节点', { exact: true }).waitFor()
+  assert.equal(await realmImpact.getByText('同节点转发', { exact: true }).count(), 0)
+  await realmImpact.getByText('本机公网映射', { exact: true }).waitFor()
+  await realmImpact.getByText(/实际出口 IP/).waitFor()
+  assert(await button(dialog, '应用白名单').isEnabled())
+  await confirm('取消操作')
+  await button(provinceEditor, '取消').click()
+  await confirm('放弃修改')
+  await provinceEditor.waitFor({ state: 'detached' })
+  await page.unroute(impactRoute)
+
+  // Only an unmetered business may be removed while PM metering alone is impaired.
+  await select('snell')
+  snapshot.blocked = pm.blocked = pm.access_only = true
+  await poll()
+  await refresh()
+  await detail.getByText(/计量异常时删除未计量实例需要先升级/).waitFor()
+  assert(await button(first, '删除').isDisabled())
+  const legacy = await context.request.post(base + '/api/management/' + id + '/operations', {
+    headers: { Origin: base, 'Sec-Fetch-Site': 'same-origin' },
+    data: { id: '9'.repeat(32), action: 'delete', revision: snapshot.revision, payload: { port: 34567 } },
+  })
+  assert.equal(legacy.status(), 400)
+  assert.match(await legacy.text(), /请先升级节点管理组件/)
+  unmeteredDelete = true
+  await poll()
+  await refresh()
+  await detail.getByText(/仅可删除未关联统计规则的实例/).waitFor()
+  assert(await button(first, '删除').isEnabled())
+  assert(await button(first, '编辑').isDisabled())
+  assert(await button(detail.getByTestId('instance-45678'), '删除').isDisabled())
+  const removal = await submit(button(first, '删除'), '删除实例')
+  assert.deepEqual(removal.task.request.payload, { port: 34567 })
+  assert.equal(removal.request.then, undefined)
+  // Keep PM blocked and let the UI observe an in-flight operation before the receipt.
+  await statusRead()
+  await refresh()
+  await statusRead()
+  snapshot.resources = snapshot.resources.filter(row => row.port !== 34567)
+  delete snapshot.runtime[34567]
+  snapshot.revision = 'd'.repeat(64)
+  await poll({ id: removal.task.request.id, status: 'succeeded', message: 'fixture applied' })
+  await first.waitFor({ state: 'detached' })
+  assert.equal(await page.getByText(/已停止自动确认/).count(), 0)
+  snapshot.blocked = pm.blocked = false
+  delete pm.access_only
+  await poll()
+  await refresh()
+  await detail.getByText(/仅可删除未关联统计规则的实例/).waitFor({ state: 'detached' })
 
   // A read error during the second step pauses automatic checks without losing the original policy.
   await select('snell')
@@ -273,6 +365,9 @@ try {
   await button(enrollment, '安装并接入此节点').click()
   const original = await enrollment.locator('pre').textContent()
   await button(enrollment, '复制命令').waitFor()
+  // The command renders before the post-enrollment status read completes.
+  // Advancing the clock while it is pending would also fire its request timeout.
+  await enrollment.getByRole('button', { name: '刷新此节点', exact: true, disabled: false }).waitFor()
   await page.clock.fastForward(601_000)
   const regenerate = enrollment.getByRole('button', { name: /重新生成.*命令/ })
   await regenerate.waitFor()

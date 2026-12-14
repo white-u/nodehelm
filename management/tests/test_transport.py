@@ -114,6 +114,19 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(headers['X-Node-Manager-Protocol'], str(PROTOCOL))
         self.assertEqual(json.loads(body), {})
 
+    def test_large_poll_keeps_addresses_and_receipt_before_display_data(self):
+        self.reply()
+        usage = {'ip_list': ['2001:db8::1'], 'ip_info': {'2001:db8::1': ['CN', '广东省', '深圳市', '电信']}}
+        snapshot = {'modules': {'pm': {'usage': {'12345': usage}}}, 'padding': 'x' * (512 * 1024 - 200)}
+        result = {'status': 'succeeded'}
+        self.assertGreater(len(json.dumps({'snapshot': snapshot, 'result': result})), 512 * 1024)
+        exchange(self.binding, 'poll', {'snapshot': snapshot, 'result': result})
+        body = Hub.requests[0][2]
+        self.assertLessEqual(len(body), 512 * 1024)
+        report = json.loads(body)
+        self.assertEqual(report['result'], result)
+        self.assertEqual(report['snapshot']['modules']['pm']['usage']['12345'], {'ip_list': ['2001:db8::1']})
+
     def test_a_connection_dropped_while_idle_is_reopened_once(self):
         self.reply(then_drop=True); self.reply()
         exchange(self.binding, 'poll', {})

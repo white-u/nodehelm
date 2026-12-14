@@ -261,6 +261,7 @@ fn instance_configuration_is_scoped_and_has_no_wrapper() {
         {"name":"one","port":12345,"host":"example.com","public_port":12345,"psk":"a".repeat(32),"mode":"default"},
         {"name":"two","port":23456,"host":"example.org","public_port":23456,"psk":"b".repeat(32),"mode":"default"}
     ]);
+    value["linked_delete"] = json!(true);
     let text = render_instance(value.clone(), "surge", 12345).unwrap();
     assert!(text.starts_with("one-12345 = snell,"));
     assert!(!text.contains("[Proxy]") && !text.contains("example.org"));
@@ -873,6 +874,11 @@ async fn disabling_does_not_hide_results_but_rejects_new_writes() {
 async fn two_module_changes_queue_their_second_step_on_the_hub() {
     let f = Fixture::new();
     let credential = f.bind().await;
+    let headers = || {
+        let mut headers = f.headers(&credential);
+        headers.insert("x-node-manager-linked-delete", "1".parse().unwrap());
+        headers
+    };
     let reported = |pm_revision: &str| -> Snapshot {
         let pm = json!({"installed":true,"resources":[],"revision":pm_revision,"blocked":false});
         let mut state = serde_json::to_value(snapshot()).unwrap();
@@ -888,15 +894,21 @@ async fn two_module_changes_queue_their_second_step_on_the_hub() {
             message: String::new(),
             revision: String::new(),
         });
-        poll(
-            f.state(),
-            f.headers(&credential),
-            Json(Poll { snapshot: state, result, lifecycle_result: None }),
-        )
+        poll(f.state(), headers(), Json(Poll { snapshot: state, result, lifecycle_result: None }))
     };
     body(poll_with(reported(&"1".repeat(64)), None).await).await;
     let instance = json!({"name":"40001","host":"example.com","port":40001,"public_port":40001,"psk":"","mode":"default"});
     let rule = json!({"port":40001,"name":"40001","quota_gb":0,"quota_mode":"in_out","reset_day":0,"expiry_date":"","egress_mbps":0});
+    let metered = |rev: &str, active: bool| {
+        let mut state = serde_json::to_value(reported(&rev.repeat(64))).unwrap();
+        state["modules"]["pm"]["resources"] = json!([rule.clone()]);
+        if active {
+            let mut row = instance.clone();
+            row["psk"] = json!("k".repeat(32));
+            state["resources"] = json!([row]);
+        }
+        serde_json::from_value(state).unwrap()
+    };
     let create = |id: &str, then: FollowUp| Operation {
         module: "snell".into(),
         id: id.repeat(32),
@@ -907,6 +919,7 @@ async fn two_module_changes_queue_their_second_step_on_the_hub() {
         then: Some(then),
     };
     let pm_rule = |payload: Value| FollowUp {
+        revision: None,
         module: "pm".into(),
         action: "apply".into(),
         intent: Some(ApplyIntent::Create),
@@ -918,6 +931,7 @@ async fn two_module_changes_queue_their_second_step_on_the_hub() {
     for then in [
         pm_rule(other_port),
         FollowUp {
+            revision: None,
             module: "fw".into(),
             action: "delete".into(),
             intent: None,
@@ -962,37 +976,87 @@ async fn two_module_changes_queue_their_second_step_on_the_hub() {
         message: String::new(),
         revision: String::new(),
     };
+    f.app
+        .db
+        .conn()
+        .execute("INSERT INTO managed_port_traffic(node,port,hour,rx,tx) VALUES(?1,40001,0,10,10)", [f.node])
+        .unwrap();
     body(
         poll(
             f.state(),
-            f.headers(&credential),
-            Json(Poll { snapshot: reported(&"3".repeat(64)), result: Some(receipt), lifecycle_result: None }),
+            headers(),
+            Json(Poll { snapshot: metered("3", true), result: Some(receipt), lifecycle_result: None }),
         )
         .await,
     )
     .await;
 
-    // Deleting: rule first, then the instance; a failed first step queues nothing.
+    let remaining: i64 = f
+        .app
+        .db
+        .conn()
+        .query_row("SELECT count(*) FROM managed_port_traffic WHERE node=?1 AND port=40001", [f.node], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(remaining, 0);
+
+    // Deleting: instance first, then the rule; a failed first step queues nothing.
     let delete = |id: &str| Operation {
-        module: "pm".into(),
+        module: "snell".into(),
         id: id.repeat(32),
         action: "delete".into(),
         intent: None,
-        revision: "3".repeat(64),
+        revision: "b".repeat(64),
         payload: json!({"port":40001}),
         then: Some(FollowUp {
-            module: "snell".into(),
+            revision: Some("3".repeat(64)),
+            module: "pm".into(),
             action: "delete".into(),
             intent: None,
             payload: json!({"port":40001}),
         }),
     };
+    body(
+        poll(
+            f.state(),
+            f.headers(&credential),
+            Json(Poll { snapshot: metered("3", true), result: None, lifecycle_result: None }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        submit(Admin, f.state(), Path(f.node), Json(delete("c"))).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    body(poll_with(metered("3", true), None).await).await;
     body(submit(Admin, f.state(), Path(f.node), Json(delete("c"))).await).await;
-    body(poll_with(reported(&"3".repeat(64)), None).await).await;
-    let failed = body(poll_with(reported(&"3".repeat(64)), Some(("c", "rejected"))).await).await;
+    body(poll_with(metered("3", true), None).await).await;
+    let failed = body(poll_with(metered("3", true), Some(("c", "rejected"))).await).await;
     assert!(failed["task"].is_null());
     let state = body(status(Admin, f.state(), Path(f.node)).await).await;
     assert!(state["operations"].as_array().unwrap().iter().all(|o| o["after"] != "c".repeat(32)));
+    for (id, rev, active) in [("d", "4", false), ("e", "3", true), ("f", "3", false)] {
+        body(poll_with(metered("3", true), None).await).await;
+        let mut stale = delete(id);
+        stale.then.as_mut().unwrap().revision = Some("5".repeat(64));
+        assert_eq!(
+            submit(Admin, f.state(), Path(f.node), Json(stale)).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        body(submit(Admin, f.state(), Path(f.node), Json(delete(id))).await).await;
+        let first = body(poll_with(metered("3", true), None).await).await;
+        assert_eq!(first["task"]["request"]["payload"]["pm_revision"], "3".repeat(64));
+        let next = body(poll_with(metered(rev, active), Some((id, "succeeded"))).await).await;
+        if active || rev != "3" {
+            assert!(next["task"].is_null());
+        } else {
+            assert_eq!(next["task"]["request"]["module"], "pm");
+            assert_eq!(next["task"]["request"]["revision"], "3".repeat(64));
+            assert_eq!(next["task"]["request"]["payload"], json!({"port":40001}));
+        }
+    }
 }
 #[tokio::test]
 async fn all_statuses_match_each_node_and_isolate_failures() {

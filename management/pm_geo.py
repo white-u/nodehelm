@@ -1,4 +1,4 @@
-"""Offline province lookup for PM's opted-in IP whitelist."""
+"""Offline IP locations and province access ranges for PM."""
 from contextlib import closing, contextmanager
 import fcntl
 from functools import lru_cache
@@ -108,7 +108,7 @@ class Database:
                     or (start - first) % record_size or (end - start) % record_size):
                 raise ValueError('invalid XDB vector index')
 
-    def province(self, address):
+    def _lookup(self, address):
         if not isinstance(address, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
             return None
         if address.version != self.family:
@@ -135,22 +135,46 @@ class Database:
                 low = middle + 1
             else:
                 try:
-                    return self._region_province(row)
+                    return self._fields(row)
                 except ValueError:
                     # The old counter treats a malformed lookup as unknown.
                     return None
         return None
 
-    def _region_province(self, row):
+    def _fields(self, row):
         width = 4 if self.family == 4 else 16
         data_length, pointer = struct.unpack_from('<HI', row, width * 2)
         if not data_length or pointer < INDEX_START or pointer + data_length > self.first:
             raise ValueError('invalid XDB region pointer')
         try:
-            fields = self.data[pointer:pointer + data_length].decode('utf-8').split('|')
+            return self.data[pointer:pointer + data_length].decode('utf-8').split('|')
         except UnicodeDecodeError as error:
             raise ValueError('invalid XDB region encoding') from error
-        if len(fields) < 5 or fields[0] != '中国' or fields[4] != 'CN':
+
+    def location(self, address):
+        fields = self._lookup(address)
+        if not fields or len(fields) < 5:
+            return None
+        country, province, city, isp, code = fields[:5]
+        if len(code) == 2 and code.isascii() and code.isalpha():
+            country = code.upper()
+
+        def clean(value):
+            value = value.strip()
+            if (value.lower() in ('0', 'reserved', '内网ip', '局域网') or not value.isprintable()
+                    or len(value.encode()) > 64):
+                return ''
+            return value
+
+        parts = [clean(value) for value in (country, province, city, isp)]
+        return parts if any(parts) else None
+
+    def province(self, address):
+        return self._province(self._lookup(address))
+
+    @staticmethod
+    def _province(fields):
+        if not fields or len(fields) < 5 or fields[0] != '中国' or fields[4] != 'CN':
             return None
         province = fields[1]
         return province if province in PROVINCE_SET else None
@@ -170,7 +194,7 @@ class Database:
             if start > end or start <= previous_end:
                 raise ValueError('unordered or overlapping XDB ranges')
             previous_end = end
-            province = self._region_province(row)
+            province = self._province(self._fields(row))
             if province not in selected:
                 continue
             if ranges and start <= ranges[-1][1] + 1:

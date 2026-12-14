@@ -105,6 +105,138 @@ impl Managed {
         }
         self.services.iter().find(|s| s.port == port).map(Service::answer)
     }
+
+    pub(super) fn matching_listeners(&self, host: &str, port: u16, local: bool) -> Vec<(&'static str, u16)> {
+        let mut found = Vec::new();
+        for service in &self.services {
+            if service.port == port
+                || (!local && service.host.eq_ignore_ascii_case(host) && service.client_port() == port)
+            {
+                found.push((service.module, service.port));
+            }
+        }
+        for rule in &self.forwards {
+            if rule.port == port {
+                found.push(("fw", rule.port));
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+}
+
+pub(super) struct RealmSource {
+    pub(super) node: i64,
+    pub(super) listen: u16,
+    pub(super) target: String,
+    pub(super) target_host: String,
+    pub(super) target_port: u16,
+    pub(super) target_local: bool,
+    pub(super) candidates: BTreeSet<i64>,
+    pub(super) ambiguous: bool,
+    pub(super) stale: Option<&'static str>,
+}
+
+type OwnerIndex = HashMap<String, Vec<(i64, Option<u16>, bool)>>;
+
+/// Shared host alias ownership used by both the drawn topology and impact warnings.
+fn owner_index(nodes: &[Node], managed: &HashMap<i64, Managed>) -> OwnerIndex {
+    let mut index: OwnerIndex = HashMap::new();
+    for n in nodes {
+        let addresses = [(&n.ipv4, true), (&n.ipv6, true), (&n.ipv4_pin, true), (&n.ipv6_pin, true)]
+            .into_iter()
+            .chain([(&n.ip, false), (&n.ip_other, false)]);
+        for (address, own) in addresses {
+            if !address.is_empty() {
+                index.entry(address.to_ascii_lowercase()).or_default().push((n.id, None, own));
+            }
+        }
+        if let Some(state) = managed.get(&n.id) {
+            for service in state.services.iter().filter(|service| !service.host.is_empty()) {
+                index.entry(service.host.to_ascii_lowercase()).or_default().push((
+                    n.id,
+                    Some(service.client_port()),
+                    true,
+                ));
+            }
+        }
+    }
+    index
+}
+
+fn owner_candidates(index: &OwnerIndex, host: &str, port: u16) -> BTreeSet<i64> {
+    let found: Vec<(i64, bool)> = index
+        .get(host)
+        .into_iter()
+        .flatten()
+        .filter(|&&(_, mapped, _)| mapped.is_none_or(|mapped| mapped == port))
+        .map(|&(id, _, own)| (id, own))
+        .collect();
+    let sure = found.iter().any(|&(_, own)| own);
+    found.into_iter().filter(|&(_, own)| own || !sure).map(|(id, _)| id).collect()
+}
+
+fn local_target(host: &str, node: &Node) -> bool {
+    host == "localhost"
+        || host == node.ipv4
+        || host.eq_ignore_ascii_case(&node.ipv6)
+        || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn stale_state(
+    source: bool,
+    candidates: impl IntoIterator<Item = i64>,
+    pending: &HashSet<i64>,
+    managed: &HashMap<i64, Managed>,
+) -> Option<&'static str> {
+    let target =
+        candidates.into_iter().any(|id| pending.contains(&id) || managed.get(&id).is_some_and(|m| !m.fresh));
+    match (source, target) {
+        (true, true) => Some("both"),
+        (true, false) => Some("source"),
+        (false, true) => Some("target"),
+        (false, false) => None,
+    }
+}
+
+/// Realm source rules with candidate ownership from the topology's host alias rules.
+/// Unlike a rendered edge, this retains ambiguous candidate ids for safety warnings.
+pub(super) fn realm_sources(
+    nodes: &[Node],
+    managed: &HashMap<i64, Managed>,
+    pending: &HashSet<i64>,
+) -> Vec<RealmSource> {
+    let index = owner_index(nodes, managed);
+    let mut result = Vec::new();
+    for node in nodes {
+        let Some(state) = managed.get(&node.id) else { continue };
+        for rule in &state.forwards {
+            if rule.host.is_empty() || rule.target_port == 0 {
+                continue;
+            }
+            let host = rule.host.to_ascii_lowercase();
+            let local = local_target(&host, node);
+            let candidates = if local {
+                BTreeSet::from([node.id])
+            } else {
+                owner_candidates(&index, &host, rule.target_port)
+            };
+            let ambiguous = !local && candidates.len() > 1;
+            result.push(RealmSource {
+                node: node.id,
+                listen: rule.port,
+                target: target(&rule.host, rule.target_port),
+                target_host: rule.host.clone(),
+                target_port: rule.target_port,
+                target_local: local,
+                stale: stale_state(!state.fresh, candidates.iter().copied(), pending, managed),
+                candidates,
+                ambiguous,
+            });
+        }
+    }
+    result
 }
 
 pub(super) fn managed(c: &Connection) -> Result<(HashMap<i64, Managed>, HashSet<i64>)> {
@@ -352,50 +484,7 @@ pub(super) fn derive(
 ) -> Graph {
     let by_id: HashMap<i64, &Node> = nodes.iter().map(|n| (n.id, n)).collect();
     // Service aliases identify only their configured client port, unlike a node's own address.
-    // Each entry also says how sure it is: an address on the node's own
-    // interface, set by hand or configured for a service is the node's, while
-    // one only seen on its connection may be an exit it shares, such as a NAT
-    // box reaching the hub through another node.
-    let mut index: HashMap<String, Vec<(i64, Option<u16>, bool)>> = HashMap::new();
-    for n in nodes {
-        let addresses = [(&n.ipv4, true), (&n.ipv6, true), (&n.ipv4_pin, true), (&n.ipv6_pin, true)]
-            .into_iter()
-            .chain([(&n.ip, false), (&n.ip_other, false)]);
-        for (a, own) in addresses {
-            if !a.is_empty() {
-                index.entry(a.to_ascii_lowercase()).or_default().push((n.id, None, own));
-            }
-        }
-        if let Some(m) = managed.get(&n.id) {
-            for s in m.services.iter().filter(|s| !s.host.is_empty()) {
-                index.entry(s.host.to_ascii_lowercase()).or_default().push((
-                    n.id,
-                    Some(s.client_port()),
-                    true,
-                ));
-            }
-        }
-    }
-    let owners = |host: &str, port: u16| {
-        let found: Vec<(i64, bool)> = index
-            .get(host)
-            .into_iter()
-            .flatten()
-            .filter(|&&(_, mapped, _)| mapped.is_none_or(|mapped| mapped == port))
-            .map(|&(id, _, own)| (id, own))
-            .collect();
-        let sure = found.iter().any(|&(_, own)| own);
-        found.into_iter().filter(|&(_, own)| own || !sure).map(|(id, _)| id).collect::<BTreeSet<_>>()
-    };
-    let stale = |source: bool, to: Option<i64>| {
-        let target = to.is_some_and(|id| pending.contains(&id) || managed.get(&id).is_some_and(|m| !m.fresh));
-        match (source, target) {
-            (true, true) => Some("both"),
-            (true, false) => Some("source"),
-            (false, true) => Some("target"),
-            (false, false) => None,
-        }
-    };
+    let index = owner_index(nodes, managed);
     let externals: HashMap<String, &External> =
         layout.externals.iter().map(|x| (x.host.to_ascii_lowercase(), x)).collect();
 
@@ -409,11 +498,8 @@ pub(super) fn derive(
             let host = f.host.to_ascii_lowercase();
             // Loopback and the source's interface address resolve on that host,
             // even if another node reports the same private interface address.
-            let local = host == "localhost"
-                || host == n.ipv4
-                || host.eq_ignore_ascii_case(&n.ipv6)
-                || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-            let candidates = owners(&host, f.target_port);
+            let local = local_target(&host, n);
+            let candidates = owner_candidates(&index, &host, f.target_port);
             let ambiguous = !local && candidates.len() > 1;
             let next = if local {
                 Some(n.id)
@@ -449,7 +535,7 @@ pub(super) fn derive(
                 measurer_online: online.contains(&n.id),
                 service: answer.map(|(service, _)| service),
                 issue,
-                management_stale: stale(!m.fresh, next),
+                management_stale: stale_state(!m.fresh, next, pending, managed),
                 ..Default::default()
             });
         }
@@ -466,9 +552,9 @@ pub(super) fn derive(
         // The address dialled must be this node's alone: a NAT box can show the
         // exit it shares with the node actually owning that address.
         let ambiguous = destination.is_some_and(|id| {
-            address
-                .as_ref()
-                .is_some_and(|host| owners(&host.to_ascii_lowercase(), e.port) != BTreeSet::from([id]))
+            address.as_ref().is_some_and(|host| {
+                owner_candidates(&index, &host.to_ascii_lowercase(), e.port) != BTreeSet::from([id])
+            })
         });
         let service = address
             .as_deref()
@@ -493,7 +579,7 @@ pub(super) fn derive(
             measurer_online: online.contains(&e.measurer),
             service,
             issue,
-            management_stale: service.and_then(|_| stale(false, destination)),
+            management_stale: service.and_then(|_| stale_state(false, destination, pending, managed)),
             ..Default::default()
         });
     }

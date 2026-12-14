@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Pencil, Plus, RotateCcw, Trash2 } from "lucide-react"
 import { InlinePanel, useServiceConfirmation } from "./ServiceInteractions"
-import { type ApplyIntent, type PmDraft, type PmPolicy, type PmUsage, type RootSnapshot, type Snapshot, type Status, pmAlerts, pmProvinces, pmTrafficBars, type PmTrafficHour, type PmTrafficBar, gib, pmDraft, newPmDraft, pmPayload, pmSummary, pmAlarmChange, pmWarnChange, ipThresholdMax, ipThresholds, readManagement } from "./model"
+import { type ApplyIntent, type PmDraft, type PmPolicy, type PmUsage, type RootSnapshot, type Snapshot, type Status, names, pmAlerts, pmProvinces, pmTrafficBars, type PmTrafficHour, type PmTrafficBar, gib, pmDraft, newPmDraft, pmPayload, pmSummary, pmAlarmChange, pmWarnChange, ipThresholdMax, ipThresholds, readManagement } from "./model"
 
 function sameProvinces(first: string[], second: string[]) {
   return first.length === second.length && first.every(province => second.includes(province))
@@ -34,8 +34,11 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
 }) {
   const { confirm, discard, confirmation } = useServiceConfirmation()
   const rules = view?.resources as PmPolicy[] | undefined
-  const eligible = [snapshot, snapshot?.modules?.sb, snapshot?.modules?.fw].flatMap(s =>
-    s?.resources.filter(r => r.port >= 1024 && s.runtime?.[String(r.port)] === "active") ?? [])
+  const businesses = (["snell", "sb", "fw"] as const).flatMap(module => {
+    const state = module === "snell" ? snapshot : snapshot?.modules?.[module]
+    return state?.resources.map(item => ({ port: item.port, name: item.name, module, active: state.runtime?.[String(item.port)] === "active" })) ?? []
+  })
+  const eligible = businesses.filter(item => item.port >= 1024 && item.active)
   const candidates = eligible.filter(resource => !rules?.some(rule => rule.port === resource.port))
   function draftFor(item?: PmPolicy, port = candidates[0]?.port, draft?: PmDraft) {
     if (item) return pmDraft(item)
@@ -155,12 +158,12 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
       void run(async () => {
         const selected = provinceDraft.selected
         let message = selected.length
-          ? `${retryingAccess ? "重新应用" : "应用"}「${node}」的省级白名单，只允许来自${selected.join("、")}的 IP 连接全部受管 Snell、singbox 和 Realm 端口？未选地区及归属未知的来源将被拒绝。`
+          ? `${retryingAccess ? "重新应用" : "应用"}「${node}」的省级白名单，只允许来自${selected.join("、")}的外部来源 IP 连接全部受管 Snell、singbox 和 Realm 端口？未选地区及归属未知的外部来源将被拒绝。`
           : `关闭「${node}」的省级白名单？所有来源将不再受此名单限制。`
         if (clearingLegacy) message = `清除「${node}」保存的旧版省份选择？这将结束该名单的统计豁免，连接限制保持关闭。`
         else if (legacyProvinces?.length) message += "旧版省份名单的统计豁免将结束。"
         const label = clearingLegacy ? "确认清除旧版选择" : selected.length ? "应用白名单" : "确认关闭白名单"
-        if (!await confirm(message, { destructive: true, label })) return
+        if (!await confirm(message, { destructive: true, label, realmImpact: selected.length ? { node: nodeId, access: true } : undefined })) return
         await submit("configure", { access_provinces: selected }, revision, undefined, (id, uncertain) => setPending({ id, uncertain }))
       })
     }}>
@@ -230,7 +233,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 space-y-1">
                 <h3 className="text-sm font-semibold">省级白名单</h3>
-                <p className="text-xs text-muted-foreground">启用后仅允许所选地区的来源 IP 连接本节点受管的 Snell、singbox 和 Realm 端口，含未添加流量统计的端口。其他地区及归属未知的来源将被拒绝。</p>
+                <p className="text-xs text-muted-foreground">启用后仅允许所选地区的外部来源 IP 连接本节点受管的 Snell、singbox 和 Realm 端口，含未添加流量统计的端口。其他地区及归属未知的外部来源将被拒绝。</p>
               </div>
               {accessProvinces && <Button type="button" variant="outline" className="min-h-10" disabled={!accessWritable || formBusy} aria-expanded={provinceDraft !== null} onClick={event => { void editProvinces(event.currentTarget) }}><Pencil aria-hidden="true" />{provinceDraft ? "收起编辑" : "设置省级白名单"}</Button>}
             </div>
@@ -248,6 +251,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
           {form && (!editing || !rules?.some(rule => rule.port === form.port)) && editor}
           {!candidates.length && <p className="text-sm text-muted-foreground">{eligible.length ? "所有可用端口均已添加流量统计规则。" : "暂无可用业务端口。请先启动监听 1024–65535 的 Snell、singbox 或 realm 转发实例。"}</p>}
           {rules?.map(rule => {
+            const business = businesses.find(item => item.port === rule.port)
             const usage = view.usage?.[String(rule.port)]
             const used = usage ? (rule.quota_mode === "out_only" ? usage.tx : usage.rx + usage.tx) : 0
             const percent = rule.quota_gb ? used / (rule.quota_gb * 1073741824) * 100 : 0
@@ -256,7 +260,9 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
             const label = alert === undefined ? "待确认" : pmAlerts[alert] ?? alert
             return <div key={rule.port} ref={rule.port === opening?.port ? openedRule : undefined} data-testid={`pm-rule-${rule.port}`} className="min-w-0 space-y-3.5 rounded-xl border border-border/80 bg-card p-4 text-sm shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-2"><strong className="break-all font-semibold">{rule.name}</strong>{rule.name !== String(rule.port) && <span className="rounded-md bg-muted px-2 py-0.5 font-mono text-xs tnum text-muted-foreground">端口 {rule.port}</span>}{usage && <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${tone}`}>{label}</span>}</div>
+                <div className="flex min-w-0 flex-wrap items-center gap-2"><strong className="break-all font-semibold">{rule.name}</strong>
+                  {business ? <span className="break-all text-xs text-muted-foreground">{names[business.module]}{business.name !== rule.name && ` · ${business.name}`}</span> : <span className="text-xs text-amber-700 dark:text-amber-400">未找到关联业务</span>}
+                  {rule.name !== String(rule.port) && <span className="rounded-md bg-muted px-2 py-0.5 font-mono text-xs tnum text-muted-foreground">端口 {rule.port}</span>}{usage && <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${tone}`}>{label}</span>}</div>
                 <div className="flex flex-wrap gap-1.5">
                   <Button variant="outline" size="sm" disabled={!writable || formBusy} aria-expanded={editing && form?.port === rule.port} onClick={event => { void edit(rule, event.currentTarget) }}><Pencil className="size-3.5" />{editing && form?.port === rule.port ? "收起编辑" : "编辑"}</Button>
                   <Button variant="outline" size="sm" disabled={!writable} onClick={() => run(async () => {
@@ -342,6 +348,16 @@ export function PmFields({ form, setForm, busy, alerts = true }: { form: PmDraft
   </>
 }
 
+const countries = new Intl.DisplayNames(["zh-CN"], { type: "region", fallback: "none" })
+
+function ipRegion(country: string, province: string, city: string) {
+  const domestic = country === "CN" || country === "中国"
+  const name = /^[A-Z]{2}$/.test(country) ? countries.of(country) : country
+  const local = [province, city].map(part => part.replace(/(特别行政区|省|市)$/, ""))
+  const parts = domestic ? local : [name, city || province]
+  return [...new Set(parts.filter(Boolean))].join(" · ") || name || "未知"
+}
+
 /** Online TCP addresses, counted for every rule; coloured by level when the rule has a limit. */
 function OnlineIps({ usage, live }: { usage: PmUsage; live: boolean }) {
   if (usage.ip_count == null) return null
@@ -350,10 +366,21 @@ function OnlineIps({ usage, live }: { usage: PmUsage; live: boolean }) {
   const tone = usage.ip_level === 2 ? "text-destructive" : usage.ip_level === 1 ? "text-amber-600 dark:text-amber-400" : undefined
   const label = `TCP 在线 IP ${usage.ip_count} 个${usage.ip_level === 2 ? " · 报警" : usage.ip_level === 1 ? " · 告警" : ""}`
   if (!list.length) return <p className={tone}>{label}</p>
-  return <details className={tone}>
-    <summary className="cursor-pointer">{label}</summary>
-    <p className="break-all">{list.join("、")}{usage.ip_count > list.length ? `（显示前 ${list.length} 个）` : ""}</p>
-    <p className="text-xs text-muted-foreground">仅计入连续两分钟以上的 TCP 来源地址。</p>
+  return <details className={`min-w-0 open:basis-full ${tone ?? ""}`}>
+    <summary className="w-fit cursor-pointer">{label}</summary>
+    <div className="@container mt-2 text-foreground">
+      <ul className="divide-y rounded-lg border px-3">
+        {list.map(ip => {
+          const [country = "", province = "", city = "", isp] = usage.ip_info?.[ip] ?? []
+          return <li key={ip} className="grid grid-cols-2 items-baseline gap-x-3 gap-y-1 py-2 @md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)]">
+            <code className="col-span-2 select-all break-all @md:col-span-1">{ip}</code>
+            <span className="break-words">{ipRegion(country, province, city)}</span>
+            <span className="break-words text-right text-muted-foreground">{isp || "未知运营商"}</span>
+          </li>
+        })}
+      </ul>
+      <p className="mt-1.5 text-muted-foreground">{usage.ip_count > list.length && `显示前 ${list.length} 个。 `}仅计入连续两分钟以上的 TCP 来源地址。归属地参考 ip2region。</p>
+    </div>
   </details>
 }
 

@@ -1,6 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use axum::{extract::State, Json};
+use axum::{
+    body::to_bytes,
+    extract::{Path, Query, State},
+    Json,
+};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
@@ -11,6 +15,22 @@ use super::{
     watch::{record, status, tasks_for, tick, Series},
     *,
 };
+
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch_db() -> (Scratch, Db) {
+    let path = std::env::temp_dir().join(format!("node-links-test-{}", crate::auth::random_token()));
+    std::fs::create_dir(&path).unwrap();
+    let dir = Scratch(path);
+    let db = Db::open(dir.0.join("hub.db").to_str().unwrap()).unwrap();
+    (dir, db)
+}
 
 fn node(id: i64, name: &str, ip: &str) -> Node {
     Node { id, name: name.into(), ipv4: ip.into(), ..Default::default() }
@@ -48,13 +68,17 @@ fn manual_probe(app: &App, from: i64, measurer: i64) -> i64 {
 }
 
 fn snapshot(services: &[(u16, &str)], forwards: &[(u16, &str, u16)]) -> Managed {
+    snapshot_fresh(services, forwards, true)
+}
+
+fn snapshot_fresh(services: &[(u16, &str)], forwards: &[(u16, &str, u16)], fresh: bool) -> Managed {
     Managed::parse(
         &json!({
             "resources": services.iter().map(|(p, h)| json!({"port": p, "public_port": p, "name": p.to_string(), "host": h})).collect::<Vec<_>>(),
             "runtime": services.iter().map(|(p, _)| (p.to_string(), json!("active"))).collect::<serde_json::Map<_, _>>(),
             "modules": {"fw": {"resources": forwards.iter().map(|(p, h, t)| json!({"port": p, "name": format!("fw{p}"), "target_host": h, "target_port": t})).collect::<Vec<_>>()}}
         }),
-        true,
+        fresh,
     )
 }
 
@@ -130,6 +154,89 @@ fn shared_addresses_do_not_pick_a_node_from_the_panel_order() {
     };
     let g = derive(&nodes, &managed, &HashSet::new(), &HashSet::new(), &to_nat);
     assert_eq!(g.edges.iter().find(|e| e.key == "m:shared").unwrap().issue, Some("ambiguous_target"));
+}
+
+#[test]
+fn realm_impact_retains_ambiguous_alias_candidates_and_marks_stale_targets() {
+    let mut nodes = [node(1, "入口", "1.1.1.1"), node(2, "NAT A", "10.0.0.2"), node(3, "NAT B", "10.0.0.3")];
+    nodes[1].ip = "2.2.2.2".into();
+    nodes[2].ip = "2.2.2.2".into();
+    let stale_target = snapshot_fresh(&[(200, "2.2.2.2")], &[], false);
+    let managed = HashMap::from([
+        (1, snapshot(&[], &[(100, "2.2.2.2", 200)])),
+        (2, stale_target),
+        (3, snapshot(&[(200, "2.2.2.2")], &[])),
+    ]);
+    let sources = realm_sources(&nodes, &managed, &HashSet::new());
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].candidates, std::collections::BTreeSet::from([2, 3]));
+    assert!(sources[0].ambiguous);
+    assert_eq!(sources[0].stale, Some("target"));
+    assert_eq!((sources[0].node, sources[0].listen, sources[0].target.as_str()), (1, 100, "2.2.2.2:200"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn realm_impact_endpoint_includes_ignored_rules_through_service_aliases_without_writes() {
+    let (_dir, db) = scratch_db();
+    let source = db.create_node(&node(0, "入口", "1.1.1.1"), "source-token").unwrap();
+    let target = db.create_node(&node(0, "落地", "2.2.2.2"), "target-token").unwrap();
+    let app = std::sync::Arc::new(App::for_test(db));
+    {
+        let c = app.db.conn();
+        let key = super::super::key_on(&c).unwrap();
+        let now = super::super::now();
+        for (id, state) in [
+            (
+                source,
+                json!({"resources": [], "modules": {"fw": {"resources": [
+                    {"name": "hop", "port": 10001, "target_host": "relay.example", "target_port": 443}
+                ]}}}),
+            ),
+            (
+                target,
+                json!({"resources": [
+                    {"name": "snell", "port": 8443, "public_port": 443, "host": "relay.example"}
+                ]}),
+            ),
+        ] {
+            let cipher = super::super::seal(&key, id, &state).unwrap();
+            c.execute(
+                "INSERT INTO managed_node (node,credential,last_seen,protocol,snapshot)
+                 VALUES (?1,'test',?2,?3,?4)",
+                params![id, now, super::super::PROTOCOL, cipher],
+            )
+            .unwrap();
+        }
+        crate::db::put_setting(&c, LAYOUT, &json!({"ignored": [format!("a:{source}:10001")]}).to_string())
+            .unwrap();
+    }
+
+    let query = async |port| {
+        let response = realm_impact(
+            Admin,
+            State(app.clone()),
+            Path(target),
+            Query(RealmImpactQuery { module: Some("snell".into()), port: Some(port) }),
+        )
+        .await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        serde_json::from_slice::<Value>(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
+    };
+    // The source targets public port 443. The management UI queries by listener.
+    assert_eq!(query(443).await, json!({"sources":[]}));
+    let value = query(8443).await;
+    assert_eq!(
+        value,
+        json!({"sources": [{
+            "node": source, "name": "入口", "listen": 10001,
+            "target": "relay.example:443", "ambiguous": false
+        }]})
+    );
+    assert_eq!(
+        app.db.conn().query_row("SELECT count(*) FROM link_probe", [], |row| row.get::<_, i64>(0)).unwrap(),
+        0,
+        "the read-only endpoint does not create link probes"
+    );
 }
 
 #[test]
@@ -645,15 +752,7 @@ fn a_delegated_alert_names_its_measurement_source_and_does_not_set_live_latency(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restored_realm_history_waits_for_the_component_to_confirm_its_rules() {
-    struct Scratch(std::path::PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let dir = Scratch(std::env::temp_dir().join(crate::auth::random_token()));
-    std::fs::create_dir(&dir.0).unwrap();
-    let db = Db::open(dir.0.join("hub.db").to_str().unwrap()).unwrap();
+    let (dir, db) = scratch_db();
     let id = db.create_node(&node(0, "relay", "1.1.1.1"), "monitor-token").unwrap();
     let credential = "a".repeat(64);
     db.conn()

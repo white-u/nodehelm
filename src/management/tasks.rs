@@ -32,6 +32,19 @@ pub async fn statuses(_: Admin, State(app): State<Shared>) -> Response {
         Ok(Value::Object(all))
     })())
 }
+/// Stored Hub metadata is outside the strict component snapshot schema.
+pub(super) fn strip_internal_fields(state: &mut Value) {
+    if let Some(map) = state.as_object_mut() {
+        map.remove(HELD_BLOCKED);
+        map.remove("linked_delete");
+        map.remove("unmetered_delete");
+        map.remove(pm::PENDING_REMOVALS);
+    }
+    if let Some(pm) = state.pointer_mut("/modules/pm").and_then(Value::as_object_mut) {
+        pm.remove(pm::LAST_USAGE);
+    }
+}
+
 fn node_status(app: &crate::App, node: i64) -> Result<Value> {
     let row: Option<(String, i64, String, i64, String)> = app
         .db
@@ -48,7 +61,8 @@ fn node_status(app: &crate::App, node: i64) -> Result<Value> {
                 "lifecycle":lifecycle::latest(&c,node)?,"abandonable":lifecycle::active(&c,node)?}));
     };
     let mut snapshot = if snapshot.is_empty() { Value::Null } else { open(&key(&app.db)?, node, &snapshot)? };
-    snapshot.as_object_mut().map(|o| o.remove(HELD_BLOCKED));
+    let unmetered_delete = snapshot["unmetered_delete"] == true;
+    strip_internal_fields(&mut snapshot);
     if let Some(items) = snapshot.get_mut("resources").and_then(Value::as_array_mut) {
         for item in items {
             item.as_object_mut().map(|o| o.remove("psk"));
@@ -56,7 +70,6 @@ fn node_status(app: &crate::App, node: i64) -> Result<Value> {
     }
     if let Some(modules) = snapshot.get_mut("modules").and_then(Value::as_object_mut) {
         for state in modules.values_mut() {
-            state.as_object_mut().map(|o| o.remove(pm::LAST_USAGE));
             if let Some(resources) = state["resources"].as_array_mut() {
                 for item in resources {
                     if let Some(map) = item.as_object_mut() {
@@ -76,7 +89,7 @@ fn node_status(app: &crate::App, node: i64) -> Result<Value> {
     Ok(
         json!({"bound":!credential.is_empty(),"online":seen>now()-30,"last_seen":seen,"snapshot":snapshot,"operations":rows,"compatible":protocol==PROTOCOL,
                 "lifecycle":lifecycle::latest(&c,node)?,"abandonable":abandonable,
-                "component_current":component==component_digest(FILES)}),
+                "unmetered_delete":unmetered_delete,"component_current":component==component_digest(FILES)}),
     )
 }
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
@@ -101,11 +114,12 @@ pub struct Operation {
     #[serde(default, skip_serializing)]
     pub(super) then: Option<FollowUp>,
 }
-/// The second step of a two-module change. Its revision is the one the node
-/// reports with the first step's receipt.
+/// Creation uses the first receipt's revision. Deletion requires the confirmed revision.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FollowUp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) revision: Option<String>,
     pub(super) module: String,
     pub(super) action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,7 +141,7 @@ fn expire_queued(tx: &rusqlite::Transaction, node: i64) -> Result<()> {
 }
 
 /// The only two-step changes: a new instance with its port's traffic rule, and
-/// removing that rule before the instance it follows.
+/// removing the rule after its instance is gone.
 fn validate_follow_up(op: &Operation, then: &FollowUp) -> Result<()> {
     let business = |module: &str| matches!(module, "snell" | "sb" | "fw");
     let same_port = op.payload["port"].is_u64() && then.payload["port"] == op.payload["port"];
@@ -136,10 +150,12 @@ fn validate_follow_up(op: &Operation, then: &FollowUp) -> Result<()> {
         && op.intent == Some(ApplyIntent::Create)
         && then.module == "pm"
         && then.action == "apply"
-        && then.intent == Some(ApplyIntent::Create);
-    let delete = op.module == "pm"
+        && then.intent == Some(ApplyIntent::Create)
+        && then.revision.is_none();
+    let delete = business(&op.module)
         && op.action == "delete"
-        && business(&then.module)
+        && then.module == "pm"
+        && then.revision.as_deref().is_some_and(|r| valid_hex(r, 64))
         && then.action == "delete"
         && then.intent.is_none();
     if !same_port || !(create || delete) {
@@ -161,6 +177,19 @@ fn request_hash(key: &[u8], value: &Value) -> Result<String> {
             .as_ref(),
     ))
 }
+pub(super) fn require_linked_delete(state: &Value) -> Result<()> {
+    if state["linked_delete"] != true {
+        refuse!("节点尚不支持先停业务再清理流量统计，请先升级节点管理组件");
+    }
+    Ok(())
+}
+
+pub(super) fn owns_port(state: &Value, module: &str, port: &Value) -> bool {
+    module_state(state, module)["resources"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["port"] == *port))
+}
+
 /// Queues the follow-up of `first`, which just succeeded, at the revision `state`
 /// reports for its module. Returns why it could not be queued.
 fn queue_follow_up(
@@ -174,6 +203,18 @@ fn queue_follow_up(
     let Some(revision) = module_state(state, &then.module)["revision"].as_str() else {
         return Ok(Some("模块状态不可用"));
     };
+    if then.action == "delete" {
+        if then.module != "pm" {
+            return Ok(Some("旧版删除任务已停止，请核实实例状态"));
+        }
+        let port = &then.payload["port"];
+        if then.revision.as_deref() != Some(revision) || !owns_port(state, "pm", port) {
+            return Ok(Some("流量统计规则已变化，请核实"));
+        }
+        if ["snell", "sb", "fw"].iter().any(|name| owns_port(state, name, port)) {
+            return Ok(Some("端口仍有业务，已保留流量统计规则"));
+        }
+    }
     let op = Operation {
         module: then.module,
         id: hex::encode(rand::random::<[u8; 16]>()),
@@ -266,6 +307,26 @@ pub(super) fn allows_access_only_configuration(op: &Operation, state: &Value) ->
         && state["modules"]["pm"]["access_only"] == true
 }
 
+pub(super) fn allows_unmetered_delete(op: &Operation, state: &Value) -> bool {
+    let pm = module_state(state, "pm");
+    // Snell's blocked flag is aggregated. The node reports access_only only
+    // when every business controller is healthy.
+    state["blocked"] == true
+        && matches!(op.module.as_str(), "snell" | "sb" | "fw")
+        && op.action == "delete"
+        && op.then.is_none()
+        && pm["blocked"] == true
+        && pm["access_only"] == true
+        && pm["access_provinces"]
+            .as_array()
+            .is_some_and(|provinces| provinces.is_empty() || pm["access_ready"] == true)
+        && pm["resources"]
+            .as_array()
+            .is_some_and(|rules| rules.iter().all(|rule| rule["port"] != op.payload["port"]))
+        && ["sb", "fw"].into_iter().all(|module| module_state(state, module)["blocked"] != true)
+        && owns_port(state, &op.module, &op.payload["port"])
+}
+
 pub async fn submit(
     _: Admin,
     State(app): State<Shared>,
@@ -279,7 +340,10 @@ pub async fn submit(
             validate_follow_up(&op, then)?;
         }
         let bytes = key(&app.db)?;
-        let value = serde_json::to_value(&op)?;
+        let mut value = serde_json::to_value(&op)?;
+        if let Some(revision) = op.then.as_ref().and_then(|step| step.revision.as_ref()) {
+            value["payload"]["pm_revision"] = json!(revision);
+        }
         // A repeated submission must repeat its follow-up as well.
         let mut hashed = value.clone();
         if let Some(then) = &op.then {
@@ -338,15 +402,19 @@ pub async fn submit(
             refuse!("管理组件离线，禁止提交写入");
         }
         let state = open(&bytes, node, &snapshot)?;
-        let access_only_configuration = allows_access_only_configuration(&op, &state);
-        if state["blocked"] == true && !access_only_configuration {
+        let unmetered_delete = allows_unmetered_delete(&op, &state);
+        if unmetered_delete && state["unmetered_delete"] != true {
+            refuse!("此节点尚不支持计量异常时删除未计量实例，请先升级节点管理组件");
+        }
+        let allowed_while_blocked = allows_access_only_configuration(&op, &state) || unmetered_delete;
+        if state["blocked"] == true && !allowed_while_blocked {
             refuse!("VPS 有未恢复操作，请先处理");
         }
         let selected = module_state(&state, &op.module);
         if selected.is_null() {
             refuse!("此管理组件尚未支持所选模块，请升级组件后再操作");
         }
-        if selected["blocked"] == true && !access_only_configuration {
+        if selected["blocked"] == true && !allowed_while_blocked {
             refuse!("模块有未恢复操作");
         }
         if op.module == "pm" && op.action == "configure" {
@@ -354,6 +422,16 @@ pub async fn submit(
         }
         if selected["revision"] != op.revision {
             refuse!("配置已变化，请刷新");
+        }
+        if let Some(revision) = op.then.as_ref().and_then(|step| step.revision.as_ref()) {
+            require_linked_delete(&state)?;
+            let port = &op.payload["port"];
+            if module_state(&state, "pm")["revision"] != *revision
+                || !owns_port(&state, "pm", port)
+                || !owns_port(&state, &op.module, port)
+            {
+                refuse!("业务或关联流量统计规则已变化，请刷新");
+            }
         }
         if core_lifecycle(&op.action) {
             let core = &selected["core"];
@@ -624,6 +702,7 @@ pub async fn poll_route(State(app): State<Shared>, headers: HeaderMap, body: axu
         Err(rejection) => rejection.into_response(),
     };
     reply.headers_mut().insert("x-node-manager-pm-provinces", HeaderValue::from_static("1"));
+    reply.headers_mut().insert("x-node-manager-pm-ip-info", HeaderValue::from_static("1"));
     reply.headers_mut().insert("x-node-manager-pm-access", HeaderValue::from_static("1"));
     reply
 }
@@ -660,10 +739,15 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
         )?;
         let (old, held) = held_back(old, &plain, maintaining);
         let mut stored = old.as_ref().map_or_else(|| plain.clone(), |old| pm::remember(old, &plain));
+        if headers.get("x-node-manager-linked-delete").is_some_and(|v| v == "1") {
+            stored["linked_delete"] = json!(true);
+        }
+        if headers.get("x-node-manager-unmetered-delete").is_some_and(|v| v == "1") {
+            stored["unmetered_delete"] = json!(true);
+        }
         if held {
             stored[HELD_BLOCKED] = json!(true);
         }
-        let snapshot = seal(&bytes, node, &stored)?;
         let (mut notes, ip_alerts) =
             old.as_ref().map_or_else(Default::default, |old| snapshot_events(old, &plain, &thresholds));
         if let Some(old) = &old {
@@ -722,6 +806,9 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
                     Some("target_address") => "目标不能为未指定、组播或链路本地地址",
                     Some("config_changed") => "配置或实例运行状态已变化，请在 VPS 核实",
                     Some("pm_port") => "请先启动本后台创建的业务实例，再添加流量统计规则",
+                    Some("pm_dependency") if action == "apply" => {
+                        "端口仍有关联规则，请先到端口流量统计核实并清理"
+                    }
                     Some("pm_dependency") => "仍有关联流量统计规则或无法确认端口策略，请在 VPS 核实",
                     Some("pm_nft") => "nftables 不可用或规则检查失败，请查看 VPS 日志",
                     Some("pm_conflict") => "检测到已存在的流量统计表或单元，请在 VPS 核实归属",
@@ -748,10 +835,16 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
                         message = format!("端口 {port} · {message}");
                     }
                 }
-                if (module.as_str(), action.as_str(), result.status.as_str()) == ("pm", "delete", "succeeded")
+                if module == "pm"
+                    && result.status == "succeeded"
+                    && matches!(action.as_str(), "delete" | "apply")
                 {
-                    if let Some(port) = open(&bytes, node, &payload)?["payload"]["port"].as_i64() {
-                        pm::forget(&tx, node, port)?;
+                    let request = open(&bytes, node, &payload)?;
+                    // A confirmed creation also starts clean after an interrupted or legacy uninstall.
+                    if action == "delete" || request["intent"] == "create" {
+                        if let Some(port) = request["payload"]["port"].as_i64() {
+                            pm::forget(&tx, node, port)?;
+                        }
                     }
                 }
                 if matches!(action.as_str(), "core_upgrade" | "core_rollback") {
@@ -795,9 +888,15 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
             }
             let _ = (&result.message, &result.revision); // untrusted details are not logged or displayed
         }
-        if let Some(progress) = &input.lifecycle_result {
-            lifecycle::progress(&tx, &bytes, node, progress, &plain)?;
+        let confirmed = match &input.lifecycle_result {
+            Some(progress) => lifecycle::progress(&tx, &bytes, node, progress, &plain)?,
+            None => false,
+        };
+        let lifecycle_active = lifecycle::active(&tx, node)?;
+        if let Some(previous) = old.as_ref().filter(|_| lifecycle_active || confirmed) {
+            pm::reconcile_uninstall(&tx, node, previous, &mut stored, confirmed)?;
         }
+        let snapshot = seal(&bytes, node, &stored)?;
         tx.execute(
             "UPDATE managed_node SET snapshot=?1,last_seen=?2,protocol=?3,component=?4 WHERE node=?5",
             params![snapshot, now(), PROTOCOL, component, node],
@@ -806,7 +905,6 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
             Some(progress) => lifecycle::acknowledgement(&tx, node, progress)?,
             None => Value::Null,
         };
-        let lifecycle_active = lifecycle::active(&tx, node)?;
         expire_queued(&tx, node)?;
         let hub_maintenance: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM setting WHERE key='hub_lifecycle_maintenance' AND value='on')",
@@ -827,7 +925,7 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
         drop(c);
         notify::management(&app, node, notes, ip_alerts);
         Ok(json!({"task":task,"enabled":is_enabled,"lifecycle":lifecycle,"lifecycle_ack":lifecycle_ack,
-            "pm_provinces_supported":true,"pm_access_supported":true}))
+            "pm_provinces_supported":true,"pm_access_supported":true,"pm_ip_info_supported":true}))
     })())
 }
 /// Beside a stored report: its `blocked` is not announced yet. Never sent to the page.

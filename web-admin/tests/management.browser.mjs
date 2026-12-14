@@ -66,8 +66,8 @@ try {
   await api('/api/management-agent/v1/enroll',{enrollment:enrollment.enrollment,credential,boot_id:''})
   const empty={installed:true,resources:[],revision:'a'.repeat(64),blocked:false,runtime:{},core:{version:'6.0.0',sha256:'a'.repeat(64),previous_version:'5.0.0',candidates:['6.1.0']}}
   const snapshot={...empty,modules:{sb:{...empty},fw:{...empty},pm:{...empty,core:{candidates:[]}}}}
-  async function poll(result=null) {
-    const response=await context.request.post(base+'/api/management-agent/v1/poll',{data:{snapshot,result},headers:{Authorization:'Bearer '+credential,'X-Node-Manager-Protocol':'1'}})
+  async function poll(result=null,identity=credential) {
+    const response=await context.request.post(base+'/api/management-agent/v1/poll',{data:{snapshot,result},headers:{Authorization:'Bearer '+identity,'X-Node-Manager-Protocol':'1','X-Node-Manager-Linked-Delete':'1'}})
     assert(response.ok(),`poll: HTTP ${response.status()} ${await response.text()}`);return response.json()
   }
   await page.evaluate(()=>{const scroll=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...options){window.followedNode={row:this.id,filter:document.querySelector('[aria-label="按接入状态筛选"] button[aria-pressed="true"]')?.textContent};return scroll.apply(this,options)}})
@@ -263,6 +263,12 @@ try {
   await select('fw');await instances.getByRole('button',{name:'新增转发规则',exact:true}).click()
   await editor.getByLabel('监听端口',{exact:true}).fill('23456')
   const forwardTarget=editor.getByLabel('目标地址（域名或 IPv4）',{exact:true})
+  const fillTarget=editor.getByLabel('从受管实例填入目标')
+  const localTarget=fillTarget.locator('option').filter({hasText:'127.0.0.1:12346'})
+  await fillTarget.selectOption({label:await localTarget.textContent()})
+  assert.equal(await forwardTarget.inputValue(),'127.0.0.1')
+  assert.equal(await editor.getByLabel('目标端口',{exact:true}).inputValue(),'12346')
+  await editor.getByLabel('目标端口',{exact:true}).fill('23456')
   await forwardTarget.fill('https://relay.example.com')
   const rejected=page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/operations'))
   await editor.getByRole('button',{name:'保存并应用',exact:true}).click();await accept();assert.equal((await rejected).status(),400)
@@ -295,7 +301,7 @@ try {
   const saveProvinces=provinceEditor.getByRole('button',{name:'保存白名单',exact:true})
   assert(await provinceEditor.getByRole('checkbox',{name:'广东省',exact:true}).isChecked(),'saved settings can be reused only after a decision')
   await saveProvinces.click()
-  assert.match(await decision().textContent(),/归属未知的来源将被拒绝/)
+  assert.match(await decision().textContent(),/归属未知的外部来源将被拒绝/)
   await accept('取消操作')
   assert.equal((await poll()).task,null,'cancelling the confirmation does not enable access control')
   await provinceEditor.getByRole('button',{name:'清空选择',exact:true}).click()
@@ -382,13 +388,18 @@ try {
   task=await submit(pmEditor.getByRole('button',{name:'保存并应用',exact:true}))
   assert.deepEqual(task.request.payload.ip_limit,{max_ips:2,alarm_ips:7,cooldown_min:30,whitelist:legacyWhitelist})
   snapshot.modules.pm.resources=[task.request.payload];snapshot.modules.pm.revision='d'.repeat(64)
-  snapshot.modules.pm.usage={'23456':{rx:0,tx:0,sampled_at:Math.floor(Date.now()/1000),period_start:'',alert:'normal',ip_count:4,ip_level:1,ip_alert:1,ip_list:['198.51.100.1','198.51.100.2','198.51.100.3','198.51.100.4']}}
+  snapshot.modules.pm.usage={'23456':{rx:0,tx:0,sampled_at:Math.floor(Date.now()/1000),period_start:'',alert:'normal',ip_count:4,ip_level:1,ip_alert:1,ip_list:['198.51.100.1','198.51.100.2','198.51.100.3','2001:db8::4'],
+    ip_info:{'198.51.100.1':['CN','广东省','深圳市','电信'],'198.51.100.2':['CN','北京市','北京市','联通'],'2001:db8::4':['SG','','','Singtel']}}}
   await finish(task);await pmEditor.waitFor({state:'detached'});await instances.getByText(/>2 告警 · >7 报警/).waitFor()
   const online=instances.locator('details').filter({hasText:'TCP 在线 IP 4 个 · 告警'})
   assert.match(await online.getAttribute('class'),/text-amber/)
-  await online.locator('summary').click();await online.getByText('198.51.100.1、198.51.100.2、198.51.100.3、198.51.100.4',{exact:true}).waitFor()
+  await online.locator('summary').click()
+  const rows=online.getByRole('listitem')
+  assert.deepEqual(await rows.allTextContents(),['198.51.100.1广东 · 深圳电信','198.51.100.2北京联通','198.51.100.3未知未知运营商','2001:db8::4新加坡Singtel'])
+  delete snapshot.modules.pm.usage['23456'].ip_info
   // The week's chart is the Hub's difference between two reports.
   snapshot.modules.pm.usage['23456']={...snapshot.modules.pm.usage['23456'],rx:3*1048576,tx:1048576};await poll();await refresh()
+  await rows.first().getByText('未知',{exact:true}).waitFor()
   await instances.getByRole('button',{name:'用量详情（近 7 天）'}).click()
   await instances.getByText(/^近 7 天已记录 入站 3\.00 MB · 出站 1\.00 MB/).waitFor()
   const today=new Date();await instances.getByRole('button',{name:new RegExp(`^${today.getUTCMonth()+1}/${today.getUTCDate()} 入站 3\\.00 MB`)}).click()
@@ -453,15 +464,17 @@ try {
   await pmEditor.getByText('新增流量统计规则',{exact:false}).waitFor();assert.equal(await pmEditor.getByLabel('配额（GiB，0 关闭）',{exact:true}).inputValue(),'7')
   await pmEditor.getByRole('button',{name:'取消',exact:true}).click();await accept('放弃修改');await pmEditor.waitFor({state:'detached'})
 
-  // Deleting an instance with PM removes the rule first, then the instance.
+  // Deleting an instance with PM removes the instance first, then the rule.
   await select('snell');await instances.getByTestId('instance-40001').getByRole('button',{name:'删除',exact:true}).click()
-  assert.match(await decision().textContent(),/将先删除该端口的流量统计规则及计数/)
+  assert.match(await decision().textContent(),/确认实例删除后，再删除该端口的流量统计规则及计数/)
   posts=0;response=posted();await accept();await response;task=(await poll()).task
-  assert.equal(task.request.module,'pm');assert.equal(task.request.action,'delete');assert.equal(task.request.payload.port,40001)
-  snapshot.modules.pm.resources=snapshot.modules.pm.resources.filter(rule=>rule.port!==40001);snapshot.modules.pm.revision='f'.repeat(64)
-  task=(await poll({id:task.request.id,status:'succeeded',message:'fixture applied'})).task
   assert.equal(task.request.module,undefined);assert.equal(task.request.action,'delete');assert.equal(task.request.payload.port,40001)
+  assert.equal(task.request.payload.pm_revision,snapshot.modules.pm.revision)
   snapshot.resources=snapshot.resources.filter(row=>row.port!==40001);delete snapshot.runtime['40001'];snapshot.revision='9'.repeat(64)
+  task=(await poll({id:task.request.id,status:'succeeded',message:'fixture applied'})).task
+  assert.equal(task.request.module,'pm');assert.equal(task.request.action,'delete');assert.equal(task.request.payload.port,40001)
+  assert.equal(task.request.revision,snapshot.modules.pm.revision)
+  snapshot.modules.pm.resources=snapshot.modules.pm.resources.filter(rule=>rule.port!==40001);snapshot.modules.pm.revision='f'.repeat(64)
   await poll({id:task.request.id,status:'succeeded',message:'fixture applied'});await progress.filter({hasText:'流量统计规则和实例已删除。'}).waitFor()
   assert.equal(posts,1);page.off('request',countPosts)
 
@@ -470,7 +483,7 @@ try {
   await instances.getByRole('alert').filter({hasText:/核心或业务实例健康检查失败/}).waitFor();assert.equal(await page.getByText(/private binary path/).count(),0)
   const second=await api('/api/nodes',{name:'东京服务节点',public:false}),enrollment2=await api(`/api/management/${second.id}/enrollment`,{}),credential2='d'.repeat(64)
   await api('/api/management-agent/v1/enroll',{enrollment:enrollment2.enrollment,credential:credential2,boot_id:''})
-  const secondPoll=await context.request.post(base+'/api/management-agent/v1/poll',{data:{snapshot,result:null},headers:{Authorization:'Bearer '+credential2,'X-Node-Manager-Protocol':'1'}});assert(secondPoll.ok())
+  await poll(null,credential2)
   const third=await api('/api/nodes',{name:'未接入节点',public:false})
   await api(`/api/nodes/${second.id}`,{group:'日本'},'PUT')
   await api(`/api/nodes/${third.id}`,{group:'日本'},'PUT')
@@ -557,7 +570,7 @@ try {
   await fits();await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));await page.screenshot({path:'/tmp/node-manager-service-overview-mobile-dark.png',fullPage:true})
   await page.waitForTimeout(300);const idleReads=reads;await page.waitForTimeout(6200);assert.equal(reads,idleReads)
   assert.equal(await page.getByRole('dialog').count(),0);assert.deepEqual(errors,[]);assert.deepEqual(downloads,[])
-  console.log('PASS service browser: inline forms, kept drafts and modal confirmations; instance with PM and PM-first deletion; optional names; compact SB rows and share links; inline instance detail with copy; stale draft guards; independent node management; protocol tasks; core controls above instances; mobile layouts and idle reads')
+  console.log('PASS service browser: inline forms, kept drafts and modal confirmations; instance with PM and business-first deletion; optional names; compact SB rows and share links; inline instance detail with copy; stale draft guards; independent node management; protocol tasks; core controls above instances; mobile layouts and idle reads')
 } finally {
   if(browser)await browser.close()
   hub.kill('SIGTERM');if(hub.exitCode===null)await new Promise(resolve=>hub.once('exit',resolve))

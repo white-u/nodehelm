@@ -215,7 +215,7 @@ try {
   async function poll(result = null, lifecycleResult, identity = credential) {
     const response = await context.request.post(base + '/api/management-agent/v1/poll', {
       data: { snapshot, result, ...(lifecycleResult ? { lifecycle_result: lifecycleResult } : {}) },
-      headers: { Authorization: 'Bearer ' + identity, 'X-Node-Manager-Protocol': '1' },
+      headers: { Authorization: 'Bearer ' + identity, 'X-Node-Manager-Protocol': '1', 'X-Node-Manager-Linked-Delete': '1' },
     })
     assert(response.ok(), `agent poll: HTTP ${response.status()} ${await response.text()}`)
     return response.json()

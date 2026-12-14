@@ -179,7 +179,7 @@ class LocalUninstallTests(Fixture):
         self.state('pm', [10086])
         write(self.root / 'pending-result.json', {'id': 'owed to a hub'})
         self.uninstall()
-        self.assertEqual(self.calls, [('pm', 'delete', 10086), ('snell', 'delete', 10086),
+        self.assertEqual(self.calls, [('snell', 'delete', 10086), ('pm', 'delete', 10086),
                                       ('snell', 'core_uninstall', None), ('pm', 'core_uninstall', None)])
         self.stop.assert_called_once()
         self.assertFalse((self.root / 'pending-result.json').exists())

@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import assert from "node:assert/strict"
-import { requestObserved, serviceFeedbackClass, pmTrafficBars, editable, instancePayload, newPmDraft, newResource, pmBlocked, pmDraft, pmPayload, pmSummary, pmAlarmChange, pmWarnChange, ipThresholds, type PmPolicy, type RootSnapshot } from "./model.ts"
+import { realmTargets, requestObserved, serviceFeedbackClass, pmTrafficBars, editable, instancePayload, newPmDraft, newResource, pmBlocked, pmDraft, pmPayload, pmSummary, pmAlarmChange, pmWarnChange, ipThresholds, type PmPolicy, type RootSnapshot } from "./model.ts"
 
 const draft = newResource("snell", "example.com")
 assert.equal(draft.name, "")
@@ -111,3 +111,31 @@ assert.equal(requestObserved({ bound: true, lifecycle: { ...pausedJob, status: "
 assert.equal(requestObserved({ bound: true, lifecycle: { ...pausedJob, id: "other", attempt: 2 } }, resumeRequest), false)
 assert.equal(requestObserved({ bound: true, lifecycle: pausedJob }, { ...resumeRequest, attempt: undefined }), true)
 console.log("Lifecycle recovery distinguishes a queued resume from its prior attempt")
+
+const relayNodes = [{ id: 1, name: "入口" }, { id: 2, name: "落地" }]
+const landing = { name: "目标", host: "example.com", port: 8443, public_port: 443, psk: "hidden" }
+const running = { installed: true, blocked: false, revision: "a".repeat(64), runtime: { "8443": "active" }, resources: [landing] }
+const online = { bound: true, compatible: true, online: true, snapshot: running }
+const relayRecords = { 1: { loading: false, status: online }, 2: { loading: false, status: online } }
+const targets = realmTargets(relayNodes, relayRecords, 1, 12345)
+assert.deepEqual(targets.map(({ host, port }) => [host, port]), [["127.0.0.1", 8443], ["example.com", 443]])
+assert(!JSON.stringify(targets).includes("hidden"))
+assert.deepEqual(realmTargets(relayNodes, relayRecords, 1, 8443), [targets[1]])
+for (const status of [{ ...online, online: false }, { ...online, snapshot: { ...running, blocked: true } },
+  { ...online, snapshot: { ...running, runtime: { "8443": "inactive" } } },
+  ...["::1", "127.0.0.1", "localhost", "169.254.1.1", "0.0.0.0", "224.1.2.3", "127.1"].map(host => ({ ...online, snapshot: { ...running, resources: [{ ...landing, host }] } }))]) {
+  assert.deepEqual(realmTargets(relayNodes, { 2: { loading: false, status } }, 1, 12345), [])
+}
+function landingRecord(host: string, publicPort = 443) {
+  return { loading: false, status: { ...online, snapshot: { ...running, resources: [{ ...landing, host, public_port: publicPort }] } } }
+}
+for (const host of ["127.edge.example.com", "169.254.edge.example.com", "224.edge.example.com", "192.0.2.1"]) {
+  assert.deepEqual(realmTargets(relayNodes, { 2: landingRecord(host) }, 1, 12345).map(item => item.host), [host])
+}
+const sharedNodes = [...relayNodes, { id: 3, name: "备用落地" }, { id: 4, name: "另一端口" }]
+const sharedTargets = realmTargets(sharedNodes, {
+  ...relayRecords, 3: landingRecord("EXAMPLE.COM"), 4: landingRecord("example.com", 8443),
+}, 1, 12345)
+assert.deepEqual(sharedTargets.map(({ host, port }) => [host, port]), [["127.0.0.1", 8443], ["example.com", 443], ["example.com", 8443]])
+assert.equal(sharedTargets[1].label, "example.com:443 · 多个节点共用")
+assert.match(sharedTargets[2].label, /另一端口/)
