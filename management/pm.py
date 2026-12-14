@@ -16,7 +16,9 @@ import threading
 import time
 
 from controller import Controller
-from core_driver import atomic, command
+from core_driver import (PM_ACCESS_DEPENDENCY, PM_ACCESS_DROPIN, PM_ACCESS_UNIT,
+                         access_dropin_directory_owned, access_dropin_owned, access_unit_owned, atomic, command)
+from pm_access import Access, InvalidRanges, address_sets, owner_prefix
 import pm_geo
 from protocol import Rejected, Spec, fields, name, port, revision
 from storage import private_directory, read, remove, write
@@ -26,6 +28,20 @@ ROOT = pathlib.Path('/var/lib/node-manager/pm')
 SYSTEMD = pathlib.Path('/etc/systemd/system')
 SERVICE_NAME = 'node-manager-pm.service'
 TIMER_NAME = 'node-manager-pm.timer'
+ACCESS_NAME = PM_ACCESS_UNIT
+ACCESS_UNIT = """[Unit]
+Description=Node Manager business port access policy
+After=nftables.service
+Before=node-manager-pm.service node-manager-agent.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -B /opt/node-manager/pm.py access-boot
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target
+"""
 SERVICE_UNIT = """[Unit]
 Description=Node Manager port policy maintenance
 After=nftables.service
@@ -139,8 +155,8 @@ def resource(value):
 
 
 def configure(value):
-    fields(value, {'provinces'})
-    return {'provinces': pm_geo.provinces(value.get('provinces'))}
+    fields(value, {'access_provinces'})
+    return {'access_provinces': pm_geo.provinces(value.get('access_provinces'))}
 
 
 SPEC = Spec('pm', frozenset({'install', 'apply', 'delete', 'reset', 'configure', 'core_uninstall'}),
@@ -199,16 +215,16 @@ def address_order(value):
     return ip.version, ip
 
 
-def whitelisted(address, networks, province_match):
+def whitelisted(address, networks, legacy_match=None):
     ip = ipaddress.ip_address(address)
-    return any(ip in network for network in networks) or (province_match is not None and province_match(ip))
+    return any(ip in network for network in networks) or (legacy_match is not None and legacy_match(ip))
 
 
 def whitelist_networks(items):
     return tuple(ipaddress.ip_network(item, strict=False) for item in items)
 
 
-def watch(rules, output, previous, now, excluded=None, province_match=None):
+def watch(rules, output, previous, now, excluded=None, legacy_match=None):
     """Online addresses of every rule's port. An address counts only once seen
     in two consecutive minutes, so a port scan or a single short visit does not;
     `excluded` (blocked, or failed authentication) does not count at all.
@@ -228,7 +244,7 @@ def watch(rules, output, previous, now, excluded=None, province_match=None):
         before = before if isinstance(before, dict) else dict.fromkeys(before, now)
         seen = {ip: before.get(ip, now)
                 for ip in sorted(current.get(port, set()) - skipped, key=address_order)
-                if not whitelisted(ip, allowed, province_match)}
+                if not whitelisted(ip, allowed, legacy_match)}
         seen = dict(list(seen.items())[:IP_SEEN])
         online = [ip for ip in seen if ip in before]
         count = len(online)
@@ -334,7 +350,7 @@ def table_comment(table):
     """nft 1.0.6 (Debian 12) leaves table comments out of its JSON; its text output keeps them."""
     if 'comment' in table:
         return table['comment']
-    for line in nft('list', 'table', table['family'], table['name']).splitlines()[1:]:
+    for line in nft('-t', 'list', 'table', table['family'], table['name']).splitlines()[1:]:
         line = line.strip()
         if line.endswith('{') or line == '}':
             # Only the table's own lines come before its first chain or set.
@@ -408,12 +424,248 @@ class Driver:
         self.checkpoint = self.root / 'checkpoint.json'
         self.transition = self.root / 'nft-transition.json'
         self.ip_watch = self.root / 'ip-watch.json'
+        self.access_plan = self.root / 'access-plan.json'
         self.geo_refresh = None
         self.boot_id = pathlib.Path('/proc/sys/kernel/random/boot_id')
         self.owner = read(self.root / 'owner.json')
 
     def unit_files(self):
         return ((self.units / SERVICE_NAME, SERVICE_UNIT), (self.units / TIMER_NAME, TIMER_UNIT))
+
+    def business_inventory(self, prospective=None):
+        """Include confirmed and in-flight listeners, even without a PM meter."""
+        for name in ('snell', 'sb', 'fw'):
+            parent = self.root.parent
+            module_root = parent if name == 'snell' else parent / name
+            current = read(module_root / 'state.json', {})
+            journal = read(module_root / 'recovery.json', {})
+            states = current, journal.get('before', {}), journal.get('after', {})
+            items = [item for state in states for item in state.get('resources', ())]
+            if prospective is not None and prospective[0] == name:
+                items.append(prospective[1])
+            for item in items:
+                yield name, port(item['port']), item.get('protocol')
+
+    def business_ports(self, prospective=None):
+        ports = {tag: set() for tag in ('tcp4', 'tcp6', 'udp4', 'udp6')}
+        for name, listen, protocol in self.business_inventory(prospective):
+            ports['tcp4'].add(listen)
+            if name == 'fw':
+                ports['udp4'].add(listen)
+                continue
+            ports['tcp6'].add(listen)
+            if name == 'sb' and protocol == 'ss2022':
+                ports['udp4'].add(listen)
+                ports['udp6'].add(listen)
+        return ports
+
+    def access_dependencies(self, prospective=None):
+        return {self.units / f'node-manager-{name}-{listen}.service.d' / PM_ACCESS_DROPIN
+                for name, listen, _ in self.business_inventory(prospective)}
+
+    def owned_access_dropins(self):
+        owned = set()
+        for directory in self.units.glob('node-manager-*.service.d'):
+            if not re.fullmatch(r'node-manager-(snell|sb|fw)-[0-9]+\.service\.d', directory.name):
+                continue
+            path = directory / PM_ACCESS_DROPIN
+            if path.exists() or path.is_symlink():
+                if not access_dropin_owned(path):
+                    raise Rejected('无法确认业务服务的 PM 访问依赖文件归属', 'pm_access')
+                owned.add(path)
+        return owned
+
+    def access_dropins(self, active, prospective=None, *, reload=False):
+        expected = self.access_dependencies(prospective) if active else set()
+        owned = self.owned_access_dropins()
+        for path in sorted(expected - owned):
+            if path.parent.is_symlink():
+                raise Rejected('业务服务覆盖目录为符号链接，拒绝写入访问依赖', 'pm_access')
+            path.parent.mkdir(mode=0o755, exist_ok=True)
+            if not access_dropin_directory_owned(path.parent):
+                raise Rejected('无法确认业务服务覆盖目录归属', 'pm_access')
+            atomic(path, PM_ACCESS_DEPENDENCY.encode(), 0o644)
+        for path in sorted(owned - expected):
+            remove(path)
+            if not any(path.parent.iterdir()):
+                path.parent.rmdir()
+        if reload or expected != owned:
+            command('systemctl', 'daemon-reload')
+
+    def access_runtime(self):
+        return Access(nft, entries, table_comment)
+
+    def access_source(self):
+        signatures = []
+        for file in pm_geo.FILES.values():
+            info = (self.root / file).lstat()
+            signatures.append([info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns])
+        return signatures
+
+    def compile_access(self, selected):
+        try:
+            source = self.access_source()
+            ranges = pm_geo.access_ranges(self.root, selected)
+            if self.access_source() != source:
+                raise Rejected('归属库正在更新，请稍后重试', 'pm_geo_unavailable')
+        except OSError as error:
+            raise Rejected('归属库尚未就绪', 'pm_geo_unavailable') from error
+        if not any(ranges.values()):
+            raise Rejected('归属库没有所选省份的地址范围', 'pm_geo_unavailable')
+        return {'provinces': selected, 'source': source, 'ranges': ranges}
+
+    def prepare_access_data(self):
+        # Download before the PM writer lock so existing policy and accounting
+        # continue to run while preparing the first province selection.
+        if not pm_geo.ready(self.root):
+            pm_geo.refresh(self.root)
+        if not pm_geo.ready(self.root):
+            raise Rejected('归属库尚未就绪', 'pm_geo_unavailable')
+
+    def saved_access(self, state):
+        selected = state.get('access_provinces')
+        if not selected:
+            return None
+        plan = read(self.access_plan, {})
+        if not isinstance(plan, dict) or plan.get('provinces') != selected or 'source' not in plan:
+            raise Rejected('已确认的省级访问规则文件不可用', 'pm_access')
+        address_sets(plan)
+        return plan
+
+    def access_unit_exists(self):
+        path = self.units / ACCESS_NAME
+        present = path.exists()
+        if path.is_symlink() or (present and not access_unit_owned(path, ACCESS_UNIT)):
+            raise Rejected('PM 访问规则启动单元已被外部修改', 'pm_access')
+        info = self.unit_info(ACCESS_NAME)
+        expected = ('loaded', str(path)) if present else ('not-found', '')
+        if info['DropInPaths'] or (info['LoadState'], info['FragmentPath']) != expected:
+            raise Rejected('PM 访问规则启动单元的归属无法核实', 'pm_access')
+        return present
+
+    def ensure_access_boot(self):
+        if not self.access_unit_exists():
+            atomic(self.units / ACCESS_NAME, ACCESS_UNIT.encode(), 0o644)
+            command('systemctl', 'daemon-reload')
+            self.access_unit_exists()
+        command('systemctl', 'enable', ACCESS_NAME)
+
+    def set_access(self, plan, *, remove_unit=False, keep_dependencies=False):
+        if plan is not None:
+            self.ensure_access_boot()
+        unit = self.units / ACCESS_NAME
+        self.access_runtime().sync(self.owner, plan, self.business_ports())
+        if plan is not None:
+            if read(self.access_plan) != plan:
+                write(self.access_plan, plan)
+            command('systemctl', 'start', ACCESS_NAME)
+            self.access_dropins(True)
+        else:
+            if not keep_dependencies:
+                self.access_dropins(False)
+            remove(self.access_plan)
+            if remove_unit and (unit.exists() or unit.is_symlink()) and self.access_unit_exists():
+                command('systemctl', 'disable', '--now', ACCESS_NAME)
+                remove(unit)
+                command('systemctl', 'daemon-reload')
+
+    def sync_access(self, state, prospective=None, *, refresh=False):
+        selected = state.get('access_provinces')
+        if not selected:
+            return
+        try:
+            plan = self.saved_access(state)
+        except (OSError, ValueError) as error:
+            # A missing policy file after an unexpected local failure must not
+            # open the managed ports. Maintain an empty allow set until fixed.
+            self.fail_closed_access(self.business_ports(prospective), error)
+        if refresh:
+            try:
+                if plan['source'] != self.access_source():
+                    plan = self.compile_access(selected)
+            except (OSError, Rejected) as error:
+                print(f'PM 访问归属更新失败，保留原规则：{error}', file=sys.stderr, flush=True)
+        self.sync_access_rules(plan, self.business_ports(prospective))
+        if not refresh:
+            self.access_dropins(True, prospective)
+        if refresh and read(self.access_plan) != plan:
+            write(self.access_plan, plan)
+
+    def fail_closed_access(self, ports, error):
+        self.access_runtime().sync(read(self.root / 'owner.json'), {'ranges': {'v4': [], 'v6': []}}, ports)
+        raise Rejected('省级访问规则文件不可用，已拒绝受管端口的外部连接', 'pm_access') from error
+
+    def sync_access_rules(self, plan, ports):
+        try:
+            self.access_runtime().sync(read(self.root / 'owner.json'), plan, ports)
+        except InvalidRanges as error:
+            self.fail_closed_access(ports, error)
+
+    @contextmanager
+    def protect_business(self, prospective=None):
+        # Serialize reservation with PM maintenance so it cannot drop a port
+        # between reservation and the business controller committing it.
+        if not read(self.root / 'state.json', {}).get('access_provinces'):
+            yield None
+            return
+        with (self.root / 'write.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if (self.root / 'recovery.json').exists():
+                raise Rejected('PM 有未完成的操作，请先恢复', 'pm_access')
+            state = read(self.root / 'state.json', {})
+            self.sync_access(state)
+
+            def reserve():
+                self.sync_access(state, prospective)
+
+            try:
+                # Only reserve after the business driver confirms the port is
+                # available or already owned by that instance.
+                yield reserve if prospective is not None and state.get('access_provinces') else None
+            finally:
+                try:
+                    self.sync_access(state)
+                except (OSError, ValueError) as error:
+                    print(f'PM 受管端口访问规则待重新核实：{error}', file=sys.stderr, flush=True)
+
+    def access_boot(self):
+        with (self.root / 'write.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                writable = True
+            except BlockingIOError:
+                # systemd may start this dependency while a transaction holds
+                # the lock and waits for the business service. In that case
+                # use only the already-confirmed live policy; never wait back.
+                writable = False
+            journal = read(self.root / 'recovery.json', {})
+            state = read(self.root / 'state.json', {})
+            prepared = journal.get('phase') == 'prepared' and 'access_before' in journal['backup']
+            if writable and not prepared:
+                self.sync_access(state)
+                return
+            plan = journal['backup']['access_before'] if prepared else self.saved_access(state)
+            ports = self.business_ports()
+            if writable:
+                self.sync_access_rules(plan, ports)
+                if plan is not None:
+                    if read(self.access_plan) != plan:
+                        write(self.access_plan, plan)
+                    self.access_dropins(True)
+            else:
+                # The controller can be starting the boot dependency after a
+                # new plan was already installed but before it commits state.
+                owner = read(self.root / 'owner.json')
+                after = journal['after'].get('access_provinces') if prepared else None
+                if plan is None and not after:
+                    return
+                access = self.access_runtime()
+                if plan is not None and access.ready(owner, plan, ports):
+                    return
+                candidate = read(self.access_plan) if after else None
+                if isinstance(candidate, dict) and candidate.get('provinces') == after and access.ready(owner, candidate, ports):
+                    return
+                raise Rejected('受管端口的省级访问规则尚未应用，拒绝启动服务', 'pm_access')
 
     def inspect(self):
         tables = {(row['table'].get('family'), row['table'].get('name'))
@@ -591,16 +843,42 @@ class Driver:
             if self.inspect() or read(self.checkpoint) or read(self.transition):
                 raise Rejected('检测到已有 PM 状态，已拒绝接管', 'pm_conflict')
             return {'installed': False}
-        saved = self.verify(before, {})
+        if action == 'configure':
+            if self.transition.exists():
+                raise Rejected('计量事务待恢复，请先核实 PM 状态', 'pm_drift')
+            owner_prefix(self.owner)
+            self.access_runtime().inspect(self.owner)
+            after.pop('provinces', None)
+            if not after['access_provinces']:
+                after.pop('access_provinces')
+            backup = {'kind': 'access'}
+        else:
+            saved = self.verify(before, {})
+            backup = {'installed': True, 'state': before, 'checkpoint': saved,
+                      'uninstall': action == 'core_uninstall',
+                      'reset_port': str(payload['port']) if action == 'reset' else None}
         if action == 'core_uninstall':
             if before['resources'] or saved['plan']:
                 raise Rejected('请先删除所有受管 PM 规则', 'core_in_use')
+            if before.get('access_provinces') and any(self.business_ports().values()):
+                raise Rejected('请先明确关闭省级访问白名单，再卸载端口流量统计', 'pm_access')
+            after.pop('access_provinces', None)
             after.pop('provinces', None)
-        elif action == 'configure' and not after['provinces']:
-            after.pop('provinces')
-        return {'installed': True, 'state': before, 'checkpoint': saved,
-                'uninstall': action == 'core_uninstall',
-                'reset_port': str(payload['port']) if action == 'reset' else None}
+        if action in ('configure', 'core_uninstall'):
+            unit = self.units / ACCESS_NAME
+            prior_unit = unit.exists() or unit.is_symlink()
+            if prior_unit or action == 'configure':
+                self.access_unit_exists()
+            self.owned_access_dropins()
+            try:
+                prior_access = self.saved_access(before)
+            except (OSError, ValueError):
+                # A replacement or explicit disable can repair this state;
+                # rollback remains closed if the old allow ranges were lost.
+                prior_access = {'provinces': before['access_provinces'], 'source': None,
+                                'ranges': {'v4': [], 'v6': []}}
+            backup.update(access_before=prior_access, access_unit_before=prior_unit)
+        return backup
 
     def apply(self, action, before, after, payload):
         if action == 'install':
@@ -615,16 +893,35 @@ class Driver:
             command('systemctl', 'enable', '--now', TIMER_NAME)
             return
         if action == 'core_uninstall':
+            self.set_access(None, remove_unit=True)
             self.restore({'installed': False})
             return
         if action == 'configure':
-            return  # The next IP sample uses the committed list. Metering is unchanged.
+            selected = after.get('access_provinces')
+            if selected:
+                self.set_access(self.compile_access(selected))
+            else:
+                self.set_access(None, keep_dependencies=True)
+            return
         port = payload['port']
         old = next((rule for rule in before['resources'] if rule['port'] == port), None)
         new_period = action == 'apply' and old and old['reset_day'] != payload['reset_day']
         self.reconcile(after, port if action == 'reset' else None, str(port) if new_period else None)
 
-    def verify(self, state, _payload):
+    def access_ready(self, state):
+        plan = self.saved_access(state)
+        if plan is not None:
+            if (plan['source'] is None or not self.access_unit_exists()
+                    or command('systemctl', 'is-enabled', '--quiet', ACCESS_NAME, check=False).returncode
+                    or not all(access_dropin_owned(path) for path in self.access_dependencies())):
+                return False
+        return self.access_runtime().ready(self.owner, plan, self.business_ports())
+
+    def verify(self, state, payload):
+        if payload and 'access_provinces' in payload:
+            if not self.access_ready(state):
+                raise Rejected('无法核实省级访问规则', 'pm_access')
+            return
         if not state['installed']:
             if self.inspect() or self.blocked() is not None or read(self.checkpoint) or read(self.transition):
                 raise Rejected('PM 规则表、阻断表或检查点仍然存在', 'pm_conflict')
@@ -663,11 +960,16 @@ class Driver:
         except OSError:
             return False
 
-    def recover_committed(self, state):
+    def recover_committed(self, state, backup):
+        if backup.get('kind') == 'access':
+            self.sync_access(state)
+            self.verify(state, {'access_provinces': state.get('access_provinces', [])})
+            return
         checkpoint = read(self.checkpoint)
         if checkpoint and checkpoint['boot'] != self.boot_id.read_text().strip() and not self.inspect():
             self.reconcile(state)
         self.verify(state, {})
+        self.sync_access(state)
 
     @staticmethod
     def timer_active(states=None):
@@ -680,6 +982,10 @@ class Driver:
                    for action in ('is-active', 'is-enabled'))
 
     def restore(self, backup):
+        if 'access_before' in backup:
+            self.set_access(backup['access_before'], remove_unit=not backup['access_unit_before'])
+            if backup.get('kind') == 'access':
+                return
         live = self.inspect()
         saved = self.settle(live)
         if not backup['installed']:
@@ -888,12 +1194,16 @@ class Driver:
             state = read(self.root / 'state.json')
             if state and state['installed']:
                 try:
+                    self.sync_access(state, refresh=True)
+                except (OSError, ValueError) as error:
+                    print(f'PM 省级访问白名单检查失败：{error}', file=sys.stderr, flush=True)
+                try:
                     self.reconcile(state)
                 finally:
                     self.watch_ips(state)
 
     def upkeep(self, state):
-        if (state['installed'] and state.get('provinces')
+        if (state['installed'] and (state.get('access_provinces') or state.get('provinces'))
                 and (self.geo_refresh is None or not self.geo_refresh.is_alive())):
             # Neither the Hub poller nor the PM timer waits for network I/O.
             self.geo_refresh = threading.Thread(target=pm_geo.refresh, args=(self.root,), daemon=True,
@@ -952,16 +1262,18 @@ class Driver:
             excluded.setdefault(port, set()).add(ip)
         blocking = {str(rule['port']): whitelist_networks(rule['ip_limit']['whitelist'])
                     for rule in rules if rule.get('ip_limit', {}).get('block')}
-        selected = frozenset(state.get('provinces', ()))
+        # The earlier release counted selected provinces differently. Preserve
+        # that old policy only until the operator saves the new access policy.
+        legacy = frozenset(state.get('provinces', ()))
         with ExitStack() as stack:
-            databases = stack.enter_context(pm_geo.load(self.root)) if selected else {}
+            databases = stack.enter_context(pm_geo.load(self.root)) if legacy else {}
 
             @lru_cache(maxsize=IP_SEEN)
-            def province_match(ip):
+            def legacy_match(ip):
                 database = databases.get(ip.version)
-                return database is not None and database.province(ip) in selected
+                return database is not None and database.province(ip) in legacy
 
-            match = province_match if databases else None
+            match = legacy_match if databases else None
             ports = watch(rules, output, previous, now, excluded, match)
             drop = {(ip, port) for ip, port in current or ()
                     if port not in blocking or whitelisted(ip, blocking[port], match)}
@@ -984,15 +1296,39 @@ class Driver:
 
 
 class PMController(Controller):
+    def _commit(self, journal, receipt, message):
+        after = journal['after']
+        backup = journal.get('backup', {})
+        if after['installed'] and not after.get('access_provinces') and 'access_before' in backup:
+            # Keep the boot dependencies until a disable is durable. A reboot
+            # during a prepared operation can still restore the previous ACL.
+            try:
+                # A previous reload may have failed after all files were removed.
+                self.driver.access_dropins(False, reload=backup['access_before'] is not None)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                write(self.root / 'last-error.json', {'id': journal['id'], 'stage': 'commit', 'reason': str(error)})
+                return {'id': journal['id'], 'status': 'recovery_failed',
+                        'message': '访问限制已关闭，启动依赖清理待恢复，请在 VPS 运行 sudo nodehelm'}
+        return super()._commit(journal, receipt, message)
+
     def snapshot(self):
         with (self.root / 'write.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
             state = read(self.state, {'installed': False, 'resources': []})
             drift, usage = self.driver.status(state)
-            provinces = state.get('provinces', [])
+            provinces = state.get('access_provinces', [])
+            access_status = {}
+            if (drift and state['installed'] and not self.journal.exists()
+                    and not self.driver.transition.exists() and self.driver.owner):
+                access_status['access_only'] = True
+            if provinces:
+                try:
+                    healthy = self.driver.access_ready(state)
+                except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+                    healthy = False
+                access_status['access_ready'] = healthy
             return {**state, 'revision': revision(state), 'blocked': self.journal.exists() or drift,
-                    'usage': usage, 'provinces': provinces,
-                    **({'province_data_ready': pm_geo.ready(self.root)} if provinces else {}),
+                    'usage': usage, 'access_provinces': provinces, **access_status,
                     'core': {'version': None, 'sha256': None, 'previous_version': None, 'candidates': []}}
 
 
@@ -1013,6 +1349,8 @@ if __name__ == '__main__':
         elif sys.argv[1:] == ['repair', '--confirm-checkpoint-loss']:
             Driver().repair_missing()
             print('PM 表已从最近一次持久检查点恢复；检查点之后的用量可能丢失。')
+        elif sys.argv[1:] == ['access-boot']:
+            Driver().access_boot()
         elif len(sys.argv) == 1:
             Driver().maintain()
         else:

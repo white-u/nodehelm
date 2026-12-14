@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Optional outbound-only manager. Root authority is deliberately separate from monitor-agent."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import functools
 import hashlib
 import http.client
@@ -114,17 +114,23 @@ def confirm_connection(binding):
             write(ROOT / 'connection-confirmed.json', confirmation)
 
 
-def execute_task(controller, task):
+def execute_task(controller, task, *, before_apply=None):
     req = task['request']
     # A completed receipt wins over transport expiry: only a new request expires.
     receipt = read(controller.receipts / (req['id'] + '.json')) if isinstance(req.get('id'), str) and len(req['id']) == 32 and all(c in '0123456789abcdef' for c in req['id']) else None
     if receipt is None and not controller.journal.exists() and task['expires'] <= time.time():
         return {'id': req['id'], 'status': 'expired', 'message': '操作已过期，未执行'}
     try:
-        return controller.execute(req)
+        return controller.execute(req, before_apply=before_apply) if before_apply is not None else controller.execute(req)
     except Rejected as error:
         write(controller.root / 'last-error.json', {'id': req.get('id', ''), 'stage': 'prepare', 'reason': str(error)})
         return {'id': req.get('id', ''), 'status': 'rejected', 'code': error.code, 'message': '请求被拒绝，请刷新并检查本机配置'}
+
+
+def business_access(controllers, prospective=None):
+    pm = controllers.get('pm')
+    protect = getattr(pm.driver, 'protect_business', None) if pm is not None else None
+    return protect(prospective) if protect is not None else nullcontext()
 
 
 def execute_module_task(controllers, task):
@@ -164,7 +170,18 @@ def execute_module_task(controllers, task):
                            for r in state['resources']}
             if any(rule['port'] not in other_ports for rule in related.get('pm', {}).get('resources', [])):
                 return reject_module(controller, req, 'pm_dependency', '存在无法关联到其他业务的 PM 规则，请先核实')
-    return execute_task(controllers[name], task)
+    try:
+        if name == 'pm':
+            if action == 'configure' and req['payload']['access_provinces']:
+                controller.driver.prepare_access_data()
+            return execute_task(controller, task)
+        if action not in ('apply', 'delete'):
+            return execute_task(controller, task)
+        prospective = (name, req['payload']) if action == 'apply' else None
+        with business_access(controllers, prospective) as reserve:
+            return execute_task(controller, task, before_apply=reserve)
+    except Rejected as error:
+        return reject_module(controller, req, error.code, str(error))
 
 
 def reject_module(controller, req, code, message):
@@ -398,7 +415,8 @@ def run_action(action, args=None):
                 if module == 'pm':
                     current.refresh()
                 else:
-                    current.refresh(rollback=rollback)
+                    with business_access(controllers):
+                        current.refresh(rollback=rollback)
             rollback.pop_all()
         # An upgrade runs the old installer, which reaches the new code only here.
         from install import place_command
@@ -407,19 +425,21 @@ def run_action(action, args=None):
         except (OSError, ValueError) as error:
             print(f'未安装 nodehelm 命令：{error}', file=sys.stderr)
         return
-    def snapshot(*, include_provinces=False):
+    def snapshot(*, include_access=False):
         state = controller.snapshot()
         state['modules'] = {name:c.snapshot() for name,c in controllers.items() if name != 'snell'}
-        if not include_provinces:
+        pm_state = state['modules'].get('pm', {})
+        if state['blocked'] or any(m['blocked'] for name, m in state['modules'].items() if name != 'pm'):
+            pm_state.pop('access_only', None)
+        if not include_access:
             # Older Hubs strictly validate snapshots. The independent cleanup
             # worker also uses this baseline shape across Hub rollbacks.
-            pm_state = state['modules'].get('pm', {})
-            for key in ('provinces', 'province_data_ready'):
+            for key in ('access_only', 'provinces', 'province_data_ready', 'access_provinces', 'access_ready'):
                 pm_state.pop(key, None)
         state['blocked'] = state['blocked'] or any(v['blocked'] for v in state['modules'].values())
         return state
     if action == 'status':
-        state = snapshot(include_provinces=True)
+        state = snapshot(include_access=True)
         for current in [state, *state['modules'].values()]:
             for item in current['resources']:
                 for key in ('psk', 'uuid', 'private_key'): item.pop(key, None)
@@ -441,7 +461,8 @@ def run_action(action, args=None):
             pending = [c for c in controllers.values() if c.journal.exists()]
             if len(pending) != 1 or owner not in pending or read(owner.journal).get('id') != current['id']:
                 raise Rejected('恢复事务不属于当前生命周期步骤，请保留现场')
-            result = owner.recover()
+            with business_access(controllers) if owner is not pm else nullcontext():
+                result = owner.recover()
             if result['status'] == 'succeeded':
                 lifecycle_job.update(index=lifecycle_job['index'] + 1, current=None)
             lifecycle_job.update(status='paused', message='lifecycle_recovery')
@@ -457,7 +478,9 @@ def run_action(action, args=None):
         command('systemctl', 'stop', 'node-manager-agent.service')
         pending = [c for c in controllers.values() if c.journal.exists()]
         if len(pending) > 1: raise Rejected('多个模块有未恢复操作，请保留现场检查')
-        result = (pending[0] if pending else controller).recover()
+        owner = pending[0] if pending else controller
+        with business_access(controllers) if owner is not pm else nullcontext():
+            result = owner.recover()
         if result.get('id'):
             write(receipt_path, result)
         print(json.dumps(result, ensure_ascii=False))
@@ -479,7 +502,7 @@ def run_action(action, args=None):
     lifecycle = Lifecycle(controllers, execute_module_task, snapshot, binding, ROOT)
     # Never automatically erase an unresolved journal on boot.
     upkept = 0
-    province_snapshots = False
+    access_snapshots = False
     while True:
         executed = False
         if time.monotonic() - upkept >= 60 and not lifecycle.active():
@@ -488,19 +511,20 @@ def run_action(action, args=None):
             for name, current in controllers.items():
                 if not hasattr(current.driver, 'upkeep'): continue
                 try:
-                    current.upkeep()
+                    with business_access(controllers) if name != 'pm' else nullcontext():
+                        current.upkeep()
                 # Outside the poll's own handler: nothing here may stop the poller.
                 except (OSError, Rejected, subprocess.TimeoutExpired, KeyError, ValueError) as error:
                     print(f'{name} 定时检查失败：{error}', file=sys.stderr, flush=True)
         try:
             receipt_path = ROOT / 'pending-result.json'
             pending = read(receipt_path)
-            payload = {'snapshot': snapshot(include_provinces=province_snapshots), 'result': pending}
+            payload = {'snapshot': snapshot(include_access=access_snapshots), 'result': pending}
             lifecycle_result = lifecycle.receipt()
             if lifecycle_result:
                 payload['lifecycle_result'] = lifecycle_result
             reply = exchange(binding, 'poll', payload)
-            province_snapshots = reply.get('pm_provinces_supported') is True
+            access_snapshots = reply.get('pm_access_supported') is True
             lifecycle.acknowledge(reply.get('lifecycle_ack'))
             confirm_connection(binding)
             if receipt_path.exists():
@@ -515,11 +539,11 @@ def run_action(action, args=None):
                 # The Hub sends a failed recovery again until it is resolved on the node.
                 executed = result['status'] != 'recovery_failed'
         except urllib.error.HTTPError as error:
-            if (error.code == 422 and province_snapshots
-                    and (not error.headers or error.headers.get('X-Node-Manager-Pm-Provinces') != '1')):
+            if (error.code == 422 and access_snapshots
+                    and (not error.headers or error.headers.get('X-Node-Manager-Pm-Access') != '1')):
                 # A Hub rolled back in place may have rejected the extended
                 # snapshot. Retry in baseline format with the same pending receipt.
-                province_snapshots = False
+                access_snapshots = False
                 error.close()
                 continue
             if error.code == 409:

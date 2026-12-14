@@ -258,7 +258,14 @@ pub(super) async fn start(
         }
         enabled_for_start(&tx)?;
         guard(&tx, node)?;
-        ready(&tx, &bytes, node, &input.revisions, false)?;
+        let state = ready(&tx, &bytes, node, &input.revisions, false)?;
+        if input.scope == "pm"
+            && module_state(&state, "pm")["access_provinces"]
+                .as_array()
+                .is_some_and(|provinces| !provinces.is_empty())
+        {
+            refuse!("请先关闭省级访问白名单，再单独卸载端口流量统计");
+        }
         tx.execute("INSERT INTO managed_lifecycle(id,node,scope,revisions,request_hash,status,stage,message,attempt,created,updated)
             VALUES(?1,?2,?3,?4,?5,'running','preflight','正在核实此节点的卸载范围',1,?6,?6)",
             params![input.id,node,input.scope,revisions,request_hash,now()])?;

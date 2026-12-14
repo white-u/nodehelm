@@ -212,6 +212,7 @@ pub(super) const FILES: &[(&str, &str)] = &[
     ("sb.py", include_str!("../../management/sb.py")),
     ("fw.py", include_str!("../../management/fw.py")),
     ("pm.py", include_str!("../../management/pm.py")),
+    ("pm_access.py", include_str!("../../management/pm_access.py")),
     ("pm_geo.py", include_str!("../../management/pm_geo.py")),
     ("menu.py", include_str!("../../management/menu.py")),
     ("core_assets.json", include_str!("../../management/core_assets.json")),

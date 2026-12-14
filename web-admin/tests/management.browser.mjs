@@ -287,23 +287,61 @@ try {
   const configureProvinces=provinceWhitelist.getByRole('button',{name:'设置省级白名单',exact:true})
   await provinceWhitelist.getByText('升级节点管理组件后可设置。',{exact:true}).waitFor()
   assert.equal(await configureProvinces.count(),0)
-  snapshot.modules.pm.provinces=[];await poll();await refresh()
+  snapshot.modules.pm.provinces=['广东省'];snapshot.modules.pm.access_provinces=[]
+  await poll();await refresh()
+  await provinceWhitelist.getByText('连接限制未启用',{exact:true}).waitFor()
+  await provinceWhitelist.getByText('旧版省份选择（待确认启用） · 广东省',{exact:true}).waitFor()
   await configureProvinces.click()
   const saveProvinces=provinceEditor.getByRole('button',{name:'保存白名单',exact:true})
-  assert(await saveProvinces.isDisabled(),'an unchanged whitelist cannot be submitted')
+  assert(await provinceEditor.getByRole('checkbox',{name:'广东省',exact:true}).isChecked(),'saved settings can be reused only after a decision')
+  await saveProvinces.click()
+  assert.match(await decision().textContent(),/归属未知的来源将被拒绝/)
+  await accept('取消操作')
+  assert.equal((await poll()).task,null,'cancelling the confirmation does not enable access control')
+  await provinceEditor.getByRole('button',{name:'清空选择',exact:true}).click()
+  task=await submit(provinceEditor.getByRole('button',{name:'清除旧版选择',exact:true}))
+  assert.deepEqual(task.request.payload,{access_provinces:[]},'the saved suggestion can be removed without enabling access control')
+  delete snapshot.modules.pm.provinces
+  snapshot.modules.pm.revision='aa'.repeat(32)
+  await finish(task);await provinceEditor.waitFor({state:'detached'})
+  await provinceWhitelist.getByText('连接限制未启用',{exact:true}).waitFor()
+
+  await configureProvinces.click()
+  assert(await saveProvinces.isDisabled(),'an empty, unchanged allowlist cannot be submitted')
   await provinceEditor.getByRole('checkbox',{name:'北京市',exact:true}).check()
   await provinceEditor.getByRole('checkbox',{name:'广东省',exact:true}).check()
   task=await submit(saveProvinces)
   assert.equal(task.request.module,'pm');assert.equal(task.request.action,'configure')
   assert.equal(task.request.revision,snapshot.modules.pm.revision)
-  assert.deepEqual(task.request.payload,{provinces:['北京市','广东省']})
-  snapshot.modules.pm.provinces=task.request.payload.provinces;snapshot.modules.pm.revision='ab'.repeat(32)
-  snapshot.modules.pm.province_data_ready=false
+  assert.deepEqual(task.request.payload,{access_provinces:['北京市','广东省']})
+  snapshot.modules.pm.access_provinces=['北京市','广东省'];snapshot.modules.pm.revision='ab'.repeat(32)
+  snapshot.modules.pm.access_ready=false
+  snapshot.blocked=true;snapshot.modules.pm.blocked=true
   await finish(task);await provinceEditor.waitFor({state:'detached'})
   await provinceWhitelist.getByText('北京市、广东省',{exact:true}).waitFor()
-  await provinceWhitelist.getByText('归属数据尚未就绪，请稍后刷新此节点。',{exact:true}).waitFor()
-  snapshot.modules.pm.province_data_ready=true;await poll();await refresh()
-  await provinceWhitelist.getByText('归属数据尚未就绪，请稍后刷新此节点。',{exact:true}).waitFor({state:'detached'})
+  await provinceWhitelist.getByText('连接限制生效状态待确认，请刷新此节点。',{exact:true}).waitFor()
+  assert(await configureProvinces.isDisabled(),'a generic blocked state locks the access editor too')
+  snapshot.modules.pm.access_only=true
+  await poll();await refresh()
+  await provinceWhitelist.getByText('连接限制未通过检查，可按当前设置重试。',{exact:true}).waitFor()
+  assert(await instances.getByRole('button',{name:'新增流量统计规则',exact:true}).isDisabled(),'metering writes stay locked during the configure-only exception')
+  await configureProvinces.click()
+  task=await submit(provinceEditor.getByRole('button',{name:'重试应用',exact:true}))
+  assert.deepEqual(task.request.payload,{access_provinces:['北京市','广东省']},'the current configuration can be applied again unchanged')
+  snapshot.modules.pm.access_ready=true;await finish(task);await provinceEditor.waitFor({state:'detached'})
+  delete snapshot.modules.pm.access_only
+  snapshot.blocked=false;snapshot.modules.pm.blocked=false
+  await poll();await refresh()
+  await provinceWhitelist.getByText('连接限制生效状态待确认，请刷新此节点。',{exact:true}).waitFor({state:'detached'})
+  await configureProvinces.click()
+  assert(await saveProvinces.isDisabled(),'an unchanged whitelist cannot be submitted')
+  await provinceEditor.getByRole('button',{name:'清空选择',exact:true}).click()
+  task=await submit(provinceEditor.getByRole('button',{name:'关闭白名单',exact:true}))
+  assert.deepEqual(task.request.payload,{access_provinces:[]})
+  snapshot.modules.pm.access_provinces=[];snapshot.modules.pm.revision='ac'.repeat(32)
+  delete snapshot.modules.pm.access_ready
+  await finish(task);await provinceEditor.waitFor({state:'detached'})
+  await provinceWhitelist.getByText('连接限制未启用',{exact:true}).waitFor()
 
   await instances.getByRole('button',{name:'新增流量统计规则',exact:true}).click();await pmEditor.getByLabel('业务端口',{exact:true}).selectOption('23456');assert.equal(await page.locator('[data-testid^="pm-rule-"] [data-testid="pm-policy-editor"]').count(),0,'a new rule opens under its button')
   // A new rule warns at 3, alarms at 5 and blocks from the 6th.
@@ -331,7 +369,7 @@ try {
   const legacyWhitelist=['203.0.113.9','2001:db8::/64']
   snapshot.modules.pm.resources[0].ip_limit={max_ips:3,cooldown_min:30,whitelist:legacyWhitelist}
   snapshot.modules.pm.revision='cd'.repeat(32);await poll();await refresh()
-  await instances.getByText('旧版端口白名单',{exact:true}).waitFor()
+  await instances.getByText('旧版端口统计白名单',{exact:true}).waitFor()
   await instances.getByText(legacyWhitelist.join(', '),{exact:true}).waitFor()
   await instances.getByRole('button',{name:'编辑',exact:true}).click()
   await pmEditor.getByLabel('告警：在线 IP 超过（0 关闭）',{exact:true}).fill('2')

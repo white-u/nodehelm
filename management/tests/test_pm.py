@@ -8,8 +8,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from agent import execute_module_task
+from agent import execute_module_task, execute_task
 from controller import Controller
+from core_driver import access_dropin_owned
 from modules import SPECS
 from protocol import Rejected, revision
 import pm
@@ -49,61 +50,211 @@ def limited(max_ips=1, cooldown_min=30, whitelist=()):
 
 
 class PmIpTests(unittest.TestCase):
-    def test_province_configuration_is_node_wide_and_revision_checked(self):
+    def test_access_configuration_migrates_only_after_explicit_save(self):
         with tempfile.TemporaryDirectory() as directory:
-            driver = Driver(directory)
-            controller = pm.PMController(directory, driver, SPECS['pm'])
-            before = {'installed': True, 'resources': [limited(whitelist=['203.0.113.9']), policy(port=34567)]}
+            root = pathlib.Path(directory)
+            driver = Driver(root / 'pm', root / 'units')
+            controller = pm.PMController(driver.root, driver, SPECS['pm'])
+            before = {'installed': True, 'provinces': ['浙江省'],
+                      'resources': [limited(whitelist=['203.0.113.9']), policy(port=34567)]}
+            compiled = {'provinces': ['广东省'], 'source': [1], 'ranges': {'v4': ['203.0.113.0/24'], 'v6': []}}
             write(controller.state, before)
             request = dict(id='a' * 32, module='pm', action='configure', revision=revision(before),
-                           payload={'provinces': ['广东省', '北京市']})
-            with patch.object(driver, 'verify', return_value={}), patch.object(driver, 'reconcile') as reconcile:
+                           payload={'access_provinces': ['广东省']})
+            driver.owner = 'node-manager/pm/' + 'a' * 32
+            with patch.object(driver, 'access_runtime'), patch.object(driver, 'reconcile') as reconcile, \
+                    patch.object(driver, 'access_ready', return_value=True), patch('pm.command'), patch.object(driver, 'access_unit_exists', return_value=False), \
+                    patch.object(driver, 'compile_access', return_value=compiled), patch.object(driver, 'set_access') as apply:
                 result = controller.execute(request)
                 reconcile.assert_not_called()
-            state = read(controller.state)
-            self.assertEqual(result['status'], 'succeeded')
-            self.assertEqual(state['resources'], before['resources'])
-            self.assertEqual(state['provinces'], sorted(request['payload']['provinces']))
-            self.assertEqual(controller.execute(request), result)
-            clear = {**request, 'id': 'b' * 32, 'payload': {'provinces': []}}
-            with self.assertRaisesRegex(Rejected, '配置已变化'):
-                controller.execute(clear)
-            with patch.object(driver, 'verify', return_value={}):
+                apply.assert_called_once_with(compiled)
+                state = read(controller.state)
+                self.assertEqual(result['status'], 'succeeded')
+                self.assertEqual(state['resources'], before['resources'])
+                self.assertNotIn('provinces', state)
+                self.assertEqual(state['access_provinces'], request['payload']['access_provinces'])
+                self.assertEqual(controller.execute(request), result)
+                clear = {**request, 'id': 'b' * 32, 'payload': {'access_provinces': []}}
+                with self.assertRaisesRegex(Rejected, '配置已变化'):
+                    controller.execute(clear)
+                write(driver.access_plan, compiled)
                 controller.execute({**clear, 'revision': revision(state)})
-            self.assertNotIn('provinces', read(controller.state))
+                apply.assert_called_with(None, keep_dependencies=True)
+                self.assertNotIn('access_provinces', read(controller.state))
 
-    def test_one_province_list_exempts_both_ports_and_releases_existing_blocks(self):
-        output = SS + SS.replace(':23456', ':34567')
-        first = blocking(whitelist=['203.0.113.1'])
-        second = blocking() | {'port': 34567}
-        state = {'installed': True, 'resources': [first, second], 'provinces': ['广东省']}
-        ipv4 = Mock(province=lambda ip: '广东省' if str(ip) == '203.0.113.2' else None)
-        ipv6 = Mock(province=lambda ip: '广东省' if str(ip) == '2001:db8::2' else None)
-        blocked = {('203.0.113.2', '23456'), ('2001:db8::2', '34567')}
+    def test_disable_retry_reloads_after_commit_even_when_accounting_is_broken(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            units = root / 'units'
+            units.mkdir()
+            driver = Driver(root / 'pm', units)
+            driver.owner = 'node-manager/pm/' + 'a' * 32
+            controller = pm.PMController(driver.root, driver, SPECS['pm'])
+            before = {'installed': True, 'resources': [policy()], 'access_provinces': ['广东省']}
+            write(controller.state, before)
+            write(root / 'state.json', {'resources': [{'port': 443}]})
+            write(driver.access_plan, {'provinces': ['广东省'], 'source': [],
+                                       'ranges': {'v4': ['203.0.113.1'], 'v6': []}})
+            with patch('pm.command'):
+                driver.access_dropins(True)
+            request = dict(id='d' * 32, module='pm', action='configure', revision=revision(before),
+                           payload={'access_provinces': []})
+            task = {'request': request, 'expires': time.time() + 60}
+            with patch.object(driver, 'access_unit_exists', return_value=True), patch('pm.entries', return_value=[]), \
+                    patch.object(driver, 'inspect', side_effect=AssertionError('access must not read meters')), \
+                    patch.object(driver, 'status', return_value=(True, {})), patch('pm.command') as command:
+                self.assertTrue(controller.snapshot()['access_only'])
+                write(driver.transition, {})
+                self.assertNotIn('access_only', controller.snapshot())
+                self.assertEqual(execute_task(controller, task)['code'], 'pm_drift')
+                driver.transition.unlink()
+                command.reset_mock()
+                command.side_effect = Rejected('reload failed')
+                self.assertEqual(execute_task(controller, task)['status'], 'recovery_failed')
+                command.assert_called_once_with('systemctl', 'daemon-reload')
+                self.assertEqual(read(controller.journal)['phase'], 'committed')
+                self.assertNotIn('access_only', controller.snapshot())
+                self.assertNotIn('access_provinces', read(controller.state))
+                self.assertFalse(driver.owned_access_dropins())
+                command.reset_mock()
+                command.side_effect = None
+                result = controller.recover()
+                command.assert_called_once_with('systemctl', 'daemon-reload')
+                self.assertEqual(result['status'], 'succeeded')
+                self.assertEqual(execute_task(controller, task), result)
+                self.assertFalse(controller.journal.exists())
+
+    def test_boot_orders_policy_before_both_writers_and_rejects_writable_unit(self):
+        before = next(line for line in pm.ACCESS_UNIT.splitlines() if line.startswith('Before='))
+        self.assertTrue({pm.SERVICE_NAME, 'node-manager-agent.service'} <= set(before[7:].split()))
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            driver = Driver(root / 'pm', root)
+            unit = root / pm.ACCESS_NAME
+            unit.write_text(pm.ACCESS_UNIT)
+            unit.chmod(0o666)
+            with patch.object(driver, 'unit_info') as info, self.assertRaises(Rejected):
+                driver.access_unit_exists()
+            info.assert_not_called()
+
+    def test_first_access_boot_requires_verified_rule_while_writer_is_busy(self):
         with tempfile.TemporaryDirectory() as directory:
             driver = Driver(directory)
-            with patch('pm.connections', return_value=output), patch('pm.reality_probes', return_value={}), \
-                    patch('pm.pm_geo.load', side_effect=lambda _: nullcontext({4: ipv4, 6: ipv6})), \
-                    patch.object(driver, 'blocked', side_effect=[blocked, set()]), patch('pm.nft') as nft:
-                driver.watch_ips(state)
-                script = nft.call_args.kwargs['script']
-                self.assertIn('delete element inet node_manager_pm_block v4 { 203.0.113.2 . 23456 }', script)
-                self.assertIn('delete element inet node_manager_pm_block v6 { 2001:db8::2 . 34567 }', script)
-                driver.watch_ips(state)
-            samples = read(driver.ip_watch)['ports']
-            self.assertEqual(samples['23456']['ips'], ['fe80::3'])
-            self.assertEqual(samples['34567']['ips'], ['203.0.113.1', 'fe80::3'])
+            selected = ['广东省']
+            candidate = {'provinces': selected, 'source': [], 'ranges': {'v4': ['203.0.113.0/24'], 'v6': []}}
+            write(driver.access_plan, candidate)
+            write(driver.root / 'recovery.json', {'phase': 'prepared', 'backup': {'access_before': None},
+                                                   'after': {'access_provinces': selected}})
+            runtime = Mock()
+            with patch('pm.fcntl.flock', side_effect=BlockingIOError), \
+                    patch.object(driver, 'access_runtime', return_value=runtime):
+                runtime.ready.return_value = False
+                with self.assertRaisesRegex(Rejected, '尚未应用'):
+                    driver.access_boot()
+                runtime.ready.assert_called_once_with(None, candidate, driver.business_ports())
+                runtime.ready.return_value = True
+                driver.access_boot()
+                write(driver.access_plan, {**candidate, 'provinces': ['海南省']})
+                with self.assertRaisesRegex(Rejected, '尚未应用'):
+                    driver.access_boot()
 
-    def test_missing_province_data_only_disables_matching_for_that_ip_family(self):
-        state = {'installed': True, 'resources': [limited(whitelist=['203.0.113.1'])], 'provinces': ['广东省']}
-        ipv6 = Mock(province=lambda ip: '广东省' if str(ip) == '2001:db8::2' else None)
+    def test_insecure_access_dropin_directory_is_not_owned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / 'units').mkdir()
+            driver = Driver(root / 'pm', root / 'units')
+            path = next(iter(driver.access_dependencies(('snell', {'port': 443}))))
+            path.parent.mkdir()
+            path.write_text(pm.PM_ACCESS_DEPENDENCY)
+            self.assertTrue(access_dropin_owned(path))
+            path.parent.chmod(0o777)
+            self.assertFalse(access_dropin_owned(path))
+            with self.assertRaisesRegex(Rejected, '归属'):
+                driver.owned_access_dropins()
+
+    def test_province_selection_does_not_exempt_statistics_or_threshold_blocks(self):
+        state = {'installed': True, 'resources': [limited(whitelist=['203.0.113.1'])],
+                 'access_provinces': ['江苏省']}
+        with tempfile.TemporaryDirectory() as directory:
+            driver = Driver(directory)
+            with patch('pm.connections', return_value=SS), patch('pm.reality_probes', return_value={}):
+                driver.watch_ips(state)
+                driver.watch_ips(state)
+            self.assertEqual(read(driver.ip_watch)['ports']['23456']['ips'],
+                             ['203.0.113.2', '2001:db8::2', 'fe80::3'])
+
+    def test_legacy_province_keeps_statistical_exemption_until_migration(self):
+        state = {'installed': True, 'resources': [limited()], 'provinces': ['广东省']}
+        data = Mock(province=lambda ip: '广东省' if str(ip) == '203.0.113.2' else None)
         with tempfile.TemporaryDirectory() as directory:
             driver = Driver(directory)
             with patch('pm.connections', return_value=SS), patch('pm.reality_probes', return_value={}), \
-                    patch('pm.pm_geo.load', side_effect=lambda _: nullcontext({6: ipv6})):
+                    patch('pm.pm_geo.load', side_effect=lambda _: nullcontext({4: data})):
                 driver.watch_ips(state)
                 driver.watch_ips(state)
-            self.assertEqual(read(driver.ip_watch)['ports']['23456']['ips'], ['203.0.113.2', 'fe80::3'])
+            self.assertEqual(read(driver.ip_watch)['ports']['23456']['ips'],
+                             ['203.0.113.1', '2001:db8::2', 'fe80::3'])
+
+    def test_business_inventory_protects_low_unmetered_ports_and_recovery_union(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            driver = Driver(root / 'pm')
+            write(root / 'state.json', {'resources': [{'port': 443}]})
+            for module, resources in [('sb', [{'port': 8443, 'protocol': 'tls'},
+                                              {'port': 11443, 'protocol': 'ss2022'}]),
+                                      ('fw', [{'port': 10086}])]:
+                (root / module).mkdir()
+                write(root / module / 'state.json', {'resources': resources})
+            write(root / 'fw' / 'recovery.json', {'before': {'resources': [{'port': 10085}]},
+                                                 'after': {'resources': [{'port': 10087}]}})
+            self.assertEqual(driver.business_ports(('sb', {'port': 10443, 'protocol': 'reality'})), {
+                'tcp4': {443, 8443, 11443, 10443, 10085, 10086, 10087},
+                'tcp6': {443, 8443, 11443, 10443},
+                'udp4': {11443, 10085, 10086, 10087},
+                'udp6': {11443},
+            })
+
+    def test_agent_protects_new_unmetered_rule_before_executing_business_operation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            core = Controller(root / 'fw', FakeDriver(), SPECS['fw'])
+            units = root / 'units'
+            units.mkdir()
+            driver = Driver(root / 'pm', units)
+            meter = pm.PMController(driver.root, driver, SPECS['pm'])
+            write(core.state, {'installed': True, 'resources': []})
+            write(meter.state, {'installed': True, 'resources': [], 'access_provinces': ['广东省']})
+            write(driver.access_plan, {'provinces': ['广东省'], 'source': [1],
+                                      'ranges': {'v4': ['203.0.113.0/24'], 'v6': []}})
+            request = {'id': 'b' * 32, 'module': 'fw', 'action': 'apply', 'intent': 'create',
+                       'revision': core.snapshot()['revision'],
+                       'payload': {'name': 'test', 'port': 444, 'target_host': '127.0.0.1', 'target_port': 443}}
+            runtime = Mock()
+            apply = core.driver.apply
+            def checked(*args):
+                self.assertEqual(runtime.sync.call_count, 2)
+                ports = runtime.sync.call_args.args[2]
+                self.assertEqual(ports['tcp4'], {444})
+                self.assertEqual(ports['udp4'], {444})
+                return apply(*args)
+            with patch('pm.command'), patch.object(driver, 'status', return_value=(False, {})), \
+                    patch.object(driver, 'access_runtime', return_value=runtime), \
+                    patch.object(core.driver, 'complete', side_effect=lambda item, _: item), \
+                    patch.object(core.driver, 'apply', side_effect=checked):
+                answer = execute_module_task({'fw': core, 'pm': meter}, {'request': request, 'expires': time.time() + 60})
+            self.assertEqual(answer['status'], 'succeeded')
+            self.assertEqual(runtime.sync.call_count, 3)
+            self.assertEqual(runtime.sync.call_args.args[2]['tcp4'], {444})
+            runtime.sync.reset_mock()
+            occupied = {**request, 'id': 'c' * 32, 'revision': core.snapshot()['revision'],
+                        'payload': {**request['payload'], 'port': 22}}
+            with patch('pm.command'), patch.object(driver, 'status', return_value=(False, {})), \
+                    patch.object(driver, 'access_runtime', return_value=runtime), \
+                    patch.object(core.driver, 'complete', side_effect=lambda item, _: item), \
+                    patch.object(core.driver, 'prepare', side_effect=Rejected('监听端口被占用', 'port_in_use')):
+                result = execute_module_task({'fw': core, 'pm': meter}, {'request': occupied, 'expires': time.time() + 60})
+            self.assertEqual(result['code'], 'port_in_use')
+            self.assertEqual([call.args[2]['tcp4'] for call in runtime.sync.call_args_list], [{444}, {444}])
 
     def test_peers_are_distinct_normalized_addresses_on_watched_ports(self):
         self.assertEqual(peers(SS, {'23456'}), {'23456': {'203.0.113.1', '203.0.113.2', '2001:db8::2', 'fe80::3'}})
@@ -318,7 +469,7 @@ class PmBlockTests(unittest.TestCase):
         bare = {'family': 'inet', 'name': 'node_manager_pm'}
         with patch('pm.nft', return_value=text) as nft:
             self.assertEqual(pm.table_comment(bare), owner)
-        nft.assert_called_once_with('list', 'table', 'inet', 'node_manager_pm')
+        nft.assert_called_once_with('-t', 'list', 'table', 'inet', 'node_manager_pm')
         chain_only = 'table inet node_manager_pm {\n\tchain input {\n\t\tcomment "x"\n\t}\n}\n'
         with patch('pm.nft', return_value=chain_only):
             self.assertIsNone(pm.table_comment(bare), 'a chain comment is not the table comment')
@@ -620,6 +771,7 @@ class PmTests(unittest.TestCase):
                 raise KeyboardInterrupt
 
             with patch.object(driver, 'local_lock', return_value=nullcontext()) as lock, \
+                    patch('pm.entries', return_value=[]), \
                     patch.object(driver, 'verify', return_value=prior), \
                     patch.object(driver, 'restore', side_effect=interrupt):
                 with self.assertRaises(KeyboardInterrupt):
@@ -630,7 +782,7 @@ class PmTests(unittest.TestCase):
             self.assertTrue(journal['local'])
             self.assertEqual(journal['phase'], 'prepared')
             self.assertEqual(read(controller.state), state)
-            with patch.object(driver, 'inspect', return_value=None), \
+            with patch('pm.entries', return_value=[]), patch.object(driver, 'inspect', return_value=None), \
                     patch.object(driver, 'settle', return_value=prior), \
                     patch.object(driver, 'restore_empty_runtime') as restore, \
                     patch.object(driver, 'verify', return_value=prior):

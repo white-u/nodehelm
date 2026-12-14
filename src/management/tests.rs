@@ -77,27 +77,56 @@ fn pm_province_allowlist_operation_has_an_exact_validated_payload() {
         action: "configure".into(),
         intent: None,
         revision: "b".repeat(64),
-        payload: json!({"provinces":["江苏省", "北京市"]}),
+        payload: json!({"access_provinces":["江苏省", "北京市"]}),
         then: None,
     };
     assert!(validate_request(&op).is_ok());
-    op.payload = json!({"provinces":["北京市", "北京市"]});
+    op.payload = json!({"access_provinces":["北京市", "北京市"]});
     assert!(validate_request(&op).is_err());
-    op.payload = json!({"provinces":["不存在"]});
+    op.payload = json!({"access_provinces":["不存在"]});
     assert!(validate_request(&op).is_err());
-    op.payload = json!({"provinces":[], "extra":true});
+    op.payload = json!({"access_provinces":[], "extra":true});
     assert!(validate_request(&op).is_err());
-    op.module = "fw".into();
     op.payload = json!({"provinces":[]});
+    assert!(validate_request(&op).is_err(), "legacy configure payload is ambiguous and must be rejected");
+    op.module = "fw".into();
+    op.payload = json!({"access_provinces":[]});
     assert!(validate_request(&op).is_err());
 }
 
 #[test]
 fn pm_province_configuration_requires_an_installed_capable_module() {
-    let base = json!({"installed":true, "provinces":[]});
+    let base = json!({"installed":true, "access_provinces":[]});
     assert!(tasks::validate_province_config_capability(&base).is_ok());
     assert!(tasks::validate_province_config_capability(&json!({"installed":true})).is_err());
-    assert!(tasks::validate_province_config_capability(&json!({"installed":false, "provinces":[]})).is_err());
+    assert!(tasks::validate_province_config_capability(&json!({"installed":false, "access_provinces":[]}))
+        .is_err());
+}
+
+#[test]
+fn access_only_marker_bypasses_only_pm_configuration_block() {
+    let op = Operation {
+        module: "pm".into(),
+        id: "a".repeat(32),
+        action: "configure".into(),
+        intent: None,
+        revision: "b".repeat(64),
+        payload: json!({"access_provinces":[]}),
+        then: None,
+    };
+    let state = json!({"blocked":true,"modules":{"pm":{"blocked":true,"access_only":true}}});
+    assert!(tasks::allows_access_only_configuration(&op, &state));
+    assert!(!tasks::allows_access_only_configuration(
+        &op,
+        &json!({"blocked":true,"modules":{"pm":{"blocked":true}}})
+    ));
+    assert!(!tasks::allows_access_only_configuration(
+        &op,
+        &json!({"blocked":true,"modules":{"pm":{"blocked":false,"access_only":true}}})
+    ));
+    let mut other = op;
+    other.action = "apply".into();
+    assert!(!tasks::allows_access_only_configuration(&other, &state));
 }
 
 #[test]

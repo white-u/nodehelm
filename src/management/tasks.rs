@@ -217,11 +217,11 @@ pub(super) fn validate_request(op: &Operation) -> Result<()> {
             || op
                 .payload
                 .as_object()
-                .is_none_or(|fields| fields.len() != 1 || !fields.contains_key("provinces"))
+                .is_none_or(|fields| fields.len() != 1 || !fields.contains_key("access_provinces"))
         {
             refuse!("不支持的操作或参数");
         }
-        return models::validate_provinces(&op.payload["provinces"]);
+        return models::validate_provinces(&op.payload["access_provinces"]);
     }
     match op.action.as_str() {
         "install" | "core_uninstall" if op.payload == json!({}) => (),
@@ -253,10 +253,17 @@ pub(super) fn validate_province_config_capability(selected: &Value) -> Result<()
     if selected["installed"] != true {
         refuse!("请先启用端口流量统计");
     }
-    if !selected["provinces"].is_array() {
-        refuse!("节点管理组件尚不支持省级白名单，请先升级组件");
+    if !selected["access_provinces"].is_array() {
+        refuse!("节点管理组件尚不支持省份访问规则，请先升级组件");
     }
     Ok(())
+}
+
+pub(super) fn allows_access_only_configuration(op: &Operation, state: &Value) -> bool {
+    op.module == "pm"
+        && op.action == "configure"
+        && state["modules"]["pm"]["blocked"] == true
+        && state["modules"]["pm"]["access_only"] == true
 }
 
 pub async fn submit(
@@ -331,14 +338,15 @@ pub async fn submit(
             refuse!("管理组件离线，禁止提交写入");
         }
         let state = open(&bytes, node, &snapshot)?;
-        if state["blocked"] == true {
+        let access_only_configuration = allows_access_only_configuration(&op, &state);
+        if state["blocked"] == true && !access_only_configuration {
             refuse!("VPS 有未恢复操作，请先处理");
         }
         let selected = module_state(&state, &op.module);
         if selected.is_null() {
             refuse!("此管理组件尚未支持所选模块，请升级组件后再操作");
         }
-        if selected["blocked"] == true {
+        if selected["blocked"] == true && !access_only_configuration {
             refuse!("模块有未恢复操作");
         }
         if op.module == "pm" && op.action == "configure" {
@@ -616,6 +624,7 @@ pub async fn poll_route(State(app): State<Shared>, headers: HeaderMap, body: axu
         Err(rejection) => rejection.into_response(),
     };
     reply.headers_mut().insert("x-node-manager-pm-provinces", HeaderValue::from_static("1"));
+    reply.headers_mut().insert("x-node-manager-pm-access", HeaderValue::from_static("1"));
     reply
 }
 pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Poll>) -> Response {
@@ -688,7 +697,7 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
                     ("succeeded", "install") => "已安装",
                     ("succeeded", "delete") => "已删除",
                     ("succeeded", "reset") => "已重置用量",
-                    ("succeeded", "configure") => "省级白名单已保存，统计定时任务将在下一轮检查时应用",
+                    ("succeeded", "configure") => "省份访问规则已应用",
                     ("succeeded", _) => "已应用，公网连通性需另行验证",
                     ("rolled_back", action) if core_lifecycle(action) => {
                         "核心操作未完成，已保留或恢复原配置，请检查实例运行状态"
@@ -718,6 +727,8 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
                     Some("pm_conflict") => "检测到已存在的流量统计表或单元，请在 VPS 核实归属",
                     Some("pm_timer") => "流量统计定时单元未正常启用，请查看 VPS 日志",
                     Some("pm_drift") => "流量统计实际规则与确认状态不一致，请在 VPS 核实",
+                    Some("pm_geo_unavailable") => "省份归属数据不可用，请检查 VPS 网络和管理组件日志",
+                    Some("pm_access") => "省份访问规则应用失败，请检查 VPS 管理组件日志",
                     Some("revision_changed") => "配置版本已变化，请刷新后编辑",
                     Some("target_h2") => "Reality 目标未协商 HTTP/2",
                     Some("target_tls") => "Reality 目标 TLS 1.3 验证失败，请检查目标与网络",
@@ -771,6 +782,7 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
                         "apply" => "保存应用",
                         "delete" => "删除",
                         "reset" => "重置用量",
+                        "configure" => "配置省份访问规则",
                         "check" => "目标 TCP 检查",
                         "core_upgrade" => "升级核心",
                         "core_rollback" => "回退核心",
@@ -815,7 +827,7 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
         drop(c);
         notify::management(&app, node, notes, ip_alerts);
         Ok(json!({"task":task,"enabled":is_enabled,"lifecycle":lifecycle,"lifecycle_ack":lifecycle_ack,
-            "pm_provinces_supported":true}))
+            "pm_provinces_supported":true,"pm_access_supported":true}))
     })())
 }
 /// Beside a stored report: its `blocked` is not announced yet. Never sent to the page.

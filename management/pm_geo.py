@@ -134,18 +134,50 @@ class Database:
             elif packed > last:
                 low = middle + 1
             else:
-                data_length, pointer = struct.unpack_from('<HI', row, width * 2)
-                if (not data_length or pointer < INDEX_START or pointer + data_length > self.first):
-                    return None
                 try:
-                    fields = self.data[pointer:pointer + data_length].decode('utf-8').split('|')
-                except UnicodeDecodeError:
+                    return self._region_province(row)
+                except ValueError:
+                    # The old counter treats a malformed lookup as unknown.
                     return None
-                if len(fields) < 5 or fields[0] != '中国' or fields[4] != 'CN':
-                    return None
-                province = fields[1]
-                return province if province in PROVINCE_SET else None
         return None
+
+    def _region_province(self, row):
+        width = 4 if self.family == 4 else 16
+        data_length, pointer = struct.unpack_from('<HI', row, width * 2)
+        if not data_length or pointer < INDEX_START or pointer + data_length > self.first:
+            raise ValueError('invalid XDB region pointer')
+        try:
+            fields = self.data[pointer:pointer + data_length].decode('utf-8').split('|')
+        except UnicodeDecodeError as error:
+            raise ValueError('invalid XDB region encoding') from error
+        if len(fields) < 5 or fields[0] != '中国' or fields[4] != 'CN':
+            return None
+        province = fields[1]
+        return province if province in PROVINCE_SET else None
+
+    def selected_ranges(self, selected):
+        """Return exact, adjacent-coalesced source intervals for selected provinces."""
+        width = 4 if self.family == 4 else 16
+        previous_end = -1
+        ranges = []
+        for offset in range(self.first, self.last + 1, self.record_size):
+            row = self.data[offset:offset + self.record_size]
+            first, last = row[:width], row[width:width * 2]
+            if self.family == 4:
+                first, last = first[::-1], last[::-1]
+            start = int.from_bytes(first, 'big')
+            end = int.from_bytes(last, 'big')
+            if start > end or start <= previous_end:
+                raise ValueError('unordered or overlapping XDB ranges')
+            previous_end = end
+            province = self._region_province(row)
+            if province not in selected:
+                continue
+            if ranges and start <= ranges[-1][1] + 1:
+                ranges[-1] = (ranges[-1][0], max(ranges[-1][1], end))
+            else:
+                ranges.append((start, end))
+        return ranges
 
 
 @contextmanager
@@ -164,6 +196,32 @@ def load(root):
     finally:
         for database in opened.values():
             database.close()
+
+
+def access_ranges(root, selected):
+    """Map selected province data to exact IPv4 and IPv6 nft interval values.
+
+    Both family databases are required. A partial result could leave a family
+    with a broader or stale policy, so callers must keep the previous policy
+    until a complete result is available.
+    """
+    selected = frozenset(provinces(selected))
+    result = {'v4': [], 'v6': []}
+    try:
+        with load(root) as databases:
+            if set(databases) != set(FILES):
+                raise ValueError('one or more XDB databases are unavailable')
+            for family, key in ((4, 'v4'), (6, 'v6')):
+                ranges = databases[family].selected_ranges(selected)
+                result[key] = [
+                    str(ipaddress.ip_address(start)) if start == end else
+                    f'{ipaddress.ip_address(start)}-{ipaddress.ip_address(end)}'
+                    for start, end in ranges
+                ]
+    except (OSError, ValueError, struct.error) as error:
+        print(f'PM 省份访问范围无法生成：{error}', file=sys.stderr, flush=True)
+        raise Rejected('归属库尚未就绪', 'pm_geo_unavailable') from error
+    return result
 
 
 @lru_cache(maxsize=8)

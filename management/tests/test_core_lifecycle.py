@@ -18,7 +18,9 @@ from modules import SPECS
 import install
 from modules import request
 from protocol import Rejected
-from core_driver import SNAPSHOT_CACHE_MIN_CTIME_AGE_NS, SNAPSHOT_CACHE_TTL_SECONDS, binary_hash, binary_identity, stream
+from core_driver import (PM_ACCESS_DEPENDENCY, PM_ACCESS_DROPIN, PM_ACCESS_UNIT,
+                         SNAPSHOT_CACHE_MIN_CTIME_AGE_NS, SNAPSHOT_CACHE_TTL_SECONDS,
+                         access_unit_owned, binary_hash, binary_identity, stream)
 from snell import Driver
 from core_driver import atomic
 from storage import read, write
@@ -219,6 +221,62 @@ class CoreLifecycleTests(unittest.TestCase):
         self.assertEqual(self.systemd.mutations(), [('stop', active), ('start', active)] * 2)
         self.assertEqual(self.systemd.active, {active})
         self.assertFalse(list(self.root.glob('.node-manager-snell-server-*')))
+
+    def test_core_upgrade_accepts_owned_pm_access_dependency(self):
+        self.installed(with_instances=True)
+        active_port = 12345
+        directory = self.driver.units / f'{self.driver.unit(active_port)}.d'
+        directory.mkdir()
+        dependency = directory / PM_ACCESS_DROPIN
+        atomic(dependency, PM_ACCESS_DEPENDENCY.encode(), 0o644)
+
+        def metadata(ports):
+            units = self.systemd.metadata(ports)
+            if active_port in units:
+                units[active_port]['DropInPaths'] = str(dependency)
+            return units
+
+        with patch.object(self.driver, 'unit_metadata', side_effect=metadata):
+            self.assertEqual(self.c.execute(self.req('core_upgrade', version='6.1.0'))['status'], 'succeeded')
+        self.assertEqual(dependency.read_text(), PM_ACCESS_DEPENDENCY)
+        self.assertEqual(self.systemd.mutations(), [('stop', self.driver.unit(active_port)),
+                                                    ('start', self.driver.unit(active_port))])
+
+    def test_core_inventory_refuses_unregistered_or_mixed_pm_access_dependencies(self):
+        state = self.installed(with_instances=True)
+        unknown = self.driver.units / f'{self.driver.unit(25432)}.d'
+        known = self.driver.units / f'{self.driver.unit(12345)}.d'
+        unknown.mkdir()
+        known.mkdir()
+        for directory in (unknown, known):
+            atomic(directory / PM_ACCESS_DROPIN, PM_ACCESS_DEPENDENCY.encode(), 0o644)
+        with self.assertRaisesRegex(Rejected, '未登记的实例服务覆盖配置'):
+            self.driver.inspect_inventory(state)
+        (unknown / PM_ACCESS_DROPIN).unlink()
+        self.driver.inspect_inventory(state)
+        unknown.chmod(0o777)
+        with self.assertRaisesRegex(Rejected, '未登记的实例服务覆盖配置'):
+            self.driver.inspect_inventory(state)
+        unknown.rmdir()
+        (known / '90-local.conf').write_text('# external override')
+        with self.assertRaisesRegex(Rejected, '未登记的实例服务覆盖配置'):
+            self.driver.inspect_inventory(state)
+
+    def test_access_unit_ownership_checks_contents_permissions_and_links(self):
+        unit = self.driver.units / PM_ACCESS_UNIT
+        template = '[Service]\nType=oneshot\n'
+        atomic(unit, template.encode(), 0o644)
+        self.assertTrue(access_unit_owned(unit, template))
+        self.assertFalse(access_unit_owned(unit, template + '\n'))
+        unit.chmod(0o664)
+        self.assertFalse(access_unit_owned(unit, template))
+        unit.chmod(0o644)
+        link = unit.with_name('alternate.service')
+        os.link(unit, link)
+        self.assertFalse(access_unit_owned(unit, template))
+        link.unlink()
+        link.symlink_to(unit)
+        self.assertFalse(access_unit_owned(link, template))
 
     def test_failed_archive_and_candidate_configuration_leave_services_alone(self):
         before = self.installed(with_instances=True)

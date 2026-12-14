@@ -13,7 +13,7 @@ export type PmUsage = { rx: number; tx: number; sampled_at: number; period_start
 export type PmDraft = Omit<PmPolicy, "ip_limit"> & { max_ips: number; alarm_ips: number; block_ips: number; cooldown_min: number; legacyWhitelist: string[]; block: boolean }
 export type CoreAction = "core_upgrade" | "core_rollback" | "core_uninstall"
 export type Core = { version: string | null; sha256: string | null; previous_version: string | null; candidates: string[] }
-export type Snapshot = { core?: Core; usage?: Record<string, PmUsage>; runtime?: Record<string, string>; installed: boolean; blocked: boolean; revision: string; resources: Resource[]; provinces?: string[]; province_data_ready?: boolean }
+export type Snapshot = { core?: Core; usage?: Record<string, PmUsage>; runtime?: Record<string, string>; installed: boolean; blocked: boolean; revision: string; resources: Resource[]; provinces?: string[]; access_provinces?: string[]; access_ready?: boolean; access_only?: boolean }
 export type RootSnapshot = Snapshot & { modules?: Record<string, Snapshot> }
 export type Lifecycle = { id: string; scope: Module | "all"; status: string; underlying_status?: string; stage: string; message: string; attempt: number }
 export const lifecycleActive = (job?: Lifecycle) => !!job && !["succeeded", "cancelled", "failed", "revoked"].includes(job.status)

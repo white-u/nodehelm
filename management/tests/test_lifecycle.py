@@ -116,6 +116,113 @@ class ComponentLifecycleTests(unittest.TestCase):
         self.assertTrue(symlink.is_symlink())
         self.assertEqual(target.read_bytes(), b'keep')
 
+    def test_component_switch_inventories_access_unit_without_stopping_it(self):
+        pm = types.SimpleNamespace(SERVICE_UNIT='service', TIMER_UNIT='timer', ACCESS_UNIT='access')
+        units = {install.PM_SERVICE: pm.SERVICE_UNIT, install.PM_TIMER: pm.TIMER_UNIT,
+                 install.PM_ACCESS_SERVICE: pm.ACCESS_UNIT}
+        for name, body in units.items():
+            install.write_file(self.units / name, body.encode(), 0o644)
+        current = {'pm.py': 'a' * 64, 'pm_access.py': 'b' * 64}
+
+        def info(name):
+            return {'LoadState': 'loaded' if (self.units / name).is_file() else 'not-found',
+                    'ActiveState': 'active' if name == install.PM_TIMER else 'inactive'}
+
+        with patch.dict(sys.modules, {'pm': pm}), patch.object(install, 'unit_info', side_effect=info), \
+                patch.object(install, 'ctl') as ctl:
+            expected, timer = install.pm_info(current)
+            self.assertEqual(expected, {name: install.digest(body.encode()) for name, body in units.items()})
+            record = {'pm_units': expected, 'pm_timer': timer}
+            install.stop_runtimes(record)
+            install.start_pm(record)
+            self.assertEqual([call.args for call in ctl.call_args_list], [
+                ('stop', install.PM_TIMER), ('stop', install.SERVICE), ('start', install.PM_TIMER)])
+            with self.assertRaisesRegex(ValueError, install.PM_ACCESS_SERVICE):
+                install.check_pm_units({name: sha for name, sha in expected.items()
+                                        if name != install.PM_ACCESS_SERVICE})
+            install.write_file(self.units / install.PM_ACCESS_SERVICE, b'changed', 0o644)
+            with self.assertRaisesRegex(ValueError, install.PM_ACCESS_SERVICE):
+                install.check_pm_units(expected)
+            (self.units / install.PM_ACCESS_SERVICE).unlink()
+            without_access, _ = install.pm_info(current)
+            self.assertNotIn(install.PM_ACCESS_SERVICE, without_access)
+
+    def test_access_downgrade_waits_for_confirmed_clear(self):
+        directory = self.root / 'pm'
+        directory.mkdir(mode=0o700)
+        state = directory / 'state.json'
+        plan = directory / install.PM_ACCESS_PLAN
+        before, after = {'pm_access.py': 'a' * 64}, {}
+        install.write_json(state, {'installed': True, 'access_provinces': ['广东省']})
+        with self.assertRaisesRegex(ValueError, '清空并确认省级访问规则'):
+            install.check_access_downgrade(before, after)
+        install.write_json(state, {'installed': True})
+        install.write_json(plan, {'provinces': ['广东省']})
+        with self.assertRaisesRegex(ValueError, '清空并确认省级访问规则'):
+            install.check_access_downgrade(before, after)
+        self.assertEqual(install.read_json(plan), {'provinces': ['广东省']})
+
+    def test_orphaned_access_drop_in_blocks_downgrade_and_purge(self):
+        directory = self.units / 'node-manager-fw-12345.service.d'
+        directory.mkdir()
+        local = directory / '10-local.conf'
+        local.write_text('# keep')
+        access = directory / install.PM_ACCESS_DROP_IN
+        access.symlink_to(directory / 'missing')
+        before, after = {'pm_access.py': 'a' * 64}, {}
+
+        with patch.object(install, 'unit_info', return_value={'LoadState': 'not-found'}), \
+                patch.object(install, 'ctl', return_value=types.SimpleNamespace(stdout='')):
+            with self.assertRaisesRegex(ValueError, '仍有 PM 访问控制启动依赖'):
+                install.check_access_downgrade(before, after)
+            with self.assertRaisesRegex(ValueError, '仍有 PM 访问控制启动依赖'):
+                install.check_purge_runtimes(False)
+            self.assertTrue(access.is_symlink())
+            access.unlink()
+            self.assertTrue(install.check_access_downgrade(before, after))
+            install.check_purge_runtimes(False)
+        self.assertEqual(local.read_text(), '# keep')
+
+    def test_downgrade_removes_cleared_access_unit_before_starting_old_code(self):
+        unit = self.units / install.PM_ACCESS_SERVICE
+        body = b'owned PM boot unit'
+        install.write_file(unit, body, 0o644)
+        expected = {unit.name: install.digest(body)}
+        old = {name: data for name, data in self.before.items() if name != 'pm_access.py'}
+        old_manifest = {name: install.digest(data) for name, data in old.items()}
+
+        def stop(_record):
+            self.assertTrue(unit.is_file())
+
+        def command(*args):
+            if args == ('disable', '--now', unit.name):
+                self.assertEqual(install.read_json(self.root / install.JOURNAL)['phase'], 'switching')
+                install.check_current(self.before_manifest)
+
+        def refresh():
+            install.check_current(old_manifest)
+            self.assertFalse(unit.exists())
+
+        with patch.object(install, 'check_agent_unit', return_value={'ActiveState': 'active'}), \
+                patch.object(install, 'pm_info', return_value=(expected, False)), \
+                patch.object(install, 'maintenance', return_value={'owned': True}), \
+                patch.object(install, 'stop_runtimes', side_effect=stop), \
+                patch.object(install, 'refresh_instances', side_effect=refresh), \
+                patch.object(install, 'unit_info', side_effect=lambda _: {'LoadState': 'loaded' if unit.exists() else 'not-found'}), \
+                patch.object(install, 'nft_table_names', return_value={('inet', 'node_manager_pm')}), \
+                patch.object(install, 'ctl', side_effect=command) as ctl, \
+                patch.object(install, 'start_runtimes'), contextlib.redirect_stdout(io.StringIO()):
+            install.change(self.binding, self.before_manifest, old_manifest, old)
+        self.assertEqual([call.args for call in ctl.call_args_list], [
+            ('disable', '--now', unit.name), ('daemon-reload',)])
+
+    def test_access_plan_is_accepted_in_purge_preflight(self):
+        directory = self.root / 'pm'
+        directory.mkdir(mode=0o700)
+        install.write_json(directory / 'state.json', {'installed': True, 'resources': []})
+        install.write_json(directory / install.PM_ACCESS_PLAN, {'provinces': ['广东省']})
+        install.purge_plan(preflight=True)
+
     def test_unverified_receipt_refuses_before_service_changes(self):
         install.write_json(self.root / 'pending-result.json', {'id': 'still-pending'})
         with patch.object(install, 'check_agent_unit', return_value={'ActiveState': 'active'}), \
@@ -183,6 +290,11 @@ class ComponentLifecycleTests(unittest.TestCase):
         driver.runtime_ports.return_value = [12345]
         driver.running.return_value = False
         driver.unit.side_effect = lambda port: f'node-manager-snell-{port}.service'
+        unit_path = self.units / driver.unit(12345)
+        metadata = {'LoadState': 'loaded', 'FragmentPath': str(unit_path),
+                    'DropInPaths': str(self.units / (unit_path.name + '.d') / install.PM_ACCESS_DROP_IN)}
+        driver.unit_metadata.return_value = {12345: metadata}
+        driver.unit_matches.return_value = True
         driver.verify.side_effect = OSError('not ready')
         state = {'resources': [{'port': 12345}, {'port': 12346}]}
         with patch.object(install, 'managed_states', return_value=[(driver, state)]), \
@@ -205,6 +317,8 @@ class ComponentLifecycleTests(unittest.TestCase):
             (action, 'node-manager-snell-12345.service')
             for _ in range(2) for action in ('stop', 'reset-failed', 'start')
         ])
+        driver.unit_metadata.assert_called_with([12345])
+        driver.unit_matches.assert_called_with(12345, metadata, True)
         driver.verify.assert_called_with({'resources': [{'port': 12345}]}, {'port': 12345})
         self.assertFalse((self.root / install.JOURNAL).exists())
         self.assertEqual((self.code / 'install.py').read_bytes(), self.before['install.py'])
@@ -288,7 +402,7 @@ class ComponentLifecycleTests(unittest.TestCase):
                 patch.object(install.subprocess, 'run', return_value=nft) as command:
             with self.assertRaisesRegex(ValueError, '仍存在受管 PM 表'):
                 install.uninstall(args)
-            for name in ('node_manager_pm', 'node_manager_pm_block'):
+            for name in ('node_manager_pm', 'node_manager_pm_block', 'node_manager_pm_access'):
                 nft.stdout = json.dumps({'nftables': [{'table': {'family': 'inet', 'name': name}}]})
                 with self.assertRaisesRegex(ValueError, '仍存在受管 PM 表'):
                     install.uninstall(args)

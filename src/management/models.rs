@@ -357,12 +357,21 @@ pub struct ModuleSnapshot {
     pub runtime: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub usage: BTreeMap<String, PmUsage>,
-    /// Presence indicates support for the shared province allowlist feature.
+    /// Legacy province suggestions. These do not enable or enforce access rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provinces: Option<Vec<String>>,
-    /// Whether the node currently has the data needed to apply selected provinces.
+    /// Legacy availability marker associated with `provinces`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub province_data_ready: Option<bool>,
+    /// Presence indicates support for province access rules. An empty list disables them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_provinces: Option<Vec<String>>,
+    /// Whether the node's current access rule has been checked and applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_ready: Option<bool>,
+    /// PM-only access configuration remains safe while metering is impaired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_only: Option<bool>,
 }
 impl ModuleSnapshot {
     pub fn validate(&self, module: &str) -> Result<()> {
@@ -375,13 +384,22 @@ impl ModuleSnapshot {
             || (module != "pm" && !self.usage.is_empty())
             || (module == "pm"
                 && (!self.runtime.is_empty() || (!self.installed && !self.resources.is_empty())))
-            || (module != "pm" && (self.provinces.is_some() || self.province_data_ready.is_some()))
-            || (self.province_data_ready.is_some()
-                && !self.provinces.as_ref().is_some_and(|items| !items.is_empty()))
+            || (module != "pm"
+                && (self.provinces.is_some()
+                    || self.province_data_ready.is_some()
+                    || self.access_provinces.is_some()
+                    || self.access_ready.is_some()
+                    || self.access_only.is_some()))
+            || (self.access_ready.is_some()
+                && !self.access_provinces.as_ref().is_some_and(|items| !items.is_empty()))
+            || (self.access_only == Some(true) && !self.blocked)
         {
             refuse!("模块快照无效");
         }
         if let Some(provinces) = &self.provinces {
+            validate_provinces(&Value::Array(provinces.iter().cloned().map(Value::String).collect()))?;
+        }
+        if let Some(provinces) = &self.access_provinces {
             validate_provinces(&Value::Array(provinces.iter().cloned().map(Value::String).collect()))?;
         }
         if let Some(core) = &self.core {
@@ -534,7 +552,7 @@ mod tests {
         assert!(usage(json!(vec!["203.0.113.1"; 16])).is_err());
     }
     #[test]
-    fn pm_province_capability_and_state_validate_with_legacy_snapshots() {
+    fn pm_province_access_state_validates_and_keeps_legacy_fields() {
         let base = json!({
             "installed":true,"blocked":false,"revision":"a".repeat(64),"resources":[]
         });
@@ -543,30 +561,64 @@ mod tests {
         let legacy: ModuleSnapshot = serde_json::from_value(legacy).unwrap();
         assert!(legacy.validate("pm").is_ok());
         assert!(legacy.provinces.is_none());
+        assert!(legacy.access_provinces.is_none());
 
         let mut capable = base.clone();
         capable["provinces"] = json!([]);
         capable["province_data_ready"] = json!(true);
         let capable: ModuleSnapshot = serde_json::from_value(capable).unwrap();
-        assert!(capable.validate("pm").is_err(), "data readiness is meaningful only for a selection");
+        assert!(capable.validate("pm").is_ok(), "legacy suggestion fields remain valid even when unused");
 
         let mut configured = base.clone();
-        configured["provinces"] = json!(["江苏省", "北京市"]);
+        configured["provinces"] = json!(["江苏省"]);
         configured["province_data_ready"] = json!(false);
+        configured["access_provinces"] = json!(["江苏省", "北京市"]);
+        configured["access_ready"] = json!(true);
+        configured["blocked"] = json!(true);
+        configured["access_only"] = json!(true);
         let configured: ModuleSnapshot = serde_json::from_value(configured).unwrap();
-        assert!(configured.validate("pm").is_ok(), "supported regions may be reported in any order");
+        assert!(
+            configured.validate("pm").is_ok(),
+            "legacy suggestions and access rules may be reported together"
+        );
+        assert_eq!(configured.access_ready, Some(true));
+        assert_eq!(configured.access_only, Some(true));
+        assert_eq!(serde_json::to_value(&configured).unwrap()["access_ready"], true);
+        assert_eq!(serde_json::to_value(&configured).unwrap()["access_only"], true);
+
+        let mut disabled = base.clone();
+        disabled["access_provinces"] = json!([]);
+        disabled["access_ready"] = json!(false);
+        let disabled: ModuleSnapshot = serde_json::from_value(disabled).unwrap();
+        assert!(disabled.validate("pm").is_err(), "readiness requires a nonempty access list");
+
+        let mut disabled = base.clone();
+        disabled["access_provinces"] = json!([]);
+        let disabled: ModuleSnapshot = serde_json::from_value(disabled).unwrap();
+        assert!(
+            disabled.validate("pm").is_ok(),
+            "present empty access list advertises support and disables the ACL"
+        );
+        assert!(serde_json::to_value(&disabled).unwrap().get("access_ready").is_none());
 
         for provinces in [json!(["北京市", "北京市"]), json!(["未知省份"])] {
             let mut invalid = base.clone();
-            invalid["provinces"] = provinces;
+            invalid["access_provinces"] = provinces;
             let invalid: ModuleSnapshot = serde_json::from_value(invalid).unwrap();
             assert!(invalid.validate("pm").is_err());
         }
 
         let mut non_pm = base;
-        non_pm["provinces"] = json!([]);
+        non_pm["access_provinces"] = json!([]);
         let non_pm: ModuleSnapshot = serde_json::from_value(non_pm).unwrap();
         assert!(non_pm.validate("sb").is_err());
+
+        let invalid_marker = json!({
+            "installed":true,"blocked":false,"revision":"a".repeat(64),"resources":[],
+            "access_only":true
+        });
+        let invalid_marker: ModuleSnapshot = serde_json::from_value(invalid_marker).unwrap();
+        assert!(invalid_marker.validate("pm").is_err());
     }
     #[test]
     fn ip_note_names_levels_by_count() {

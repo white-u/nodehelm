@@ -33,6 +33,10 @@ MODULES = ('sb', 'fw', 'pm')
 CORES = {'snell': 'snell-server', 'sb': 'sing-box', 'fw': 'realm'}
 PM_SERVICE = 'node-manager-pm.service'
 PM_TIMER = 'node-manager-pm.timer'
+PM_ACCESS_SERVICE = 'node-manager-pm-access.service'
+PM_ACCESS_PLAN = 'access-plan.json'
+PM_ACCESS_TABLE = ('inet', 'node_manager_pm_access')
+PM_ACCESS_DROP_IN = '50-node-manager-pm-access.conf'
 PM_GEO_FILES = {'.geo-refresh.lock'} | {
     name for family in (4, 6) for name in
     (f'ip2region_v{family}.xdb', f'.ip2region_v{family}.xdb.part', f'.ip2region_v{family}.xdb.failed')
@@ -278,22 +282,34 @@ def unit_info(name):
 
 def pm_info(current):
     expected = {}
-    if any(present(UNITS / name) for name in (PM_SERVICE, PM_TIMER)):
+    access_unit = present(UNITS / PM_ACCESS_SERVICE)
+    if access_unit or any(present(UNITS / name) for name in (PM_SERVICE, PM_TIMER)):
         if 'pm.py' not in current:
             raise ValueError('发现不属于当前组件版本的 PM 服务')
+        if access_unit and 'pm_access.py' not in current:
+            raise ValueError('发现不属于当前组件版本的 PM 访问控制服务')
         sys.path.insert(0, str(CODE))
-        from pm import SERVICE_UNIT as pm_service, TIMER_UNIT as pm_timer
-        expected = {PM_SERVICE: digest(pm_service.encode()), PM_TIMER: digest(pm_timer.encode())}
+        import pm
+        expected = {PM_SERVICE: digest(pm.SERVICE_UNIT.encode()), PM_TIMER: digest(pm.TIMER_UNIT.encode())}
+        if access_unit:
+            expected[PM_ACCESS_SERVICE] = digest(pm.ACCESS_UNIT.encode())
     check_pm_units(expected)
     return expected, unit_info(PM_TIMER).get('ActiveState') == 'active'
 
 
+def check_pm_unit(name, expected):
+    path = UNITS / name
+    exists = present(path)
+    if exists != (expected is not None) or (exists and digest(owned_file(path).read_bytes()) != expected):
+        raise ValueError(f'{name} 与已确认的 PM 服务文件不一致')
+    info = unit_info(name)
+    if name == PM_ACCESS_SERVICE and expected is None and info.get('LoadState') == 'loaded':
+        raise ValueError(f'{name} 仍在系统服务中加载')
+
+
 def check_pm_units(expected):
-    for name in (PM_SERVICE, PM_TIMER):
-        path = UNITS / name
-        if (name in expected) != present(path) or (name in expected and digest(owned_file(path).read_bytes()) != expected[name]):
-            raise ValueError(f'{name} 与已确认的 PM 服务文件不一致')
-        unit_info(name)
+    for name in (PM_SERVICE, PM_TIMER, PM_ACCESS_SERVICE):
+        check_pm_unit(name, expected.get(name))
 
 
 def wait_for(predicate, message, timeout=40):
@@ -516,10 +532,10 @@ def restore_instances(record):
             items = {item['port']: item for item in state['resources']}
             if not set(ports) <= items.keys():
                 raise ValueError(f'{driver.title} 原实例已不存在，无法核实实例恢复')
+            metadata = driver.unit_metadata(ports)
             for port in ports:
-                unit = driver.unit(port)
-                if unit_info(unit).get('LoadState') != 'loaded':
-                    raise ValueError(f'{unit} 无法核实服务归属')
+                if not driver.unit_matches(port, metadata[port], True):
+                    raise ValueError(f'{driver.unit(port)} 无法核实服务归属')
                 targets.append((driver, state, items[port]))
     if pending:
         raise ValueError('找不到升级前的业务模块，无法核实实例恢复')
@@ -636,9 +652,37 @@ def remove_pm_geo_cache():
         remove(path)
 
 
+def check_access_downgrade(before, after):
+    if 'pm_access.py' not in before or 'pm_access.py' in after:
+        return False
+    directory = ROOT / 'pm'
+    state = read_json(directory / 'state.json', {})
+    if state.get('access_provinces') or present(directory / PM_ACCESS_PLAN):
+        raise ValueError('请在新版后台清空并确认省级访问规则，再回退节点组件')
+    check_no_pm_access_drop_ins()
+    return True
+
+
+def check_no_pm_access_drop_ins():
+    instance_directory = re.compile(rf'node-manager-(?:{"|".join(CORES)})-[0-9]+\.service\.d')
+    for directory in UNITS.iterdir():
+        if instance_directory.fullmatch(directory.name) and present(directory / PM_ACCESS_DROP_IN):
+            raise ValueError(f'{directory.name} 仍有 PM 访问控制启动依赖，请先清空并确认省级访问规则')
+
+
+def remove_pm_access_unit(expected):
+    check_pm_unit(PM_ACCESS_SERVICE, expected)
+    if expected is not None:
+        ctl('disable', '--now', PM_ACCESS_SERVICE)
+        remove(UNITS / PM_ACCESS_SERVICE)
+        ctl('daemon-reload')
+        check_pm_unit(PM_ACCESS_SERVICE, None)
+
+
 def change(binding, before, after, incoming):
     check_current(before)
     check_province_downgrade(before, after)
+    check_access_downgrade(before, after)
     if check_agent_unit().get('ActiveState') != 'active':
         raise ValueError('组件未在线，请先恢复管理服务')
     ensure_idle()
@@ -667,6 +711,11 @@ def change(binding, before, after, incoming):
             ensure_idle()
             check_current(before)
             province_downgrade = check_province_downgrade(before, after)
+            access_downgrade = check_access_downgrade(before, after)
+            access_unit = pm_units.get(PM_ACCESS_SERVICE)
+            if (access_downgrade and (access_unit is not None or present(ROOT / 'pm' / 'owner.json'))
+                    and PM_ACCESS_TABLE in nft_table_names()):
+                raise ValueError('仍存在省级访问规则，请先在新版后台清空并确认')
             check_core_versions(incoming)
             record['active_instances'] = active_instances()
             if province_downgrade:
@@ -674,6 +723,8 @@ def change(binding, before, after, incoming):
                 remove_pm_geo_cache()
             record['phase'] = 'switching'
             write_json(ROOT / JOURNAL, record)
+            if access_downgrade:
+                remove_pm_access_unit(access_unit)
             write_version(after, incoming)
             record['phase'] = 'starting'
             write_json(ROOT / JOURNAL, record)
@@ -810,7 +861,7 @@ def install(args):
     print('管理组件已安装，节点授权及后台首次上报已确认。以后在本机运行 sudo nodehelm 维护。')
 
 
-def check_no_pm_table():
+def nft_table_names():
     try:
         result = subprocess.run(('nft', '-j', '-n', 'list', 'tables'),
                                 capture_output=True, text=True, stdin=subprocess.DEVNULL,
@@ -823,6 +874,7 @@ def check_no_pm_table():
         tables = json.loads(result.stdout)['nftables']
         if not isinstance(tables, list):
             raise ValueError()
+        names = set()
         for row in tables:
             if not isinstance(row, dict) or len(row) != 1:
                 raise ValueError()
@@ -831,15 +883,22 @@ def check_no_pm_table():
             table = row['table']
             if not isinstance(table['family'], str) or not isinstance(table['name'], str):
                 raise ValueError()
+            names.add((table['family'], table['name']))
     except (ValueError, KeyError, TypeError):
         raise ValueError('无法识别 nftables 表清单') from None
-    if any((row.get('table', {}).get('family'), row.get('table', {}).get('name'))
-           in (('ip', 'node_manager_pm'), ('inet', 'node_manager_pm'), ('inet', 'node_manager_pm_block')) for row in tables):
+    return names
+
+
+def check_no_pm_table():
+    managed = {('ip', 'node_manager_pm'), ('inet', 'node_manager_pm'),
+               ('inet', 'node_manager_pm_block'), PM_ACCESS_TABLE}
+    if managed & nft_table_names():
         raise ValueError('仍存在受管 PM 表，请先执行 pm.py disable-empty')
 
 
 def check_purge_runtimes(check_pm):
     check_pm_units({})
+    check_no_pm_access_drop_ins()
     patterns = tuple(f'node-manager-{module}-*.service' for module in ('snell', 'sb', 'fw'))
     for operation in ('list-unit-files', 'list-units'):
         result = ctl(operation, '--all', '--no-legend', '--plain', '--type=service')
@@ -853,7 +912,7 @@ def check_purge_runtimes(check_pm):
 def purge_plan(*, lifecycle=False, preflight=False):
     current = installed_manifest()
     check_current(current)
-    check_pm = present(ROOT / 'pm' / 'owner.json')
+    check_pm = any(present(ROOT / 'pm' / name) for name in ('owner.json', PM_ACCESS_PLAN))
     if not preflight:
         check_purge_runtimes(check_pm)
     drivers = managed_drivers()
@@ -899,7 +958,8 @@ def purge_plan(*, lifecycle=False, preflight=False):
             raise ValueError('请先在后台删除所有受管实例和 PM 规则，再执行 pm.py disable-empty')
         extra = ({MANIFEST, 'agent.lock', 'lifecycle.lock', 'connection-confirmed.json', 'connection-request.json', 'lifecycle-job.json', 'component-backups', *MODULES}
                  | ({'binding.json', 'lifecycle-job.json'} if lifecycle else set()) if module is None
-                 else {'owner.json', 'checkpoint.json', 'ip-watch.json'} | PM_GEO_FILES if module == 'pm' else set())
+                 else {'owner.json', 'checkpoint.json', 'ip-watch.json', PM_ACCESS_PLAN} | PM_GEO_FILES
+                 if module == 'pm' else set())
         for path in validate(directory, lambda p: p.name in module_files | extra | {'configs', 'receipts'}):
             if path.name == 'configs':
                 names = {str(item['port']) + '.conf' for item in state['resources']} if preflight else set()
@@ -921,11 +981,11 @@ def purge_plan(*, lifecycle=False, preflight=False):
                         read_version(version, expected)
                         for item in validate(version, lambda p: p.name in expected):
                             leaf(item)
-            elif preflight and module == 'pm' and path.name in PM_GEO_FILES:
+            elif preflight and module == 'pm' and path.name in PM_GEO_FILES | {PM_ACCESS_PLAN}:
                 try:
                     owned_file(path, private=True)
                 except FileNotFoundError:
-                    # The live downloader can replace a cache during preflight.
+                    # Live PM maintenance can replace a cache or plan during preflight.
                     # Actual purge inventories these files with the agent stopped.
                     pass
             else:

@@ -107,9 +107,15 @@ class Lifecycle:
         states = {name: controller.snapshot() for name, controller in self.controllers.items()}
         if any(state['blocked'] for state in states.values()):
             raise ValueError('模块归属或恢复状态尚未核实')
+        if scope == 'pm' and states['pm'].get('access_provinces'):
+            raise ValueError('请先关闭省级访问白名单，再单独卸载端口流量统计')
         for controller in self.controllers.values():
             if install.present(controller.journal) or install.present(controller.root / 'nft-transition.json'):
                 raise ValueError('存在未恢复业务事务')
+        if states['pm'].get('access_provinces'):
+            # A delete receipt may already be durable when the agent exits
+            # before releasing its PM dependency. Reconcile before inventory.
+            self.controllers['pm'].driver.access_dropins(True)
         selected = MODULES if scope == 'all' else (scope,)
         ports = {item['port'] for name in selected if name != 'pm' for item in states[name]['resources']}
         for name in selected:

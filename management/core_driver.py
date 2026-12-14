@@ -36,6 +36,37 @@ SNAPSHOT_CACHE_MIN_CTIME_AGE_NS = 1_000_000_000
 # Operations never use this cache.
 SNAPSHOT_CACHE_TTL_SECONDS = 600
 
+PM_ACCESS_UNIT = 'node-manager-pm-access.service'
+PM_ACCESS_DROPIN = '50-node-manager-pm-access.conf'
+PM_ACCESS_DEPENDENCY = f'[Unit]\nRequires={PM_ACCESS_UNIT}\nAfter={PM_ACCESS_UNIT}\n'
+
+
+def ordinary_file_owned(info):
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+            and not info.st_mode & 0o022 and info.st_nlink == 1)
+
+
+def access_unit_owned(path, content):
+    expected = content.encode() if isinstance(content, str) else content
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as source:
+            return ordinary_file_owned(os.fstat(fd)) and source.read(len(expected) + 1) == expected
+    except OSError:
+        return False
+
+
+def access_dropin_directory_owned(path):
+    try:
+        info = path.lstat()
+        return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022
+    except OSError:
+        return False
+
+
+def access_dropin_owned(path):
+    return access_dropin_directory_owned(path.parent) and access_unit_owned(path, PM_ACCESS_DEPENDENCY)
+
 
 class ReleaseRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -60,8 +91,7 @@ def stream(source, target, limit, deadline=None):
 
 
 def binary_identity(meta):
-    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
-            or meta.st_mode & 0o022 or meta.st_nlink != 1):
+    if not ordinary_file_owned(meta):
         raise Rejected('核心文件归属或权限无法核实', 'config_changed')
     return (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns,
             meta.st_mode, meta.st_uid, meta.st_nlink)
@@ -278,9 +308,17 @@ class CoreDriver:
                 or not stat.S_ISDIR(code_dir.st_mode) or code_dir.st_uid != os.geteuid()
                 or code_dir.st_mode & 0o022):
             raise Rejected('检测到未登记的实例配置，拒绝变更核心', 'config_changed')
-        if ({p.name for p in self.units.glob(self.unit_pattern())} - unit_names
-                or any(self.units.glob(self.unit_pattern() + '.d'))):
+        if {path.name for path in self.units.glob(self.unit_pattern())} - unit_names:
             raise Rejected('检测到未登记的实例服务文件，拒绝变更核心', 'config_changed')
+        for directory in self.units.glob(self.unit_pattern() + '.d'):
+            # A crash between mkdir/unlink and the matching file operation
+            # can leave an empty directory. It contributes no unit settings.
+            if access_dropin_directory_owned(directory) and not any(directory.iterdir()):
+                continue
+            dependency = directory / PM_ACCESS_DROPIN
+            if (directory.name.removesuffix('.d') not in unit_names or not access_dropin_owned(dependency)
+                    or set(directory.iterdir()) != {dependency}):
+                raise Rejected('检测到未登记的实例服务覆盖配置，拒绝变更核心', 'config_changed')
         for operation in ('list-unit-files', 'list-units'):
             result = command('systemctl', operation, '--all', '--no-legend', '--plain', '--type=service')
             names = (row.split()[0] for row in result.stdout.decode().splitlines() if row.strip())
@@ -571,7 +609,9 @@ class CoreDriver:
 
     def unit_matches(self, port, info, owned):
         if info['DropInPaths']:
-            return False
+            dependency = self.units / f'{self.unit(port)}.d' / PM_ACCESS_DROPIN
+            if info['DropInPaths'] != str(dependency) or not access_dropin_owned(dependency):
+                return False
         if owned:
             return info['LoadState'] == 'loaded' and info['FragmentPath'] == str(self.files(port)[1])
         return info['LoadState'] == 'not-found' and not info['FragmentPath']

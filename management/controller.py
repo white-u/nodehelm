@@ -60,7 +60,7 @@ class Controller:
             if not self.journal.exists():
                 self.driver.upkeep(state)
 
-    def execute(self, raw, *, local=False):
+    def execute(self, raw, *, local=False, before_apply=None):
         # Only this module is accepted: a request for another one is refused here.
         req = request(raw, {self.module: self.spec})
         with (self.root / 'write.lock').open('a') as lock:
@@ -127,6 +127,8 @@ class Controller:
                     after.update(payload)
             # Driver inspection must not mutate anything.
             backup = self.driver.prepare(action, before, after, payload)
+            if action == 'apply' and before_apply is not None:
+                before_apply()
             return self._apply(req, digest, receipt, before, after, backup, local=local)
 
     def _apply(self, req, digest, receipt, before, after, backup, candidate=None, *, local=False):
@@ -212,7 +214,7 @@ class Controller:
                     if journal.get('backup', {}).get('kind') == 'core':
                         self.driver.verify_core(journal['after'], journal['backup'])
                     elif hasattr(self.driver, 'recover_committed'):
-                        self.driver.recover_committed(journal['after'])
+                        self.driver.recover_committed(journal['after'], journal.get('backup', {}))
                     else:
                         # Resource backups already record the affected port, including in older journals.
                         port = journal.get('backup', {}).get('port')

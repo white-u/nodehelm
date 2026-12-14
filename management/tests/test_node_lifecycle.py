@@ -118,6 +118,23 @@ class NodeLifecycleTests(unittest.TestCase):
         self.assertIsNotNone(read(self.engine.path)['current'])
         self.assertEqual(self.finish()['status'], 'succeeded')
         self.assertEqual(self.calls.count(('snell', 'delete', 10086)), 1)
+    def test_preflight_releases_orphaned_dependency_before_inventory(self):
+        import pm
+        self.state('snell', [])
+        meter = self.controllers['pm']
+        write(meter.state, {'installed': True, 'resources': [], 'access_provinces': ['广东省']})
+        units = self.base / 'units'
+        units.mkdir()
+        driver = pm.Driver(meter.root, units)
+        dependency = units / 'node-manager-snell-443.service.d' / pm.PM_ACCESS_DROPIN
+        with patch('pm.command'), patch.object(meter.driver, 'access_dropins', driver.access_dropins, create=True):
+            driver.access_dropins(True, ('snell', {'port': 443}))
+            self.assertTrue(dependency.exists())
+            with patch.object(self.controllers['snell'].driver, 'inspect_inventory',
+                              side_effect=lambda _: self.assertFalse(dependency.exists())) as inventory:
+                self.engine.preflight('snell')
+                inventory.assert_called_once()
+
     def test_interrupted_own_journal_recovers_then_pauses_until_new_attempt(self):
         self.state('snell', [10086])
         self.controllers['snell'].driver.crash = True
@@ -417,9 +434,33 @@ class NodeLifecycleTests(unittest.TestCase):
         self.assertEqual(sent, [None, outcome], 'the result goes out on the very next poll')
         sleep.assert_called_once_with(5)
 
+    def test_access_only_is_hidden_on_baseline_and_when_other_modules_are_blocked(self):
+        write(self.root / 'binding.json', self.binding)
+        write(self.controllers['pm'].state, {'installed': True, 'resources': [],
+                                             'access_provinces': [], 'access_only': True})
+        self.controllers['pm'].driver.unknown = True
+        snapshots = []
+
+        def poll(_binding, _path, payload):
+            snapshots.append(payload['snapshot']['modules']['pm'])
+            if len(snapshots) == 2:
+                self.controllers['snell'].driver.unknown = True
+            if len(snapshots) == 3:
+                self.controllers['snell'].driver.unknown = False
+                self.controllers['fw'].driver.unknown = True
+            if len(snapshots) == 4:
+                raise KeyboardInterrupt
+            return {'pm_access_supported': True}
+
+        with self.agent_runtime(), patch.object(agent, 'exchange', side_effect=poll), patch.object(agent.time, 'sleep'):
+            with self.assertRaises(KeyboardInterrupt):
+                agent.run_action('run')
+        self.assertEqual([item.get('access_only') for item in snapshots], [None, True, None, None])
+
     def test_hub_rollback_preserves_pending_result_and_switches_to_baseline_snapshot(self):
         write(self.root / 'binding.json', self.binding)
-        write(self.controllers['pm'].state, {'installed': True, 'resources': [], 'provinces': ['广东省']})
+        write(self.controllers['pm'].state, {'installed': True, 'resources': [],
+                                            'access_provinces': ['广东省']})
         task = {'request': {'id': 'a' * 32}}
         outcome = {'id': 'a' * 32, 'status': 'succeeded'}
         requests = []
@@ -427,7 +468,7 @@ class NodeLifecycleTests(unittest.TestCase):
         def poll(_binding, _path, payload):
             requests.append(payload)
             if len(requests) == 1:
-                return {'task': task, 'pm_provinces_supported': True}
+                return {'task': task, 'pm_access_supported': True}
             if len(requests) == 2:
                 raise HTTPError('https://panel.example.com', 422, 'unknown field', {}, io.BytesIO())
             return {'task': None}
@@ -438,9 +479,9 @@ class NodeLifecycleTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 agent.run_action('run')
         snapshots = [request['snapshot']['modules']['pm'] for request in requests]
-        self.assertNotIn('provinces', snapshots[0])
-        self.assertEqual(snapshots[1]['provinces'], ['广东省'])
-        self.assertNotIn('provinces', snapshots[2])
+        self.assertNotIn('access_provinces', snapshots[0])
+        self.assertEqual(snapshots[1]['access_provinces'], ['广东省'])
+        self.assertNotIn('access_provinces', snapshots[2])
         self.assertEqual([request['result'] for request in requests], [None, outcome, outcome])
         self.assertFalse((self.root / 'pending-result.json').exists())
 

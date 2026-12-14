@@ -9,12 +9,12 @@ import tempfile
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from controller import Controller
 from modules import SPECS
 from protocol import Rejected, revision
 import pm
 from pm import Driver, LEGACY_TABLE, TABLE, batch, entries, nft, plan, teardown
-from storage import read, write
+from pm_access import TABLE as ACCESS_TABLE
+from storage import read, remove, write
 
 
 def ip(*args, pid=None):
@@ -64,7 +64,7 @@ for line in sys.stdin:
             units = root / 'units'
             units.mkdir()
             driver = Driver(root / 'pm', units)
-            controller = Controller(root / 'pm', driver, SPECS['pm'])
+            controller = pm.PMController(root / 'pm', driver, SPECS['pm'])
             server.bind(('192.0.2.1', port))
             server.settimeout(0.3)
             server6.bind(('2001:db8::1', port))
@@ -93,9 +93,60 @@ for line in sys.stdin:
             def unit_states():
                 return {name: {**unit_info(name), 'UnitFileState': 'enabled'} for name in ('node-manager-pm.service', 'node-manager-pm.timer')}
 
-            with patch('pm.command'), patch.object(driver, 'timer_active', return_value=True), patch.object(driver, 'unit_info', side_effect=unit_info), \
+            with patch('pm.command', return_value=Mock(returncode=0)), patch.object(driver, 'timer_active', return_value=True), patch.object(driver, 'unit_info', side_effect=unit_info), \
                     patch.object(driver, 'unit_states', side_effect=unit_states):
                 assert task(controller, 'install', {}, 1)['status'] == 'succeeded'
+                # An active listener without an individual meter still uses
+                # the node's managed-port access policy, including after boot.
+                v4_access = {'provinces': ['广东省'], 'source': [],
+                             'ranges': {'v4': ['192.0.2.2'], 'v6': ['2001:db8::3']}}
+                v6_access = {'provinces': ['浙江省'], 'source': [],
+                             'ranges': {'v4': ['192.0.2.3'], 'v6': ['2001:db8::2']}}
+                # Shadowsocks accepts native UDP over both families.
+                sb = root / 'sb'
+                sb.mkdir(mode=0o700)
+                write(sb / 'state.json', {'resources': [{'port': port, 'protocol': 'ss2022'}]})
+                with patch.object(driver, 'compile_access', return_value=v4_access):
+                    assert task(controller, 'configure', {'access_provinces': ['广东省']}, 100)['status'] == 'succeeded'
+                assert read(controller.state)['resources'] == []
+                dependency = units / f'node-manager-sb-{port}.service.d' / pm.PM_ACCESS_DROPIN
+                assert dependency.read_text() == pm.PM_ACCESS_DEPENDENCY
+                traffic(40)
+                traffic(40, blocked=True, ipv6=True)
+                nft('delete', 'table', *ACCESS_TABLE.split())
+                driver.access_boot()
+                traffic(40, blocked=True, ipv6=True)
+                write(driver.access_plan, {**v4_access, 'ranges': {'v4': ['bad-range'], 'v6': []}})
+                nft('delete', 'table', *ACCESS_TABLE.split())
+                try:
+                    driver.access_boot()
+                    raise AssertionError('corrupt boot policy was reported as usable')
+                except Rejected as error:
+                    assert error.code == 'pm_access'
+                traffic(40, blocked=True)
+                traffic(40, blocked=True, ipv6=True)
+                write(driver.access_plan, v4_access)
+                driver.access_boot()
+                traffic(40)
+                with patch.object(driver, 'compile_access', return_value=v6_access):
+                    assert task(controller, 'configure', {'access_provinces': ['浙江省']}, 101)['status'] == 'succeeded'
+                traffic(40, blocked=True)
+                traffic(40, ipv6=True)
+                # An interrupted disable keeps the startup dependency and
+                # still restores the old access plan on the next boot.
+                write(controller.journal, {'phase': 'prepared', 'backup': {'access_before': v6_access}})
+                driver.set_access(None, keep_dependencies=True)
+                assert dependency.exists()
+                driver.access_boot()
+                traffic(40, blocked=True)
+                assert read(driver.access_plan) == v6_access
+                remove(controller.journal)
+                assert task(controller, 'configure', {'access_provinces': []}, 102)['status'] == 'succeeded'
+                assert not dependency.exists()
+                traffic(40)
+                traffic(40, ipv6=True)
+                (sb / 'state.json').unlink()
+                print('PASS isolated PM access: unmetered listener, IPv4/IPv6 decisions, boot restore and fallback, disable', flush=True)
                 rule = dict(port=port, name='Test', quota_gb=0, quota_mode='in_out',
                             reset_day=0, expiry_date='', egress_mbps=0)
                 assert task(controller, 'apply', rule, 2)['status'] == 'succeeded'

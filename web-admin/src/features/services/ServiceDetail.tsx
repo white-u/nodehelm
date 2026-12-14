@@ -113,10 +113,14 @@ export function ManagementDetail({ node, module, selectedName, record, refresh, 
   const draftStale = form !== null && baseRevision !== view?.revision
   const chaining = /^[12]\/2/.test(progress)
   const active = !!record?.retrying || !!record?.uncertain || chaining || lifecycleActive(status?.lifecycle) || status?.operations?.some(o => ["queued", "delivered"].includes(o.status))
-  const writable = enabled && !settingsError && !fetchError && status?.bound && status.online && status.compatible && view && !status.snapshot?.blocked && !view.blocked && !active && !busy
+  const readyToWrite = Boolean(enabled && !settingsError && !fetchError && status?.bound && status.online && status.compatible && view && !active && !busy)
+  const writable = readyToWrite && !status?.snapshot?.blocked && !view?.blocked
+  const accessOnly = module === "pm" && view?.access_only === true
+  const accessWritable = module === "pm" && !!view?.installed && !!view.access_provinces && readyToWrite && (writable || accessOnly)
   const configurationAvailable = clientConfig?.revision === view?.revision && !active && !fetchError && !settingsError && !status?.snapshot?.blocked && !view?.blocked
   async function submit(action: string, payload: object, revision = view?.revision, intent?: ApplyIntent, target: Module = module, next?: FollowUp, onTracked?: (id: string, uncertain?: boolean) => void) {
-    if (!writable || !revision) throw new Error("当前配置不可写，请刷新并核实节点状态")
+    const canSubmit = target === "pm" && action === "configure" ? accessWritable : writable
+    if (!canSubmit || !revision) throw new Error("当前配置不可写，请刷新并核实节点状态")
     const id = crypto.randomUUID().replaceAll("-", "")
     const then = next && { module: next.module, action: next.action, payload: next.payload, intent: next.intent }
     const body = JSON.stringify({ id, action, payload, revision, intent, then, ...(target !== "snell" ? { module: target } : {}) })
@@ -222,7 +226,7 @@ export function ManagementDetail({ node, module, selectedName, record, refresh, 
     {enabled === false && <p className="text-sm text-muted-foreground">尚未启用管理写入。后台需要配置 HTTPS 公网地址；现有监控不受此开关控制。</p>}
     {status?.bound && status.online && !status.compatible && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive">管理组件与后台版本不一致，已暂停写入。节点服务不受影响，请升级组件后继续。</p>}
     {status?.bound && !status.online && <p className="text-sm text-muted-foreground">管理组件离线，配置只读。请检查 VPS 上的管理组件。</p>}
-    {status?.snapshot?.blocked && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive">配置漂移或有未完成恢复，已暂停写入及配置查看。请在 VPS 运行 sudo nodehelm；外部修改需先人工核实。</p>}
+    {status?.snapshot?.blocked && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive">{accessOnly ? "端口计量状态需要核实，目前只允许修改省级白名单。" : "配置漂移或有未完成恢复，已暂停写入及配置查看。请在 VPS 运行 sudo nodehelm；外部修改需先人工核实。"}</p>}
     {view?.blocked && !status?.snapshot?.blocked && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive">此模块配置需要核实，已暂停写入和配置查看。</p>}
     {status?.lifecycle && status.lifecycle.status !== "succeeded" ? <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/60 bg-card px-3.5 py-2.5 text-sm shadow-xs" data-testid="lifecycle-summary"><span className={serviceFeedbackClass(status.lifecycle.status, "uninstall")}>{lifecycleLabels[status.lifecycle.status] ?? "卸载结果待确认"} · {status.lifecycle.scope === "all" ? "此节点全部受管服务" : names[status.lifecycle.scope]}</span><Button variant="ghost" onClick={event => showNodeManagement(event.currentTarget)}>查看进度</Button></div> : active && !chaining && !(submittedOperation && !submittedResult) && <p role="status" className="text-sm text-muted-foreground">节点有待完成操作，核实结果后可继续修改。</p>}
   </>
@@ -279,7 +283,7 @@ export function ManagementDetail({ node, module, selectedName, record, refresh, 
       {status?.bound && status.snapshot && !view && <p className="text-sm text-muted-foreground">此管理组件尚未支持 {names[module]}，请升级组件。</p>}
       {status?.bound && view && !view.installed && <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border/70 bg-card p-4 shadow-xs"><div><h3 className="text-sm font-semibold">{module === "pm" ? "尚未启用" : "尚未安装"}</h3><p className="mt-1 text-xs text-muted-foreground">{module === "pm" ? "启用后可配置端口计量、配额和到期策略。" : `安装后即可新增${module === "fw" ? "转发规则" : "实例"}。`}</p></div><Button className="min-h-11" disabled={!writable} onClick={() => { void run(install) }}>{module === "pm" ? "启用流量统计" : `安装 ${names[module]}`}</Button></div>}
       {status?.bound && view?.installed && <>
-        {module === "pm" ? <PmPanel refreshes={refresh.count} key={`${node}/${status.lifecycle?.id ?? ""}/${pmOpening?.seq ?? ""}`} node={selectedName} nodeId={node} live={Boolean(status.online && !fetchError)} snapshot={status.snapshot} view={view} writable={Boolean(writable)} busy={busy} feedback={feedback} refreshing={Boolean(record?.loading)} onDirtyChange={reportPmDirty} run={run} submit={(action, payload, revision, intent, tracked) => submit(action, payload, revision, intent, "pm", undefined, tracked)} operations={status.operations} uncertain={record?.uncertain?.id} retrying={record?.retrying} opening={pmOpening} alerts={alerts} /> : <div className="space-y-3">
+        {module === "pm" ? <PmPanel refreshes={refresh.count} key={`${node}/${status.lifecycle?.id ?? ""}/${pmOpening?.seq ?? ""}`} node={selectedName} nodeId={node} live={Boolean(status.online && !fetchError)} snapshot={status.snapshot} view={view} writable={writable} accessWritable={accessWritable} busy={busy} feedback={feedback} refreshing={Boolean(record?.loading)} onDirtyChange={reportPmDirty} run={run} submit={(action, payload, revision, intent, tracked) => submit(action, payload, revision, intent, "pm", undefined, tracked)} operations={status.operations} uncertain={record?.uncertain?.id} retrying={record?.retrying} opening={pmOpening} alerts={alerts} /> : <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3"><span className="text-xs font-medium text-muted-foreground">{module === "fw" ? "转发规则" : "实例"} · <span className="tnum">{view.resources.length}</span></span><Button className="min-h-10 shadow-xs" disabled={!writable} aria-expanded={!!form && !editing} onClick={event => { void edit(undefined, event.currentTarget) }}><Plus aria-hidden="true" />{`新增${module === "fw" ? "转发规则" : "实例"}`}</Button></div>
           {form && (!editing || !view.resources.some(item => item.port === form.port)) && formPanel}
           {view.resources.map(item => <div key={item.port} data-testid={`instance-${item.port}`} className="space-y-2.5 rounded-xl border border-border/80 bg-card p-3.5 shadow-xs transition-colors hover:border-border">
