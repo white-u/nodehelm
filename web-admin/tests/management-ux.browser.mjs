@@ -112,7 +112,7 @@ try {
   assert(token, 'the UI provides an enrollment code')
   await api('/api/management-agent/v1/enroll', { enrollment: token, credential, boot_id: '' })
   await enrollment.getByText('上次读取离线', { exact: true }).waitFor()
-  assert.equal(await enrollment.getByText('管理组件与后台版本不一致，请先升级组件。', { exact: true }).count(), 0)
+  assert.equal(await enrollment.getByRole('alert').filter({ hasText: '管理组件与后台版本不一致' }).count(), 0)
   assert.equal(await enrollment.getByTestId('component-outdated').count(), 0)
   await poll()
   await enrollment.getByText('上次读取在线', { exact: true }).waitFor()
@@ -121,14 +121,14 @@ try {
 
   // Existing instances lead to the module even before traffic statistics are enabled.
   await first.getByRole('button', { name: /流量统计/ }).click()
-  await button(detail, '启用流量统计').waitFor()
+  await button(detail, '启用流量与访问控制').waitFor()
   await select('snell')
 
   // Installing the dependency in the creation form preserves the unsaved instance.
   await button(detail, '新增实例').click()
   await name.fill('端口测试草稿')
   await port.fill('23456')
-  let submitted = await submit(button(instance, '启用流量统计'), '启用流量统计')
+  let submitted = await submit(button(instance, '启用流量与访问控制'), '启用流量与访问控制')
   assert.equal(submitted.task.request.module, 'pm')
   assert.equal(submitted.task.request.action, 'install')
   pm.installed = true

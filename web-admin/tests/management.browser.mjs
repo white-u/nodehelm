@@ -281,23 +281,29 @@ try {
   const savedPolicies=snapshot.modules.pm.resources
   snapshot.modules.pm.resources=[snapshot,...Object.values(snapshot.modules).filter(view=>view!==snapshot.modules.pm)].flatMap(view=>view.resources.filter(resource=>resource.port>=1024&&view.runtime[resource.port]==='active').map(resource=>({name:resource.name,port:resource.port,quota_gb:0,quota_mode:'in_out',reset_day:0,expiry_date:'',egress_mbps:0})))
   await poll();await select('pm');await refresh()
-  await instances.getByText('所有可用端口均已添加流量统计规则。',{exact:true}).waitFor()
+  await instances.getByText('所有可用端口均已添加规则。',{exact:true}).waitFor()
   assert(await instances.getByRole('button',{name:'新增流量统计规则',exact:true}).isDisabled())
   snapshot.modules.pm.resources=savedPolicies
   snapshot.modules.pm.installed=false;await poll();await select('pm');await refresh()
-  task=await submit(instances.getByRole('button',{name:'启用流量统计',exact:true}));assert.equal(task.request.action,'install')
+  task=await submit(instances.getByRole('button',{name:'启用流量与访问控制',exact:true}));assert.equal(task.request.action,'install')
   snapshot.modules.pm.installed=true;await finish(task)
   // The node-level whitelist is offered only when its management component supports it.
   const provinceWhitelist=instances.getByTestId('pm-province-whitelist')
   const provinceEditor=provinceWhitelist.getByTestId('pm-province-editor')
+  await page.getByTestId(`node-module-${id}-pm`).getByText('流量与访问控制',{exact:true}).waitFor()
+  await provinceWhitelist.getByRole('heading',{name:'节点省级白名单'}).waitFor()
+  await instances.getByRole('heading',{name:/^端口规则/}).waitFor()
   const configureProvinces=provinceWhitelist.getByRole('button',{name:'设置省级白名单',exact:true})
   await provinceWhitelist.getByText('升级节点管理组件后可设置。',{exact:true}).waitFor()
   assert.equal(await configureProvinces.count(),0)
   snapshot.modules.pm.provinces=['广东省'];snapshot.modules.pm.access_provinces=[]
   await poll();await refresh()
-  await provinceWhitelist.getByText('连接限制未启用',{exact:true}).waitFor()
+  await provinceWhitelist.getByText('未启用',{exact:true}).waitFor()
   await provinceWhitelist.getByText('旧版省份选择（待确认启用） · 广东省',{exact:true}).waitFor()
+  const scopeHint=provinceWhitelist.getByText(/适用于本节点全部受管.*含未计量端口/)
+  assert.equal(await scopeHint.count(),0)
   await configureProvinces.click()
+  await scopeHint.waitFor()
   const saveProvinces=provinceEditor.getByRole('button',{name:'保存白名单',exact:true})
   assert(await provinceEditor.getByRole('checkbox',{name:'广东省',exact:true}).isChecked(),'saved settings can be reused only after a decision')
   await saveProvinces.click()
@@ -310,7 +316,7 @@ try {
   delete snapshot.modules.pm.provinces
   snapshot.modules.pm.revision='aa'.repeat(32)
   await finish(task);await provinceEditor.waitFor({state:'detached'})
-  await provinceWhitelist.getByText('连接限制未启用',{exact:true}).waitFor()
+  await provinceWhitelist.getByText('未启用',{exact:true}).waitFor()
 
   await configureProvinces.click()
   assert(await saveProvinces.isDisabled(),'an empty, unchanged allowlist cannot be submitted')
@@ -324,7 +330,7 @@ try {
   snapshot.modules.pm.access_ready=false
   snapshot.blocked=true;snapshot.modules.pm.blocked=true
   await finish(task);await provinceEditor.waitFor({state:'detached'})
-  await provinceWhitelist.getByText('北京市、广东省',{exact:true}).waitFor()
+  await provinceWhitelist.getByText('已选地区 北京市、广东省',{exact:true}).waitFor()
   await provinceWhitelist.getByText('连接限制生效状态待确认，请刷新此节点。',{exact:true}).waitFor()
   assert(await configureProvinces.isDisabled(),'a generic blocked state locks the access editor too')
   snapshot.modules.pm.access_only=true
@@ -335,6 +341,7 @@ try {
   task=await submit(provinceEditor.getByRole('button',{name:'重试应用',exact:true}))
   assert.deepEqual(task.request.payload,{access_provinces:['北京市','广东省']},'the current configuration can be applied again unchanged')
   snapshot.modules.pm.access_ready=true;await finish(task);await provinceEditor.waitFor({state:'detached'})
+  await provinceWhitelist.getByText('仅允许 北京市、广东省',{exact:true}).waitFor()
   delete snapshot.modules.pm.access_only
   snapshot.blocked=false;snapshot.modules.pm.blocked=false
   await poll();await refresh()
@@ -347,7 +354,7 @@ try {
   snapshot.modules.pm.access_provinces=[];snapshot.modules.pm.revision='ac'.repeat(32)
   delete snapshot.modules.pm.access_ready
   await finish(task);await provinceEditor.waitFor({state:'detached'})
-  await provinceWhitelist.getByText('连接限制未启用',{exact:true}).waitFor()
+  await provinceWhitelist.getByText('未启用',{exact:true}).waitFor()
 
   await instances.getByRole('button',{name:'新增流量统计规则',exact:true}).click();await pmEditor.getByLabel('业务端口',{exact:true}).selectOption('23456');assert.equal(await page.locator('[data-testid^="pm-rule-"] [data-testid="pm-policy-editor"]').count(),0,'a new rule opens under its button')
   // A new rule warns at 3, alarms at 5 and blocks from the 6th.
@@ -391,16 +398,28 @@ try {
   snapshot.modules.pm.usage={'23456':{rx:0,tx:0,sampled_at:Math.floor(Date.now()/1000),period_start:'',alert:'normal',ip_count:4,ip_level:1,ip_alert:1,ip_list:['198.51.100.1','198.51.100.2','198.51.100.3','2001:db8::4'],
     ip_info:{'198.51.100.1':['CN','广东省','深圳市','电信'],'198.51.100.2':['CN','北京市','北京市','联通'],'2001:db8::4':['SG','','','Singtel']}}}
   await finish(task);await pmEditor.waitFor({state:'detached'});await instances.getByText(/>2 告警 · >7 报警/).waitFor()
-  const online=instances.locator('details').filter({hasText:'TCP 在线 IP 4 个 · 告警'})
+  const online=instances.getByRole('button',{name:'TCP 在线 IP 4 个 · 告警'})
+  const traffic=instances.getByRole('button',{name:'用量详情（近 7 天）'})
+  const panel=instances.locator('#'+await online.getAttribute('aria-controls'))
   assert.match(await online.getAttribute('class'),/text-amber/)
-  await online.locator('summary').click()
-  const rows=online.getByRole('listitem')
+  await online.scrollIntoViewIfNeeded()
+  const position=locator=>locator.evaluate(el=>[el.offsetLeft,el.offsetTop])
+  const before=await position(online)
+  assert.equal(before[1],(await position(traffic))[1])
+  await online.click()
+  await panel.waitFor()
+  assert.deepEqual(await position(online),before)
+  await online.click()
+  await panel.waitFor({state:'hidden'})
+  assert.deepEqual(await position(online),before)
+  await online.click()
+  const rows=panel.getByRole('listitem')
   assert.deepEqual(await rows.allTextContents(),['198.51.100.1广东 · 深圳电信','198.51.100.2北京联通','198.51.100.3未知未知运营商','2001:db8::4新加坡Singtel'])
   delete snapshot.modules.pm.usage['23456'].ip_info
   // The week's chart is the Hub's difference between two reports.
   snapshot.modules.pm.usage['23456']={...snapshot.modules.pm.usage['23456'],rx:3*1048576,tx:1048576};await poll();await refresh()
   await rows.first().getByText('未知',{exact:true}).waitFor()
-  await instances.getByRole('button',{name:'用量详情（近 7 天）'}).click()
+  await traffic.click()
   await instances.getByText(/^近 7 天已记录 入站 3\.00 MB · 出站 1\.00 MB/).waitFor()
   const today=new Date();await instances.getByRole('button',{name:new RegExp(`^${today.getUTCMonth()+1}/${today.getUTCDate()} 入站 3\\.00 MB`)}).click()
   await instances.getByText(/小时用量 UTC/).waitFor()

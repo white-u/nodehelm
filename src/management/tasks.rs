@@ -292,7 +292,7 @@ pub(super) fn validate_request(op: &Operation) -> Result<()> {
 
 pub(super) fn validate_province_config_capability(selected: &Value) -> Result<()> {
     if selected["installed"] != true {
-        refuse!("请先启用端口流量统计");
+        refuse!("请先启用流量与访问控制");
     }
     if !selected["access_provinces"].is_array() {
         refuse!("节点管理组件尚不支持省份访问规则，请先升级组件");
@@ -807,7 +807,7 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
                     Some("config_changed") => "配置或实例运行状态已变化，请在 VPS 核实",
                     Some("pm_port") => "请先启动本后台创建的业务实例，再添加流量统计规则",
                     Some("pm_dependency") if action == "apply" => {
-                        "端口仍有关联规则，请先到端口流量统计核实并清理"
+                        "端口仍有关联规则，请先到流量与访问控制核实并清理"
                     }
                     Some("pm_dependency") => "仍有关联流量统计规则或无法确认端口策略，请在 VPS 核实",
                     Some("pm_nft") => "nftables 不可用或规则检查失败，请查看 VPS 日志",
@@ -867,7 +867,7 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
                     let module = match module.as_str() {
                         "sb" => "singbox",
                         "fw" => "realm 转发",
-                        "pm" => "端口流量统计",
+                        "pm" => "流量与访问控制",
                         _ => "Snell",
                     };
                     let action = match action.as_str() {

@@ -220,7 +220,7 @@ try {
   assert.deepEqual(errors,[])
   // A node that will never answer: the way out asks for its exact name.
   fixtures.set(all.id,{...wholeRunning,online:false,abandonable:true,component_current:false,lifecycle:{...wholeRunning.lifecycle,status:'interrupted',underlying_status:'running',message:'fixture dead node'}})
-  await refresh();await page.getByTestId('component-outdated').waitFor()
+  await refresh();await page.getByTestId('component-outdated').getByText('sudo python3 /opt/node-manager/install.py upgrade',{exact:true}).waitFor()
   let abandoned
   await page.route(`**/api/management/${all.id}/abandon`,route=>{abandoned=route.request().postDataJSON();fixtures.delete(all.id);return route.fulfill({status:200,contentType:'application/json',body:'{"message":"ok"}'})})
   await maintenance.getByTestId('abandon-node').locator('summary').click()

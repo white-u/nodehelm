@@ -168,6 +168,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
       })
     }}>
       {staleNotice}
+      <p className="text-xs text-muted-foreground">适用于本节点全部受管 Snell、singbox 和 Realm 端口，含未计量端口。</p>
       <fieldset disabled={!accessWritable || formBusy} className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
         <legend className="sr-only">选择省级地区</legend>
         {pmProvinces.map(province => <label key={province} className="flex min-w-0 items-center gap-2 rounded-lg border border-border/70 px-2.5 py-2 text-sm font-medium has-checked:border-primary/45 has-checked:bg-primary/10">
@@ -227,18 +228,15 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
     <div className="space-y-3">
       {view?.blocked && <p className="text-sm text-destructive">流量统计状态需要在 VPS 核实。规则表确认已缺失时，可由 root 执行 python3 /opt/node-manager/pm.py repair --confirm-checkpoint-loss，从最近的持久检查点重建。</p>}
       {form && !view?.installed && editor}
-      {!view ? <p>此管理组件尚未上报受管流量统计。绑定并升级组件后可配置。</p> :
-        !view.installed ? <p className="text-sm text-muted-foreground">请先启用流量统计。</p> : <>
-          <div data-testid="pm-province-whitelist" className="min-w-0 space-y-2.5 rounded-xl border border-border/80 bg-card p-4 shadow-xs">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 space-y-1">
-                <h3 className="text-sm font-semibold">省级白名单</h3>
-                <p className="text-xs text-muted-foreground">启用后仅允许所选地区的外部来源 IP 连接本节点受管的 Snell、singbox 和 Realm 端口，含未添加流量统计的端口。其他地区及归属未知的外部来源将被拒绝。</p>
-              </div>
-              {accessProvinces && <Button type="button" variant="outline" className="min-h-10" disabled={!accessWritable || formBusy} aria-expanded={provinceDraft !== null} onClick={event => { void editProvinces(event.currentTarget) }}><Pencil aria-hidden="true" />{provinceDraft ? "收起编辑" : "设置省级白名单"}</Button>}
+      {!view ? <p>此管理组件尚未上报「{names.pm}」状态。绑定并升级组件后可配置。</p> :
+        !view.installed ? <p className="text-sm text-muted-foreground">请先启用「{names.pm}」。</p> : <>
+          <section aria-labelledby="pm-access-title" data-testid="pm-province-whitelist" className="min-w-0 space-y-3 rounded-xl border border-border/80 bg-card p-4 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h3 id="pm-access-title" className="text-sm font-semibold">节点省级白名单</h3>
+              {accessProvinces && <Button type="button" variant="outline" className="min-h-10" disabled={!accessWritable || formBusy} aria-label={provinceDraft ? "收起编辑" : "设置省级白名单"} aria-expanded={provinceDraft !== null} onClick={event => { void editProvinces(event.currentTarget) }}><Pencil aria-hidden="true" />{provinceDraft ? "收起" : "设置"}</Button>}
             </div>
             {accessProvinces
-              ? <p className="text-sm">{accessProvinces.length ? accessProvinces.join("、") : <span className="text-muted-foreground">连接限制未启用</span>}</p>
+              ? <p className="text-sm">{accessProvinces.length ? `${live && view.access_ready ? "仅允许" : "已选地区"} ${accessProvinces.join("、")}` : <span className="text-muted-foreground">未启用</span>}</p>
               : <p className="text-xs text-muted-foreground">升级节点管理组件后可设置。</p>}
             {!accessProvinces?.length && !!legacyProvinces?.length && <div className="space-y-1 text-xs text-muted-foreground">
               <p>旧版省份选择（待确认启用） · {legacyProvinces.join("、")}</p>
@@ -246,10 +244,13 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
             </div>}
             {live && !!accessProvinces?.length && view.access_ready !== true && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{view.access_ready === false && accessWritable ? "连接限制未通过检查，可按当前设置重试。" : "连接限制生效状态待确认，请刷新此节点。"}</p>}
             {provinceEditor}
+          </section>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <h3 className="text-sm font-semibold">端口规则 <span className="ml-1 font-normal text-muted-foreground tnum">{rules?.length ?? 0}</span></h3>
+            <Button className="min-h-10 shadow-xs" disabled={!writable || formBusy || !candidates.length} aria-expanded={!!form && !editing} onClick={event => { void edit(undefined, event.currentTarget) }}><Plus aria-hidden="true" />新增流量统计规则</Button>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-3"><span className="text-xs font-medium text-muted-foreground">端口规则 · <span className="tnum">{rules?.length ?? 0}</span></span><Button className="min-h-10 shadow-xs" disabled={!writable || formBusy || !candidates.length} aria-expanded={!!form && !editing} onClick={event => { void edit(undefined, event.currentTarget) }}><Plus aria-hidden="true" />新增流量统计规则</Button></div>
           {form && (!editing || !rules?.some(rule => rule.port === form.port)) && editor}
-          {!candidates.length && <p className="text-sm text-muted-foreground">{eligible.length ? "所有可用端口均已添加流量统计规则。" : "暂无可用业务端口。请先启动监听 1024–65535 的 Snell、singbox 或 realm 转发实例。"}</p>}
+          {!candidates.length && <p className="text-sm text-muted-foreground">{eligible.length ? "所有可用端口均已添加规则。" : "请先启动监听 1024–65535 端口的受管业务。"}</p>}
           {rules?.map(rule => {
             const business = businesses.find(item => item.port === rule.port)
             const usage = view.usage?.[String(rule.port)]
@@ -285,7 +286,6 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
                 <div className="flex flex-wrap items-center gap-2.5 text-xs">
                   <p className="inline-flex items-center gap-1.5 rounded-lg bg-muted/55 px-2.5 py-1 tabular-nums"><span aria-hidden="true" className="size-2 rounded-full bg-blue-300 dark:bg-blue-400/70" /><span className="text-muted-foreground">入站 </span><span className="font-medium text-foreground">{gib(usage.rx)} GiB</span></p>
                   <p className="inline-flex items-center gap-1.5 rounded-lg bg-muted/55 px-2.5 py-1 tabular-nums"><span aria-hidden="true" className="size-2 rounded-full bg-blue-600 dark:bg-blue-400" /><span className="text-muted-foreground">出站 </span><span className="font-medium text-foreground">{gib(usage.tx)} GiB</span></p>
-                  <OnlineIps usage={usage} live={live} />
                 </div>
               </> : <p className="text-muted-foreground">用量未知，请核实 VPS 上的流量统计服务。</p>}
               {/* Policy Summary Always Visible */}
@@ -307,8 +307,9 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
                   <dd className="mt-0.5 break-all font-mono text-foreground">{rule.ip_limit.whitelist.join(", ")}</dd>
                 </div>}
               </dl>
-              <div className="flex flex-wrap items-start gap-x-6 gap-y-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
                 <PortTraffic key={`${nodeId}:${rule.port}`} node={nodeId} port={rule.port} refreshes={refreshes} />
+                {usage && <OnlineIps port={rule.port} usage={usage} live={live} />}
               </div>
             </div>
           })}
@@ -328,21 +329,21 @@ export function PmFields({ form, setForm, busy, alerts = true }: { form: PmDraft
       <label className="grid gap-1.5 text-sm font-medium">每月重置日（0 关闭）<Input className="block tnum" type="number" required min={0} max={31} value={form.reset_day} onChange={e => setForm({ ...form, reset_day: Number(e.target.value) })} /></label>
       <label className="grid gap-1.5 text-sm font-medium">到期日期（可选）<Input type="date" value={form.expiry_date} onChange={e => setForm({ ...form, expiry_date: e.target.value })} /></label>
       <label className="grid gap-1.5 text-sm font-medium">出站超速丢包（Mbps，0 关闭）<Input className="block tnum" type="number" required min={0} max={10000} value={form.egress_mbps} onChange={e => setForm({ ...form, egress_mbps: Number(e.target.value) })} /></label>
-      <p className="text-xs text-muted-foreground sm:col-span-2">重置按 UTC，每月不足指定日时取月末。到期日 UTC 结束后开始阻断。定时任务约每分钟保存用量，异常重启可能丢失最近一次保存后的用量。</p>
+      <p className="text-xs text-muted-foreground sm:col-span-2">按 UTC 重置，缺少指定日时取月末。到期日结束后阻断。</p>
     </fieldset>
     <fieldset disabled={busy} className="grid gap-3.5 rounded-xl bg-muted/35 p-3.5 sm:grid-cols-2">
       <legend className="float-left -mb-1 text-xs font-semibold text-muted-foreground sm:col-span-2">IP 告警与阻断</legend>
       <label className="grid gap-1.5 text-sm font-medium">告警：在线 IP 超过（0 关闭）<Input className="block tnum" aria-label="告警：在线 IP 超过（0 关闭）" type="number" required min={0} max={ipThresholdMax} value={form.max_ips} onChange={e => setForm(pmWarnChange(form, Number(e.target.value)))} /></label>
       <label className="grid gap-1.5 text-sm font-medium">报警：在线 IP 超过<Input className="block tnum" aria-label="报警：在线 IP 超过" type="number" required min={Math.max(1, form.max_ips)} max={ipThresholdMax} disabled={!form.max_ips} value={form.alarm_ips} onChange={e => setForm(pmAlarmChange(form, Number(e.target.value)))} /></label>
       <label className="grid gap-1.5 text-sm font-medium">重复提醒间隔（分钟）<Input className="block tnum" type="number" required min={1} max={525600} disabled={!form.max_ips} value={form.cooldown_min} onChange={e => setForm({ ...form, cooldown_min: Number(e.target.value) })} /></label>
-      <p className="text-xs text-muted-foreground sm:col-span-2">告警和报警只发送提醒，不影响连接；报警是更高一级。</p>
       <div className="grid gap-2 rounded-xl border border-border/70 bg-card p-3.5 sm:col-span-2">
         <label className="flex items-center gap-2 font-medium"><input type="checkbox" className="size-4 accent-primary" disabled={!form.max_ips} checked={form.max_ips > 0 && form.block} onChange={e => setForm({ ...form, block: e.target.checked })} />超过阈值时阻断新增 IP</label>
-        <p className="text-xs text-muted-foreground">{form.max_ips > 0 ? "开启后保留最早在线的 IP，超出的新增 IP 30 分钟内无法连接此端口（TCP 和 UDP），到期自动解除。" : "请先设置告警阈值。"}</p>
+        {!form.max_ips && <p className="text-xs text-muted-foreground">请先设置告警阈值。</p>}
+        {form.max_ips > 0 && form.block && <p className="text-xs text-muted-foreground">超出阈值的新增 IP 将被阻断 30 分钟（TCP 和 UDP）。</p>}
         {form.max_ips > 0 && form.block && <label className="grid gap-1.5 text-sm font-medium">阻断：在线 IP 超过<Input className="block tnum sm:max-w-48" aria-label="阻断：在线 IP 超过" type="number" required min={form.alarm_ips + 1} max={ipThresholdMax} value={form.block_ips} onChange={e => setForm({ ...form, block_ips: Number(e.target.value) })} /></label>}
       </div>
       {form.max_ips > 0 && <p className="text-xs text-muted-foreground sm:col-span-2">{ipThresholds(form)}</p>}
-      <details className="text-xs text-muted-foreground sm:col-span-2"><summary className="cursor-pointer">统计与阻断说明</summary><p className="mt-2">每分钟检查，IP 连续两次在线才计数，所以触发阈值阻断前，新增 IP 可能有 1–2 分钟可用。扫描和 Reality 验证失败不计入。超过阈值后按重复提醒间隔推送。修改告警或阻断阈值后，下一分钟重新判断。节点重启后清空阈值阻断。</p></details>
+      <details className="text-xs text-muted-foreground sm:col-span-2"><summary className="cursor-pointer">统计与阻断说明</summary><p className="mt-2">每分钟检查一次，连续两次在线才计数。扫描和 Reality 验证失败不计入。告警和报警仅提醒，超限时按设置的间隔重复推送。</p><p className="mt-2">阻断保留最早在线的 IP，新增 IP 可能有 1–2 分钟可用。修改阈值后下一分钟重新判断。重启会清空临时阻断。</p><p className="mt-2">用量约每分钟保存一次，异常重启可能丢失上次保存后的用量。</p></details>
     </fieldset>
     {!alerts && (form.quota_gb > 0 || form.max_ips > 0) && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">提醒推送未启用，可在“通知”页配置。</p>}
   </>
@@ -358,17 +359,22 @@ function ipRegion(country: string, province: string, city: string) {
   return [...new Set(parts.filter(Boolean))].join(" · ") || name || "未知"
 }
 
-/** Online TCP addresses, counted for every rule; coloured by level when the rule has a limit. */
-function OnlineIps({ usage, live }: { usage: PmUsage; live: boolean }) {
+const detailToggle = "cursor-pointer inline-flex items-center gap-1 rounded-md bg-muted/50 px-2.5 py-1 transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+
+/** Both toggles stay in the first row while their panels take the full width below. */
+function OnlineIps({ usage, port, live }: { usage: PmUsage; port: number; live: boolean }) {
+  const [open, setOpen] = useState(false)
   if (usage.ip_count == null) return null
-  if (!live) return <p className="text-muted-foreground">TCP 在线 IP 待确认</p>
+  if (!live) return <span className="text-muted-foreground">TCP 在线 IP 待确认</span>
   const list = usage.ip_list ?? []
-  const tone = usage.ip_level === 2 ? "text-destructive" : usage.ip_level === 1 ? "text-amber-600 dark:text-amber-400" : undefined
+  const tone = usage.ip_level === 2 ? "text-destructive" : usage.ip_level === 1 ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground hover:text-foreground"
   const label = `TCP 在线 IP ${usage.ip_count} 个${usage.ip_level === 2 ? " · 报警" : usage.ip_level === 1 ? " · 告警" : ""}`
-  if (!list.length) return <p className={tone}>{label}</p>
-  return <details className={`min-w-0 open:basis-full ${tone ?? ""}`}>
-    <summary className="w-fit cursor-pointer">{label}</summary>
-    <div className="@container mt-2 text-foreground">
+  if (!list.length) return <span className={tone}>{label}</span>
+  return <>
+    <button type="button" aria-expanded={open} aria-controls={`pm-ips-${port}`} className={`${detailToggle} ${tone}`} onClick={() => setOpen(!open)}>
+      <span aria-hidden="true">{open ? "▾" : "▸"}</span><span>{label}</span>
+    </button>
+    <div id={`pm-ips-${port}`} hidden={!open} className="@container order-1 mt-1 min-w-0 basis-full">
       <ul className="divide-y rounded-lg border px-3">
         {list.map(ip => {
           const [country = "", province = "", city = "", isp] = usage.ip_info?.[ip] ?? []
@@ -379,9 +385,9 @@ function OnlineIps({ usage, live }: { usage: PmUsage; live: boolean }) {
           </li>
         })}
       </ul>
-      <p className="mt-1.5 text-muted-foreground">{usage.ip_count > list.length && `显示前 ${list.length} 个。 `}仅计入连续两分钟以上的 TCP 来源地址。归属地参考 ip2region。</p>
+      <p className="mt-1.5 text-muted-foreground">{usage.ip_count > list.length && `显示前 ${list.length} 个。 `}连续两次检测在线 · 归属地来自 ip2region</p>
     </div>
-  </details>
+  </>
 }
 
 /** Lazy, bounded history: seven UTC days and a complete 24-hour drill-down. */
@@ -415,9 +421,8 @@ function PortTraffic({ node, port, refreshes }: { node: number; port: number; re
   const days = pmTrafficBars(hours ?? [], now)
   const chosen = days.find(item => item.key === day)
   const items = chosen ? pmTrafficBars(hours ?? [], now, chosen.key) : days
-  // A toggle in the card's detail row, and its panel below the row (order-1) at full width.
   return <>
-    <button type="button" aria-expanded={open} aria-controls={`pm-traffic-${port}`} className="cursor-pointer rounded-md bg-muted/50 px-2.5 py-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring" onClick={() => { setOpen(!open); if (!open && hours === null) void load() }}><span aria-hidden="true">{open ? "▾" : "▸"}</span> 用量详情（近 7 天）</button>
+    <button type="button" aria-expanded={open} aria-controls={`pm-traffic-${port}`} className={`${detailToggle} text-muted-foreground hover:text-foreground`} onClick={() => { setOpen(!open); if (!open && hours === null) void load() }}><span aria-hidden="true">{open ? "▾" : "▸"}</span> 用量详情（近 7 天）</button>
     <div id={`pm-traffic-${port}`} hidden={!open} className="order-1 mt-1 min-w-0 basis-full space-y-3 rounded-xl bg-muted/35 p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3">

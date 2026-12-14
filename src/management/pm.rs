@@ -184,8 +184,16 @@ pub(super) fn events(old: &Value, new: &Value, thresholds: &[u64]) -> (Vec<Strin
                 level,
                 ips: state["ip_list"]
                     .as_array()
-                    .map(|l| l.iter().filter_map(|ip| ip.as_str().map(str::to_owned)).collect())
-                    .unwrap_or_default(),
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|ip| {
+                        let info = state["ip_info"]
+                            .get(ip)
+                            .and_then(|fields| serde_json::from_value(fields.clone()).ok());
+                        (ip.to_owned(), info)
+                    })
+                    .collect(),
             });
         }
     }

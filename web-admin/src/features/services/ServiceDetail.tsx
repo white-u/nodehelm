@@ -160,8 +160,8 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
     }
   }
   async function install() {
-    const question = module === "pm" ? `在 ${selectedName} 启用流量统计？目标 VPS 需预装 nftables，启用会创建独立的规则表和定时任务。` : `在 ${selectedName} 安装独立的 ${names[module]} 核心？不接管旧服务、不修改防火墙。`
-    if (await confirm(question, { label: module === "pm" ? "启用流量统计" : `安装 ${names[module]}` })) await submit("install", {})
+    const question = module === "pm" ? `在 ${selectedName} 启用「${names.pm}」？目标 VPS 需预装 nftables，启用会创建独立的规则表和定时任务。` : `在 ${selectedName} 安装独立的 ${names[module]} 核心？不接管旧服务、不修改防火墙。`
+    if (await confirm(question, { label: module === "pm" ? `启用${names.pm}` : `安装 ${names[module]}` })) await submit("install", {})
   }
   async function showConfiguration(port: number) {
     if (configLoading !== null) return
@@ -250,7 +250,7 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
         const payload = instancePayload(module, form)
         if (!editing && withPm && pmBlocked(status?.snapshot, form.port)) throw new Error(pmBlocked(status?.snapshot, form.port))
         const pm = !editing && withPm ? pmPayload({ ...withPm, port: payload.port, name: payload.name }) : null
-        if (!await confirm(`应用到 ${selectedName} 的 ${form.port}？名称：${payload.name}。${editing ? `${payload.rotate ? "将更换密钥，旧的客户端配置随即失效，需重新导入。" : ""}该实例将重启。` : "将创建并启动此实例。"}${pm ? `实例运行后应用流量统计规则（${pmSummary(pm)}）。` : ""}`, { label: "确认应用" })) return
+        if (!await confirm(`应用到 ${selectedName} 的 ${form.port}？名称：${payload.name}。${editing ? `${payload.rotate ? "将更换密钥，旧的客户端配置随即失效，需重新导入。" : ""}该实例将重启。` : "将创建并启动此实例。"}${module === "fw" ? "请确认目标认证与入口限制。" : ""}${pm ? `实例运行后应用流量统计规则（${pmSummary(pm)}）。` : ""}`, { label: "确认应用" })) return
         const next: FollowUp | undefined = pm ? { module: "pm", action: "apply", payload: pm, intent: "create", steps: ["创建实例", "应用流量统计规则"], done: "实例和流量统计规则已完成。", draft: pmDraft(pm) } : undefined
         await submit("apply", payload, baseRevision, editing ? "update" : "create", module, next, (id, uncertain) => setPendingForm({ id, uncertain }))
       })
@@ -273,9 +273,9 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
       </fieldset>
       {module !== "fw" && <details className="rounded-xl bg-muted/45 p-3.5 text-sm" open={clientExpanded} onToggle={event => setClientExpanded(event.currentTarget.open)}><summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">客户端地址与端口</summary><div className="mt-3 space-y-2.5"><label className="grid gap-1.5 text-sm font-medium">客户端访问地址<Input required maxLength={253} disabled={formBusy} value={form.host ?? ""} onChange={event => setForm({ ...form, host: event.target.value })} /></label>{defaultAddress && form.host !== defaultAddress && <Button type="button" variant="ghost" disabled={formBusy} onClick={() => setForm({ ...form, host: defaultAddress })}>采用当前节点地址</Button>}<label className="grid gap-1.5 text-sm font-medium">客户端访问端口<Input className="block tnum" type="number" required min={1} max={65535} disabled={formBusy} aria-describedby="client-port-hint" value={form.public_port} onChange={event => setForm({ ...form, public_port: Number(event.target.value) })} /></label><p id="client-port-hint" className="break-all text-xs text-muted-foreground">{form.host && form.public_port !== form.port ? `${form.host.includes(":") ? `[${form.host}]` : form.host}:${form.public_port || "?"} → 监听 ${form.port || "?"}` : "默认与监听端口相同；写入客户端配置和分享链接。"}</p></div></details>}
       {editing && module !== "fw" && <label className="flex items-center gap-2.5 rounded-xl bg-muted/45 p-3.5 text-sm font-medium"><input type="checkbox" className="size-4 accent-primary" disabled={formBusy} checked={!!form.rotate} onChange={event => setForm({ ...form, rotate: event.target.checked || undefined })} />更换密钥<span className="text-xs font-normal text-muted-foreground">{form.protocol === "reality" || form.protocol === "tls" ? "重新生成 UUID" : "重新生成密钥"}，旧客户端将无法连接</span></label>}
-      {!editing && <PmOption port={form.port} blocked={pmBlocked(status?.snapshot, form.port)} draft={withPm} busy={formBusy} onChange={setWithPm} name={form.name} alerts={alerts} enable={form.port >= 1024 && !pmView?.installed && !!pmView ? () => { void run(async () => { if (await confirm(`在 ${selectedName} 启用流量统计？目标 VPS 需预装 nftables。`, { label: "启用流量统计" })) await submit("install", {}, pmView.revision, undefined, "pm") }) } : undefined} canEnable={Boolean(writable) && !pmView?.blocked} />}
+      {!editing && <PmOption port={form.port} blocked={pmBlocked(status?.snapshot, form.port)} draft={withPm} busy={formBusy} onChange={setWithPm} name={form.name} alerts={alerts} enable={form.port >= 1024 && !pmView?.installed && !!pmView ? () => { void run(async () => { if (await confirm(`在 ${selectedName} 启用「${names.pm}」？目标 VPS 需预装 nftables。`, { label: `启用${names.pm}` })) await submit("install", {}, pmView.revision, undefined, "pm") }) } : undefined} canEnable={Boolean(writable) && !pmView?.blocked} />}
       {module !== "fw" && !form.host && <p role="alert" className="text-sm text-destructive">请填写客户端访问地址。</p>}
-      <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-xs text-muted-foreground">{module === "fw" ? "请确认目标认证与入口限制。" : form.rotate ? "保存后到“详情”获取新的客户端配置。" : "凭据自动生成，编辑时保留。"}</p><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={formBusy} onClick={() => { void closeForm() }}>取消</Button><Button type="submit" disabled={!writable || !!pendingForm || draftStale || (!editing && !!withPm && !!pmBlocked(status?.snapshot, form.port)) || (module !== "fw" && !form.host)}>保存并应用</Button></div></div>
+      <div className="flex flex-wrap items-center justify-end gap-3">{module !== "fw" && form.rotate && <p className="mr-auto text-xs text-muted-foreground">保存后到“详情”获取新配置。</p>}<div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={formBusy} onClick={() => { void closeForm() }}>取消</Button><Button type="submit" disabled={!writable || !!pendingForm || draftStale || (!editing && !!withPm && !!pmBlocked(status?.snapshot, form.port)) || (module !== "fw" && !form.host)}>保存并应用</Button></div></div>
     </form>
   </InlinePanel>
   // 详情 expands under its row: the instance's access settings, then its client configuration.
@@ -298,9 +298,12 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
       {!(module === "pm" && status?.bound && view?.installed) && !form && feedback}{availability}
       {form && (!status?.bound || !view?.installed) && formPanel}
       {!status && !fetchError && <p role="status" className="text-sm text-muted-foreground">正在读取配置…</p>}
-      {status?.bound && !status.snapshot && <p className="text-sm text-muted-foreground">等待管理组件首次上报配置，请稍后手动刷新配置。</p>}
+      {status?.bound && !status.snapshot && <p className="text-sm text-muted-foreground">等待首次上报，请稍后刷新。</p>}
       {status?.bound && status.snapshot && !view && <p className="text-sm text-muted-foreground">此管理组件尚未支持 {names[module]}，请升级组件。</p>}
-      {status?.bound && view && !view.installed && <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border/70 bg-card p-4 shadow-xs"><div><h3 className="text-sm font-semibold">{module === "pm" ? "尚未启用" : "尚未安装"}</h3><p className="mt-1 text-xs text-muted-foreground">{module === "pm" ? "启用后可配置端口计量、配额和到期策略。" : `安装后即可新增${module === "fw" ? "转发规则" : "实例"}。`}</p></div><Button className="min-h-11" disabled={!writable} onClick={() => { void run(install) }}>{module === "pm" ? "启用流量统计" : `安装 ${names[module]}`}</Button></div>}
+      {status?.bound && view && !view.installed && <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border/70 bg-card p-4 shadow-xs">
+        <h3 className="text-sm font-semibold">{module === "pm" ? "尚未启用" : "尚未安装"}</h3>
+        <Button className="min-h-11" disabled={!writable} onClick={() => { void run(install) }}>{module === "pm" ? `启用${names.pm}` : `安装 ${names[module]}`}</Button>
+      </div>}
       {status?.bound && view?.installed && <>
         {module === "pm" ? <PmPanel refreshes={refresh.count} key={`${node}/${status.lifecycle?.id ?? ""}/${pmOpening?.seq ?? ""}`} node={selectedName} nodeId={node} live={Boolean(status.online && !fetchError)} snapshot={status.snapshot} view={view} writable={writable} accessWritable={accessWritable} busy={busy} feedback={feedback} refreshing={Boolean(record?.loading)} onDirtyChange={reportPmDirty} run={run} submit={(action, payload, revision, intent, tracked) => submit(action, payload, revision, intent, "pm", undefined, tracked)} operations={status.operations} uncertain={record?.uncertain?.id} retrying={record?.retrying} opening={pmOpening} alerts={alerts} /> : <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3"><span className="text-xs font-medium text-muted-foreground">{module === "fw" ? "转发规则" : "实例"} · <span className="tnum">{view.resources.length}</span></span><Button className="min-h-10 shadow-xs" disabled={!writable} aria-expanded={!!form && !editing} onClick={event => { void edit(undefined, event.currentTarget) }}><Plus aria-hidden="true" />{`新增${module === "fw" ? "转发规则" : "实例"}`}</Button></div>
@@ -343,7 +346,7 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
             {editing && form?.port === item.port && formPanel}
             {instanceDetail(item)}
           </div>)}
-          {!view.resources.length && <p className="rounded-xl border border-dashed border-border/80 bg-card/50 p-6 text-center text-sm text-muted-foreground">暂无配置，可从右上方新增。</p>}
+          {!view.resources.length && <p className="rounded-xl border border-dashed border-border/80 bg-card/50 p-6 text-center text-sm text-muted-foreground">{module === "fw" ? "暂无转发规则" : "暂无实例"}</p>}
         </div>}
       </>}
     </div>
@@ -356,7 +359,7 @@ async function requestUninstall(node: number, name: string, status: Status | und
   if (!status?.bound || !status.online || !status.compatible) throw new Error("节点离线或组件版本不一致，请上线并升级组件后重试。")
   if (resume && (!status.lifecycle || status.lifecycle.scope !== scope)) throw new Error("卸载进度已更新，请刷新后重试。")
   const target = scope === "all" ? "全部受管业务、配置和管理组件"
-    : scope === "pm" ? "端口流量统计规则、计数和运行环境" : `${names[scope]} 全部实例、关联受管流量统计规则及核心`
+    : scope === "pm" ? "端口规则、计数和运行环境" : `${names[scope]} 全部实例、关联受管流量统计规则及核心`
   const realmImpact = scope === "pm" ? undefined : { node, module: scope === "all" ? undefined : scope }
   if (!await confirm(`${resume ? "继续" : "确认"}卸载「${name}」的${target}？已删除内容不会自动恢复。监控探针将保留。`, { destructive: true, label: resume ? "继续卸载" : "确认卸载", expectedName: scope === "all" && !resume ? name : undefined, realmImpact })) return
   const id = resume ? status.lifecycle!.id : crypto.randomUUID().replaceAll("-", "")
@@ -492,13 +495,16 @@ export function NodeManagement({ node: target, record, refresh, onEnrolling, not
       <dl className="space-y-2.5 rounded-xl bg-muted/45 p-3.5 text-sm"><div className="flex justify-between gap-3"><dt className="text-muted-foreground">节点地址</dt><dd className="min-w-0 break-all font-mono tnum">{target.ipv4 || target.ip || target.hostname || "暂无地址"}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">管理绑定</dt><dd>{!status ? "正在读取…" : status.bound ? "已绑定" : "未绑定"}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">状态</dt><dd>{fetchError ? "读取失败" : !status ? "正在读取…" : !status.bound ? "未接入" : status.online ? "上次读取在线" : "上次读取离线"}</dd></div>{status?.last_seen ? <div className="flex flex-wrap justify-between gap-3 text-xs"><dt className="text-muted-foreground">组件最后通信</dt><dd className="tabular-nums">{new Date(status.last_seen * 1000).toLocaleString()}</dd></div> : null}</dl>
       <LifecycleProgress status={status} busy={busy || bindingCheck || !!record?.uncertain || !!record?.retrying} fetchError={!!fetchError || !!settingsError} resume={() => { void run(() => uninstall(true)) }} />
       {confirmationFor("lifecycle")}
-      {status && !status.bound && <div className="space-y-3"><p className="text-xs text-muted-foreground">已接入过的 VPS 在本机运行 sudo nodehelm rebind，输入后台地址和命令末尾的接入码。</p><Button disabled={!enabled || !!settingsError || !!fetchError || busy || !!active} onClick={() => { void run(enroll) }}>{expired ? "重新生成命令" : "安装并接入此节点"}</Button></div>}
-      {command && !expired && !status?.bound && !active && <div className="space-y-3"><p className="text-sm">在目标 VPS 以 root 执行，需要 Python 3.10+、curl、sha256sum 和 systemd。命令十分钟内有效，包含一次性凭据，请勿分享。安装与授权一次完成，执行后页面会自动确认接入和首次上报。</p><pre className="max-h-72 overflow-auto rounded bg-muted p-3 text-xs">{command}</pre><Button variant="outline" onClick={() => { void run(async () => { if (Date.now() >= deadline) { setExpired(true); return } await navigator.clipboard.writeText(command); if (mounted.current) setMessage("安装命令已复制") }) }}>复制命令</Button></div>}
+      {status && !status.bound && <div className="space-y-3"><p className="text-xs text-muted-foreground">重新接入请在 VPS 运行 sudo nodehelm rebind，输入后台地址和命令末尾的接入码。</p><Button disabled={!enabled || !!settingsError || !!fetchError || busy || !!active} onClick={() => { void run(enroll) }}>{expired ? "重新生成命令" : "安装并接入此节点"}</Button></div>}
+      {command && !expired && !status?.bound && !active && <div className="space-y-3"><p className="text-sm">在目标 VPS 以 root 执行。一次性命令 10 分钟内有效，请勿分享。需 Python 3.10+、curl、sha256sum 和 systemd。</p><pre className="max-h-72 overflow-auto rounded bg-muted p-3 text-xs">{command}</pre><Button variant="outline" onClick={() => { void run(async () => { if (Date.now() >= deadline) { setExpired(true); return } await navigator.clipboard.writeText(command); if (mounted.current) setMessage("安装命令已复制") }) }}>复制命令</Button></div>}
       {status?.bound && <>
-        {!!status.last_seen && status.component_current === false && <p className="text-xs text-muted-foreground" data-testid="component-outdated">此节点的管理组件与后台版本不一致或未上报版本。请先升级后台，再在 VPS 执行 sudo python3 /opt/node-manager/install.py upgrade。</p>}
-        {!!status.last_seen && !status.compatible && <p role="alert" className="text-sm text-destructive">管理组件与后台版本不一致，请先升级组件。</p>}
-        <div className="space-y-3 border-t pt-4"><h3 className="text-sm font-medium">全部卸载</h3><p className="text-xs text-muted-foreground">清理此节点全部受管服务、配置及管理组件。</p><Button variant="outline" className="text-destructive" disabled={!writable} onClick={() => { void run(() => uninstall()) }}>全部卸载此节点</Button>{confirmationFor("uninstall")}{!status.online && <p className="text-sm text-muted-foreground">节点离线，无法执行卸载；已有请求保持未确认，恢复在线后继续。</p>}</div>
-        <details className="space-y-3 border-t pt-3"><summary className="cursor-pointer text-sm text-muted-foreground">紧急撤销授权</summary><p className="text-xs text-muted-foreground">仅应急撤销凭据，不卸载服务；重新接入时在 VPS 运行 sudo nodehelm rebind。</p><Button variant="outline" className="text-destructive" disabled={busy || !!active || !!fetchError || !!settingsError} onClick={() => { void run(async () => { if (!await confirm(`撤销 ${selectedName} 的管理绑定？业务服务保留，重新接入时在 VPS 运行 sudo nodehelm rebind。`, { destructive: true })) return false; await api(`/management/${node}`, { method: "DELETE", signal: AbortSignal.timeout(15_000) }) }, true) }}>撤销管理绑定</Button></details>
+        {!!status.last_seen && (!status.compatible || status.component_current === false) && (
+          <p role={status.compatible ? "status" : "alert"} className={status.compatible ? "text-xs text-muted-foreground" : "text-sm text-destructive"} data-testid="component-outdated">
+            {status.compatible ? "组件版本不同或未知。" : "管理组件与后台版本不一致。"}升级后台后，在 VPS 执行 <code className="break-all">sudo python3 /opt/node-manager/install.py upgrade</code>。
+          </p>
+        )}
+        <div className="space-y-3 border-t pt-4"><Button variant="outline" className="text-destructive" disabled={!writable} onClick={() => { void run(() => uninstall()) }}>全部卸载此节点</Button>{confirmationFor("uninstall")}{!status.online && <p className="text-sm text-muted-foreground">节点离线，无法执行卸载；已有请求保持未确认，恢复在线后继续。</p>}</div>
+        <details className="space-y-3 border-t pt-3"><summary className="cursor-pointer text-sm text-muted-foreground">紧急撤销授权</summary><p className="text-xs text-muted-foreground">仅撤销管理凭据，保留业务服务。</p><Button variant="outline" className="text-destructive" disabled={busy || !!active || !!fetchError || !!settingsError} onClick={() => { void run(async () => { if (!await confirm(`撤销 ${selectedName} 的管理绑定？业务服务保留，重新接入时在 VPS 运行 sudo nodehelm rebind。`, { destructive: true })) return false; await api(`/management/${node}`, { method: "DELETE", signal: AbortSignal.timeout(15_000) }) }, true) }}>撤销管理绑定</Button></details>
       </>}
       {status?.abandonable && <details className="space-y-3 border-t pt-3" data-testid="abandon-node"><summary className="cursor-pointer text-sm text-muted-foreground">节点已不存在？</summary><p className="text-xs text-muted-foreground">此节点已离线超过 10 分钟。仅在 VPS 已销毁、已重装或确定不再恢复时使用：后台放弃待确认的任务和卸载进度并撤销授权。此操作不会清理 VPS 上的任何内容；若 VPS 之后恢复，在本机运行 sudo nodehelm rebind 重新接入。</p><Button variant="outline" className="text-destructive" disabled={busy || !!fetchError || !!settingsError} onClick={() => { void run(async () => { if (!await confirm(`放弃对 ${selectedName} 的管理？此操作不清理 VPS 上的内容。`, { destructive: true, expectedName: selectedName })) return false; await api(`/management/${node}/abandon`, { method: "POST", signal: AbortSignal.timeout(15_000), body: JSON.stringify({ name: selectedName }) }) }, true) }}>确认节点已失效</Button></details>}
       <OperationHistory status={status} />
@@ -587,7 +593,7 @@ function CorePanel({ node, module, view, writable, expanded, toggle, run, submit
       <Button variant="outline" disabled={!writable} onClick={uninstall}>卸载 {title}</Button>
     </div>
     {confirmationFor("maintenance")}{uninstallConfirmation}
-    {view.resources.length > 0 && <p className="text-sm text-muted-foreground">{module === "pm" ? "卸载会删除端口流量统计规则、计数和运行环境。" : "卸载会先删除此模块的实例，再清理关联流量统计规则和计数，最后移除核心。"}</p>}
+    {view.resources.length > 0 && <p className="text-sm text-muted-foreground">{module === "pm" ? "卸载会删除端口规则、计数和运行环境。" : "卸载会先删除此模块的实例，再清理关联流量统计规则和计数，最后移除核心。"}</p>}
     </div>}
   </div>
 }
@@ -600,19 +606,13 @@ function PmOption({ port, name, blocked, draft, busy, alerts, onChange, enable, 
     {enable ? (
       <div className="rounded-xl bg-muted/45 p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 font-medium">
-              <span>同时启用流量统计</span>
-              <span className="rounded-full bg-amber-500/12 px-2 py-0.5 text-xs text-amber-700 dark:text-amber-300">前置未安装</span>
-            </div>
-            <p className="text-xs text-muted-foreground">当前节点尚未安装「端口流量统计」，需先启用后才可联动配置。</p>
-          </div>
-          <Button type="button" variant="outline" size="sm" disabled={busy || !canEnable} onClick={enable}>启用流量统计</Button>
+          <span className="text-sm text-muted-foreground">{names.pm}未启用</span>
+          <Button type="button" variant="outline" size="sm" disabled={busy || !canEnable} onClick={enable}>启用{names.pm}</Button>
         </div>
       </div>
     ) : (
       <label className="flex items-center gap-2.5 rounded-xl bg-muted/45 p-3.5 font-medium"><input type="checkbox" className="size-4 accent-primary" disabled={busy || (!on && !!blocked)} checked={on} onChange={event => onChange(event.target.checked ? newPmDraft(port, name) : null)} /><span>同时启用流量统计</span>{blocked && <span className="text-xs font-normal text-muted-foreground">（{blocked}）</span>}</label>
     )}
-    {on && <><PmFields form={draft} setForm={onChange} busy={busy} alerts={alerts} /><p className="text-xs text-muted-foreground">实例运行后自动应用。</p></>}
+    {on && <PmFields form={draft} setForm={onChange} busy={busy} alerts={alerts} />}
   </div>
 }

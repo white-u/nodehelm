@@ -330,7 +330,7 @@ fn name(table: Option<&Table>, asn: u32) -> String {
 }
 
 /// Country codes to the names a chain opens with.
-pub(super) fn country_name(code: &str) -> Option<&'static str> {
+pub(crate) fn country_name(code: &str) -> Option<&'static str> {
     Some(match code.to_ascii_uppercase().as_str() {
         "SG" => "新加坡",
         "HK" => "香港",

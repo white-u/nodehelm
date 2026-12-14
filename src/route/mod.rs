@@ -12,6 +12,7 @@
 pub mod asn;
 pub mod geo;
 mod lines;
+pub(crate) use lines::country_name;
 mod records;
 mod tasks;
 #[cfg(test)]

@@ -108,7 +108,7 @@ class Lifecycle:
         if any(state['blocked'] for state in states.values()):
             raise ValueError('模块归属或恢复状态尚未核实')
         if scope == 'pm' and states['pm'].get('access_provinces'):
-            raise ValueError('请先关闭省级访问白名单，再单独卸载端口流量统计')
+            raise ValueError('请先关闭省级访问白名单，再单独卸载流量与访问控制')
         for controller in self.controllers.values():
             if install.present(controller.journal) or install.present(controller.root / 'nft-transition.json'):
                 raise ValueError('存在未恢复业务事务')

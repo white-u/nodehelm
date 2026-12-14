@@ -267,7 +267,7 @@ pub(super) async fn start(
                     .filter(|name| tasks::owns_port(&state, name, port))
                     .peekable();
                 if owners.peek().is_none() && input.scope != "all" {
-                    refuse!("存在未关联业务的统计规则，请先到端口流量统计核实并清理");
+                    refuse!("存在未关联业务的统计规则，请先到流量与访问控制核实并清理");
                 }
                 if owners.any(|name| input.scope == "all" || input.scope == name) {
                     tasks::require_linked_delete(&state)?;
@@ -279,7 +279,7 @@ pub(super) async fn start(
                 .as_array()
                 .is_some_and(|provinces| !provinces.is_empty())
         {
-            refuse!("请先关闭省级访问白名单，再单独卸载端口流量统计");
+            refuse!("请先关闭省级访问白名单，再单独卸载流量与访问控制");
         }
         tx.execute("INSERT INTO managed_lifecycle(id,node,scope,revisions,request_hash,status,stage,message,attempt,created,updated)
             VALUES(?1,?2,?3,?4,?5,'running','preflight','正在核实此节点的卸载范围',1,?6,?6)",

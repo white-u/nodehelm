@@ -486,12 +486,12 @@ pub struct IpAlert {
     /// The rule blocks newcomers past an alarm.
     pub block: bool,
     pub level: u64,
-    pub ips: Vec<String>,
+    pub ips: Vec<(String, Option<[String; 4]>)>,
 }
 
 /// What one management poll found worth reporting about its node.
 pub fn management(app: &Shared, node: i64, items: Vec<String>, ips: Vec<IpAlert>) {
-    if (items.is_empty() && ips.is_empty()) || app.db.get("notify_management").as_deref() == Some("off") {
+    if (items.is_empty() && ips.is_empty()) || !management_delivered(app) {
         return;
     }
     let name = app.db.node(node).ok().flatten().map_or_else(|| format!("节点 {node}"), |n| n.name);
@@ -500,45 +500,35 @@ pub fn management(app: &Shared, node: i64, items: Vec<String>, ips: Vec<IpAlert>
         let message = items.join("\n");
         send(app, Note { event: "management", node: name.clone(), title, message, ..Default::default() });
     }
-    if ips.is_empty() {
-        return;
+    for alert in ips {
+        send(app, ip_note(&name, &alert));
     }
-    // The lookup waits up to 3 s, so it runs after the poll has answered.
-    let app = app.clone();
-    tokio::spawn(async move {
-        for alert in ips {
-            let places = places(&alert.ips).await;
-            send(&app, ip_note(&name, &alert, &places));
-        }
-    });
 }
 
-/// Country, region and ISP per address from ip-api.com's free batch endpoint,
-/// as the original PM tool asks. It only answers over plain HTTP; addresses it
-/// cannot place are left out and shown as failed.
-async fn places(ips: &[String]) -> HashMap<String, String> {
-    // Loopback and private addresses have no place, and stay off the network.
-    let public: Vec<&String> = ips.iter().filter(|ip| !internal(ip)).collect();
-    if public.is_empty() {
-        return HashMap::new();
+/// Use only this alert's sample. Older components and size-limited polls can omit locations.
+fn ip_place(ip: &str, info: Option<&[String; 4]>) -> String {
+    if internal(ip) {
+        return "本机／内网地址".into();
     }
-    let request = client()
-        .post("http://ip-api.com/batch?fields=status,country,regionName,isp,query&lang=zh-CN")
-        .timeout(Duration::from_secs(3))
-        .json(&public);
-    let Ok(response) = request.send().await else { return HashMap::new() };
-    let rows: Vec<Value> = response.json().await.unwrap_or_default();
-    rows.iter()
-        .filter(|row| row["status"] == "success")
-        .filter_map(|row| {
-            let place = ["country", "regionName", "isp"]
-                .iter()
-                .filter_map(|key| row[key].as_str().filter(|s| !s.is_empty()))
-                .collect::<Vec<_>>()
-                .join(", ");
-            Some((row["query"].as_str()?.to_owned(), place))
-        })
-        .collect()
+    let Some([country, province, city, isp]) = info else {
+        return "未知".into();
+    };
+    let name = crate::route::country_name(country).unwrap_or(country);
+    fn local(s: &str) -> &str {
+        s.strip_suffix("特别行政区").or_else(|| s.strip_suffix(['省', '市'])).unwrap_or(s)
+    }
+    let mut parts = if matches!(country.as_str(), "CN" | "中国") {
+        vec![local(province), local(city)]
+    } else {
+        vec![name, if city.is_empty() { province } else { city }]
+    };
+    parts.retain(|part| !part.is_empty());
+    parts.dedup();
+    if parts.is_empty() {
+        parts.push(if name.is_empty() { "未知" } else { name });
+    }
+    parts.push(if isp.is_empty() { "未知运营商" } else { isp });
+    parts.join(" · ")
 }
 
 /// Loopback, private, shared (CGNAT) and link-local addresses.
@@ -558,7 +548,7 @@ fn internal(ip: &str) -> bool {
 
 /// The original PM tool's layout, in plain text like every other alert. The
 /// levels are named as on the panel: over the limit warns, over `alarm` alarms.
-pub(crate) fn ip_note(node: &str, alert: &IpAlert, places: &HashMap<String, String>) -> Note {
+pub(crate) fn ip_note(node: &str, alert: &IpAlert) -> Note {
     let (title, level) = if alert.level >= 2 {
         ("🔴 异常接入报警", format!("报警（>{}）", alert.alarm))
     } else {
@@ -578,12 +568,8 @@ pub(crate) fn ip_note(node: &str, alert: &IpAlert, places: &HashMap<String, Stri
         },
         "当前连接：".to_owned(),
     ];
-    for (i, ip) in alert.ips.iter().enumerate() {
-        let place = if internal(ip) {
-            "本机／内网地址"
-        } else {
-            places.get(ip).filter(|p| !p.is_empty()).map_or("(查询失败)", String::as_str)
-        };
+    for (i, (ip, info)) in alert.ips.iter().enumerate() {
+        let place = ip_place(ip, info.as_ref());
         lines.push(format!("{}. {ip} - {place}", i + 1));
     }
     if alert.count > alert.ips.len() as u64 {
@@ -970,12 +956,22 @@ mod tests {
 
     #[test]
     fn management_alerts_need_a_channel_and_the_switch() {
-        let app = app();
+        let mut app = app();
+        let (sender, mut queue) = mpsc::channel(2);
+        app.notes = sender;
+        let app = Shared::new(app);
+        let report = || management(&app, 1, vec!["测试".into()], vec![]);
         assert!(!management_delivered(&app), "no channel");
+        report();
+        assert!(queue.is_empty());
         with_channel(&app);
         assert!(management_delivered(&app));
+        report();
+        assert_eq!(queue.try_recv().unwrap().event, "management");
         app.db.set("notify_management", "off").unwrap();
         assert!(!management_delivered(&app), "switched off");
+        report();
+        assert!(queue.is_empty());
     }
 
     #[test]

@@ -22,7 +22,7 @@ export type Status = { unmetered_delete?: boolean; lifecycle?: Lifecycle; compat
 /** A manual read that succeeded, with the status shown when it started: what was
  *  finished by then has been seen and goes; what finished since is shown first. */
 export type ManualRefresh = { count: number; before?: Status }
-export const names: Record<Module, string> = { snell: "Snell", sb: "singbox", fw: "realm 转发", pm: "端口流量统计" }
+export const names: Record<Module, string> = { snell: "Snell", sb: "singbox", fw: "realm 转发", pm: "流量与访问控制" }
 export const runtimeLabels: Record<string, string> = { active: "运行中", inactive: "已停止", failed: "服务失败", activating: "启动中", deactivating: "停止中", unknown: "运行状态未知" }
 export const runtimeDots: Record<string, string> = { active: "bg-emerald-500", activating: "bg-amber-500", deactivating: "bg-amber-500", failed: "bg-destructive" }
 /** How long a success note stays before it clears itself. */
@@ -192,7 +192,7 @@ export function pmSummary(rule: PmPolicy) {
 export function pmBlocked(snapshot: RootSnapshot | undefined, port: number) {
   const pm = snapshot?.modules?.pm
   if (port < 1024) return "只统计 1024 以上的端口"
-  if (!pm?.installed) return "启用流量统计后可同时添加"
+  if (!pm?.installed) return `启用「${names.pm}」后可同时添加统计规则`
   if (pm.blocked) return "流量统计状态需要核实"
   if (pm.resources.some(rule => rule.port === port)) return "该端口已有流量统计规则"
   return ""

@@ -161,7 +161,7 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
   const advance = useCallback((id: number, status: Status, result: { id: string; status: string; message: string }) => {
     const finish = (step: FollowUp, outcome: typeof result) => {
       if (outcome.status === "succeeded") endChain(id, step.done, false)
-      else if (step.action === "delete") endChain(id, "实例已删除，统计规则清理未确认。请到端口流量统计核实并清理。")
+      else if (step.action === "delete") endChain(id, `实例已删除，统计规则清理未确认。请到「${names.pm}」核实并清理。`)
       else endChain(id, `${step.steps[1]}未成功：${(outcome.message || "请展开操作记录查看详情").replace(/。$/, "")}。`)
     }
     const chain = chains.current.get(id)
@@ -170,7 +170,7 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
     if (!next) return false
     if (result.status !== "succeeded") { endChain(id, `${next.steps[0]}未成功，未${next.steps[1]}。${result.message}`, false, "failed"); return false }
     const follow = status.operations?.find(operation => operation.after === result.id)
-    if (!follow) { endChain(id, next.action === "delete" ? "实例已删除，未执行统计规则清理。请到端口流量统计核实并清理。" : `${next.steps[0]}已完成，${next.steps[1]}未执行。`); return false }
+    if (!follow) { endChain(id, next.action === "delete" ? `实例已删除，未执行统计规则清理。请到「${names.pm}」核实并清理。` : `${next.steps[0]}已完成，${next.steps[1]}未执行。`); return false }
     chains.current.set(id, { operation: follow.id, final: next })
     if (!["queued", "delivered"].includes(follow.status)) { finish(next, follow); return false }
     const suspended = stopped.current.has(id)
@@ -474,7 +474,7 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
 
   return <section className="space-y-4">
     <div className="flex flex-wrap items-start justify-between gap-4">
-      <div><h1 className="text-xl font-semibold tracking-tight sm:text-2xl">节点服务管理</h1><p className="mt-1 text-sm text-muted-foreground">选择节点与服务模块，查看和管理配置。</p></div>
+      <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">节点服务管理</h1>
       <Button className="min-h-10" variant="outline" onClick={() => { void refreshSettings(); void refreshAll(true, open ? node : 0) }} disabled={nodes.length > 0 && nodes.every(n => records[n.id]?.loading)}><RefreshCw aria-hidden="true" />刷新全部</Button>
     </div>
     {enabled === false && <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/8 p-4"><p className="text-sm">服务管理尚未启用，现有监控不受影响。</p><Button variant="outline" disabled={enabling} onClick={async () => {
@@ -591,7 +591,7 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
               </div>
 
               {/* Module Tabs Strip */}
-              <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-0.5" aria-label={`${activeNodeObj.name}的模块`}>
+              <div className="-mx-1 mt-2 -mb-0.5 flex items-center gap-1.5 overflow-x-auto p-1" aria-label={`${activeNodeObj.name}的模块`}>
                 {activeStatus && !activeStatus.bound ? (
                   <button
                     type="button"
@@ -658,7 +658,6 @@ export function Management({ nodes, registerLeaveGuard }: { nodes: Node[]; regis
       </div>
     )}
 
-    <p className="text-xs text-muted-foreground">显示上次读取的状态；按需刷新，仅操作待确认时自动查询。仅管理本后台创建的服务。</p>
     {confirmation}
   </section>
 }

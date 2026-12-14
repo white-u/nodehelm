@@ -13,7 +13,7 @@
 | 软件 | `python3`（3.10+）、`curl`、`sha256sum`、`tar` |
 | 域名与证书 | 一个 HTTPS 域名，证书由公共 CA 签发；不支持 IP 或明文 HTTP 接入节点 |
 | 节点 VPS | Linux + systemd，root，Python 3.10+，能用 HTTPS 访问后台域名 |
-| 节点端口流量统计 | 另需 `nftables`（Debian：`apt-get install nftables`） |
+| 节点「流量与访问控制」 | 另需 `nftables`（Debian：`apt-get install nftables`） |
 
 没有证书时，可用 Cloudflare Tunnel 或 Caddy 自动处理，见第 3 节。只想先看界面，可用 SSH 隧道 `ssh -L 9911:127.0.0.1:9911 root@服务器` 后打开 `http://127.0.0.1:9911/admin/`，但节点无法这样接入。
 
@@ -112,7 +112,7 @@ sudo nodehelm-hub reset-password
 1. 后台添加节点，复制监控 Agent 安装命令到 VPS 执行，等待节点在线。
 2. 「服务管理」→ 在左侧列表选择该节点（「未接入」筛选下）→「接入管理」→「安装并接入此节点」，复制命令到 VPS 执行。
 3. 命令返回成功后，点「刷新此节点」，确认管理在线。
-4. 按需安装 Snell、singbox、realm 转发核心或启用端口流量统计，再新增实例或规则。
+4. 按需安装 Snell、singbox、realm 转发核心或启用流量与访问控制，再新增实例或规则。
 
 多台机器可用节点页的「批量添加」：同一条命令在窗口期内发给所有机器执行（例如 `for h in node1 node2; do ssh root@$h '命令'; done`），每台自动换取自己的令牌。
 
@@ -213,7 +213,7 @@ sudo journalctl -u node-manager-cleanup.service -n 50 --no-pager
 | 登记凭据过期 | 在同一节点重新生成安装命令，原待登记身份保留 |
 | 页面提示组件不兼容 | 在该节点运行 `sudo nodehelm upgrade` |
 | 卸载已暂停 | 先看日志处理原因，再点「继续卸载」 |
-| 端口流量统计提示受管表缺失 | 核实是否被 `flush ruleset`，再执行 `python3 /opt/node-manager/pm.py repair --confirm-checkpoint-loss` |
+| 流量与访问控制提示受管表缺失 | 核实是否被 `flush ruleset`，再执行 `python3 /opt/node-manager/pm.py repair --confirm-checkpoint-loss` |
 | 后台更新中断 | 再运行一次 `sudo nodehelm-hub` |
 | 节点操作中断 | 节点上再运行一次 `sudo nodehelm` |
 

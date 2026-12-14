@@ -80,12 +80,12 @@ Rust 用例主要放在各模块内，分时流量数据库测试通过 `db/mod.
 
 | 范围 | 运行方式 | 说明 |
 | --- | --- | --- |
-| 业务模块 | 在一次性 Linux 测试机以 root 运行 `python3 management/tests/integration_{snell,modules}.py` | 使用隔离的名称、路径与单元，不安装管理组件，不影响已有服务；`integration_modules` 同时核对 Reality 探测日志仍能被端口流量统计识别，升级 sing-box 核心时必跑 |
+| 业务模块 | 在一次性 Linux 测试机以 root 运行 `python3 management/tests/integration_{snell,modules}.py` | 使用隔离的名称、路径与单元，不安装管理组件，不影响已有服务；`integration_modules` 同时核对 Reality 探测日志仍能被流量与访问控制识别，升级 sing-box 核心时必跑 |
 | 核心升级回退 | `unshare -n python3 management/tests/integration_core_lifecycle.py <发布归档目录>` | 同上，需要预先下载的核心归档 |
 
 ## 修改模块与协议
 
-- **实例模板**：直接修改 `config()`／`service()`（端口流量统计为 `unit_files()`）。组件升级时按已确认状态重写变化的文件，并只重启变化且运行中的实例，无需写迁移。新增字段用 `.get(键, 默认值)` 读取，已确认状态里不会有它。
+- **实例模板**：直接修改 `config()`／`service()`（流量与访问控制为 `unit_files()`）。组件升级时按已确认状态重写变化的文件，并只重启变化且运行中的实例，无需写迁移。新增字段用 `.get(键, 默认值)` 读取，已确认状态里不会有它。
 - **状态结构**：只有重命名、拆分字段这类 `.get` 解决不了的改动才需要迁移代码。
 - **协议**：请求或快照的形状变化时，同步增加 `src/management/mod.rs` 与 `management/protocol.py` 的 `PROTOCOL`。不增加就要保证新旧两侧都能读懂对方。
 - **组件文件**：新增文件时加入 Hub 的 `include_str!` 清单，安装器按后台发布的清单工作，无需改动；`test_transport.py` 校验清单与 `management/` 一致。

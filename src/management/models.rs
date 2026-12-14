@@ -632,7 +632,7 @@ mod tests {
     }
     #[test]
     fn ip_note_names_levels_by_count() {
-        let alert = crate::notify::IpAlert {
+        let mut alert = crate::notify::IpAlert {
             port: "12345".into(),
             name: "PM".into(),
             count: 17,
@@ -641,29 +641,29 @@ mod tests {
             block_at: 6,
             block: true,
             level: 2,
-            ips: (1..=15).map(|n| format!("203.0.113.{n}")).collect(),
+            ips: (1..=15).map(|n| (format!("203.0.113.{n}"), None)).collect(),
         };
-        let places = [("203.0.113.1".to_owned(), "中国, 上海, 某运营商".to_owned())].into();
-        let note = crate::notify::ip_note("hk", &alert, &places);
+        alert.ips[0].1 = Some(["CN", "上海市", "上海市", "某运营商"].map(String::from));
+        let note = crate::notify::ip_note("hk", &alert);
         assert_eq!(note.title, "🔴 异常接入报警 · hk");
         assert!(note.message.contains("在线 17 IP · 等级 报警（>5）"));
         assert!(note.message.contains("已开启阻断：>6 阻断新增 IP 30 分钟"));
         let custom = crate::notify::IpAlert { alarm: 8, block_at: 12, ..alert.clone() };
-        let message = crate::notify::ip_note("hk", &custom, &places).message;
+        let message = crate::notify::ip_note("hk", &custom).message;
         assert!(message.contains("等级 报警（>8）") && message.contains("已开启阻断：>12 阻断新增 IP"));
         let warning = crate::notify::IpAlert { level: 1, ips: vec![], block: false, ..alert.clone() };
-        let message = crate::notify::ip_note("hk", &warning, &places).message;
+        let message = crate::notify::ip_note("hk", &warning).message;
         assert!(message.contains("等级 告警（>3）") && message.contains("未开启阻断，只提醒"));
-        assert!(note.message.contains("1. 203.0.113.1 - 中国, 上海, 某运营商"));
-        assert!(note.message.contains("2. 203.0.113.2 - (查询失败)"));
+        assert!(note.message.contains("1. 203.0.113.1 - 上海 · 某运营商"));
+        assert!(note.message.contains("2. 203.0.113.2 - 未知"));
         assert!(note.message.contains("... 仅显示前 15 条"));
         let mut local = alert;
         local.ips = ["127.0.0.1", "10.0.0.2", "100.64.1.1", "fd00::1", "fe80::1", "::1", "100.128.0.1"]
-            .map(String::from)
+            .map(|ip| (ip.to_owned(), None))
             .to_vec();
-        let message = crate::notify::ip_note("hk", &local, &std::collections::HashMap::new()).message;
+        let message = crate::notify::ip_note("hk", &local).message;
         assert_eq!(message.matches("本机／内网地址").count(), 6, "{message}");
-        assert!(message.contains("100.128.0.1 - (查询失败)"), "the shared range ends at 100.127");
+        assert!(message.contains("100.128.0.1 - 未知"), "the shared range ends at 100.127");
     }
     #[test]
     fn sb_tls_needs_a_domain_and_only_a_uuid() {

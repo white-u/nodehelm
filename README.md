@@ -1,6 +1,6 @@
 # NodeHelm
 
-自托管的 VPS 节点监控与服务管理后台：一个 Rust 后台（hub）加上节点上的监控 Agent 和可选的服务管理组件。监控、分时流量和公开状态页开箱即用；需要时再为节点接入服务管理，在网页上维护 Snell、singbox、realm 转发和端口流量统计。
+自托管的 VPS 节点监控与服务管理后台：一个 Rust 后台（hub）加上节点上的监控 Agent 和可选的服务管理组件。监控、分时流量和公开状态页开箱即用；需要时再为节点接入服务管理，在网页上维护 Snell、singbox、realm 转发和流量与访问控制。
 
 | 读者 | 文档 |
 |---|---|
@@ -24,8 +24,8 @@
 - Snell、singbox（Reality／VLESS TLS Vision／SS2022）、realm 转发（TCP/UDP）的实例新增、修改和删除
 - 可信核心的安装、升级、回退与卸载，下载地址和摘要由组件内的清单固定
 - Snell 的 Surge 配置与 singbox 的 vless／ss 分享链接，按实例查看和复制
-- 端口流量统计：受管业务端口的用量、配额、按月重置、到期、出站限速、流量阈值提醒，在线 IP 统计、告警与阻断，近 7 天流量走势
-- [省级访问白名单](NODE_MANAGEMENT_DEPLOY.md#省级访问白名单)：在端口流量统计中按节点配置，覆盖受管 Snell、singbox 和 Realm 入口，包括未计量端口
+- 流量与访问控制：受管业务端口的用量、配额、按月重置、到期、出站限速、流量阈值提醒，在线 IP 统计、离线归属地、告警与阻断，近 7 天流量走势
+- [省级访问白名单](NODE_MANAGEMENT_DEPLOY.md#省级访问白名单)：在流量与访问控制中按节点配置，覆盖受管 Snell、singbox 和 Realm 入口，包括未计量端口
 - 节点模块卸载与整节点卸载，进度持久保存，中断后可继续
 - 节点主动经 HTTPS 轮询后台，不开放入站端口；后台不向节点推送程序
 
@@ -37,7 +37,7 @@
 |---|---|
 | 后台主机 | Linux + systemd，root；`python3`（3.10+）、`curl`、`sha256sum`、`tar` |
 | 域名 | 一个由公共 CA 签发证书的 HTTPS 域名，以及一个反向代理（如 Caddy） |
-| 节点 | Linux，root；服务管理需要 systemd 和 Python 3.10+，端口流量统计另需 `nftables` |
+| 节点 | Linux，root；服务管理需要 systemd 和 Python 3.10+，流量与访问控制另需 `nftables` |
 | 架构 | x86_64 已实机验证；aarch64 有构建产物 |
 
 资源占用（实测：1 核 1 GB 的 Debian 13，后台带 22 个节点，数据保留 7 天）：
@@ -64,7 +64,7 @@ curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm
 |---|---|
 | `src/`、`web-admin/` | hub：后台、API、公开页宿主（Rust／axum／SQLite，React／TypeScript） |
 | [`agent/`](agent/README.md) | Linux 监控 Agent，内嵌在发布的后台二进制中。[下载说明](DEPLOY.md#监控-agent-下载) |
-| `management/` | 节点服务管理组件（Python，Snell／singbox／realm 转发／端口流量统计） |
+| `management/` | 节点服务管理组件（Python，Snell／singbox／realm 转发／流量与访问控制） |
 | `web-theme/` | 内置默认主题，随后台发布并嵌入后台 |
 | `scripts/` | 后台安装、更新、卸载与发行打包工具 |
 

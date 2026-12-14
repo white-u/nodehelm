@@ -68,7 +68,7 @@ const root = (rules: number[] = []): RootSnapshot => ({ ...empty, modules: { pm:
 assert.equal(pmBlocked(root(), 23456), "")
 assert.match(pmBlocked(root(), 443), /1024/)
 assert.match(pmBlocked(root([23456]), 23456), /已有/)
-assert.match(pmBlocked({ ...empty }, 23456), /启用流量统计/)
+assert.match(pmBlocked({ ...empty }, 23456), /启用「流量与访问控制」/)
 console.log("PM drafts, legacy whitelist preservation and eligibility passed")
 
 // History is UTC, bounded to seven days, and never turns missing samples into zero.

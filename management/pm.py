@@ -901,7 +901,7 @@ class Driver:
             if before['resources'] or saved['plan']:
                 raise Rejected('请先删除所有受管 PM 规则', 'core_in_use')
             if before.get('access_provinces') and any(self.business_ports().values()):
-                raise Rejected('请先明确关闭省级访问白名单，再卸载端口流量统计', 'pm_access')
+                raise Rejected('请先明确关闭省级访问白名单，再卸载流量与访问控制', 'pm_access')
             after.pop('access_provinces', None)
             after.pop('provinces', None)
         if action in ('configure', 'core_uninstall'):

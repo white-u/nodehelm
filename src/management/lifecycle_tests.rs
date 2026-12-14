@@ -482,7 +482,20 @@ fn ip_alerts_follow_the_component_sequence() {
     let raised = alerts(&state(0, 0), &state(1, 1));
     assert_eq!((raised[0].port.as_str(), raised[0].max, raised[0].count), ("12345", 3, 4));
     assert!(alerts(&state(1, 1), &state(1, 1)).is_empty(), "the same alert is not repeated");
-    assert_eq!(alerts(&state(1, 1), &state(2, 2))[0].level, 2);
+    let mut current = state(2, 2);
+    let usage = &mut current["modules"]["pm"]["usage"]["12345"];
+    usage["ip_list"] = json!(["203.0.113.1", "2001:db8::1", "203.0.113.2"]);
+    usage["ip_info"] =
+        json!({"2001:db8::1":["SG","","","Singtel"],"203.0.113.1":["CN","广东省","深圳市","电信"]});
+    let alarm = &alerts(&state(1, 1), &current)[0];
+    assert_eq!(alarm.level, 2);
+    let message = crate::notify::ip_note("hk", alarm).message;
+    assert!(message.contains("1. 203.0.113.1 - 广东 · 深圳 · 电信"));
+    assert!(message.contains("2. 2001:db8::1 - 新加坡 · Singtel"));
+    assert!(message.contains("3. 203.0.113.2 - 未知"));
+    assert!(alerts(&state(2, 2), &current).is_empty(), "locations alone must not repeat an alarm");
+    let legacy = &alerts(&current, &state(2, 3))[0];
+    assert!(crate::notify::ip_note("hk", legacy).message.contains("203.0.113.1 - 未知"));
     assert!(alerts(&state(1, 1), &state(0, 1)).is_empty(), "and a reset is silent");
 }
 #[tokio::test]
