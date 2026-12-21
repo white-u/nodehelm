@@ -80,6 +80,8 @@ const TRACK = 12
 const LANE = 26
 /** Rows apart for labels on starts that enter one card from the same side: a label high, and a little. */
 const LABEL_ROW = 22
+/** As many hops into one card as join on one trunk before a single arrow, not an arrow each. */
+export const MERGE = 4
 /** Where hops split, from a gutter's left; the least room between the splits and the merges. */
 const SPLIT = Math.round(GUTTER * 0.38)
 const MIDDLE = 24
@@ -500,7 +502,8 @@ function stack<T extends { from: number; to: number }>(spans: T[]) {
  * split there; hops into one card merge the same way. Hops past a column run in
  * the channel between rows; hops to a card in the same column leave through its
  * bottom or top, or round its right side when a card is in between; hops back
- * to the left take lanes under every card. A label sits on a stretch of line
+ * to the left take lanes under every card. Many hops into one card join a trunk before one
+ * arrow. A label sits on a stretch of line
  * that is the hop's own: by the arrow, else by the source, else on the turn.
  */
 export function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: number, m: Metrics, width: (e: LinkEdge) => number) {
@@ -527,7 +530,8 @@ export function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: nu
   const enter = new Map<string, number>()
   const row = new Map<string, number>()
   const step = new Map<string, number>()
-  // Every hop into a card's left side has an arrow of its own, and the arrows share the edge
+  const merged = new Set<string>()
+  // Every hop into a card's left side has an arrow of its own, short of MERGE, and the arrows share the edge
   // evenly: one in the middle, two at the thirds. They are ordered by where they come from, so
   // they do not cross; hops back from the right come round from below.
   for (const [to, t] of cells) {
@@ -562,6 +566,11 @@ export function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: nu
         step.set(coming[i].key, side < 0 ? i : n - 1 - i)
       }
     }
+    // Many arrows crowd the edge and their steps tangle: the hops join one trunk and one arrow.
+    if (n >= MERGE) {
+      merged.add(to)
+      for (const e of coming) { enter.set(e.key, 0); step.delete(e.key) }
+    }
   }
   const endY = (e: LinkEdge) => middle(e.to) + (enter.get(e.key) ?? 0)
   const rowY = (e: LinkEdge) => middle(e.to) + (row.get(e.key) ?? enter.get(e.key) ?? 0)
@@ -585,6 +594,28 @@ export function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: nu
     }
   }
 
+  // Into a trunk, a hop past a column comes straight on its channel. Hops from the column before
+  // take rows a label apart, above the middle from above and below from below, the nearest source
+  // innermost so they do not cross, moved out past any channel or level line.
+  const trunked = (l: (typeof lines)[number]) => merged.has(l.e.to) && l.kind === "skip"
+  for (const to of merged) {
+    const t = cells.get(to)!
+    const mine = lines.filter((l) => l.e.to === to)
+    const flat = mine.some((l) => l.kind === "straight")
+    const taken = mine.flatMap((l) => l.kind === "skip" ? [channelY.get(l.e.key)! - middle(to)] : l.kind === "straight" ? [0] : [])
+    for (const side of [-1, 1]) {
+      const here = mine.filter((l) => l.kind === "bend" && Math.sign(l.s.r - t.r) === side)
+        .sort((a, b) => side * (a.s.r - b.s.r) || a.e.key.localeCompare(b.e.key))
+      let at = flat ? 0 : -LABEL_ROW / 2
+      for (const l of here) {
+        at += LABEL_ROW
+        while (taken.some((o) => Math.abs(side * at - o) < LABEL_ROW)) at += 4
+        taken.push(side * at)
+        row.set(l.e.key, side * at)
+      }
+    }
+  }
+
   // The vertical runs in each gutter, merged by the card they split from or join at.
   const runs = new Map<string, { gutter: number; from: number; to: number }>()
   const run = (gutter: number, group: string, a: number, b: number) => {
@@ -595,7 +626,7 @@ export function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: nu
   }
   // Hops from one card split at one point. A start's single hop turns by its target: its label
   // then sits by the start card, on a row of its own.
-  const into = (l: (typeof lines)[number]) => (fromStart(l.e) && !fanOut(l) ? `i:${l.e.to}:${endY(l.e)}` : `o:${l.e.from}`)
+  const into = (l: (typeof lines)[number]) => (fromStart(l.e) && !fanOut(l) ? `i:${l.e.to}:${rowY(l.e)}` : `o:${l.e.from}`)
   const turns = new Map<string, string[]>()
   for (const l of lines) {
     const ys = [middle(l.e.from), endY(l.e)]
@@ -603,7 +634,8 @@ export function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: nu
     if (l.kind === "side") turns.set(l.e.key, [run(l.s.c, `s:${l.e.key}`, ys[0], ys[1])])
     if (l.kind === "skip") {
       const y = channelY.get(l.e.key)!
-      turns.set(l.e.key, [run(l.s.c, `o:${l.e.from}`, ys[0], y), run(l.t.c - 1, `i:${l.e.to}:${ys[1]}`, y, rowY(l.e))])
+      const split = run(l.s.c, `o:${l.e.from}`, ys[0], y)
+      turns.set(l.e.key, trunked(l) ? [split] : [split, run(l.t.c - 1, `i:${l.e.to}:${rowY(l.e)}`, y, rowY(l.e))])
     }
   }
   // Merges sit toward the target and splits toward the source, leaving their labels room.
@@ -658,7 +690,16 @@ export function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: nu
       const x = atEnd ? to - gap - w / 2 : from + 10 + w / 2
       return x - w / 2 >= from + 4 && x + w / 2 <= to - 6 ? [[x, y]] : []
     }
-    if (l.kind === "straight") {
+    // A trunk runs where the steps to the arrows would; a hop from the column before comes in on its row.
+    const trunk = bx - BY_ARROW - 16
+    if (trunked(l)) {
+      // Along its channel to the trunk, the label by the trunk.
+      const y = channelY.get(e.key)!
+      const first = trackX.get(turns.get(e.key)![0])!
+      drafts.push({ e, ...draw([[ax, ay], [first, ay], [first, y], [trunk, y], [trunk, by], [bx, by]]), options: [
+        ...level(first + 10, trunk, y, true, 10), ...along([first, y], [trunk, y], 0),
+      ] })
+    } else if (l.kind === "straight") {
       const sx = by === ay ? bx : bx - BY_ARROW - 16 - (step.get(e.key) ?? 0) * 8
       drafts.push({ e, ...draw([[ax, ay], [sx, ay], [sx, by], [bx, by]]), options: [
         ...(by === ay ? level(ax, bx, ay, true) : level(ax, sx, ay, true, 10)),

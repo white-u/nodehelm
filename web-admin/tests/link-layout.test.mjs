@@ -72,7 +72,7 @@ const SEEDS = 400
 const CROWDED = 30
 
 try {
-  const { measure, routeLines, CARD_H, ROW } = await vite.ssrLoadModule("/src/features/links/linkLayout.ts")
+  const { measure, routeLines, CARD_H, ROW, MERGE } = await vite.ssrLoadModule("/src/features/links/linkLayout.ts")
   const found = new Map()
   const fail = (rule, where) => {
     const list = found.get(rule) ?? []
@@ -116,11 +116,11 @@ try {
         const clear = s.r === t.r && t.c > s.c && ![...cells.values()].some(({ c, r }) => r === s.r && c > s.c && c < t.c)
         if (clear && paths[i].points.some(([, y]) => Math.abs(y - (card(t)[1] + CARD_H / 2)) > CARD_H / 2)) fail("a level hop leaves its row", where(e.key))
       })
-      // The arrows into a card's left side share it evenly about its middle.
+      // The arrows into a card's left side share it evenly about its middle; many join one arrow in the middle.
       for (const [key, cell] of cells) {
         const [x, top] = card(cell)
         const ys = paths.filter(({ e, points }) => e.to === key && points.at(-1)[0] === x).map(({ points }) => points.at(-1)[1]).sort((a, b) => a - b)
-        const even = ys.map((_, i) => top + CARD_H / 2 + (i - (ys.length - 1) / 2) * (CARD_H / (ys.length + 1)))
+        const even = ys.map((_, i) => top + CARD_H / 2 + (ys.length >= MERGE ? 0 : (i - (ys.length - 1) / 2) * (CARD_H / (ys.length + 1))))
         if (ys.some((y, i) => Math.abs(y - even[i]) > 4)) fail("arrows do not share the edge evenly", where(key))
       }
     }
