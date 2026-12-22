@@ -182,6 +182,12 @@ try {
     }
   }
   // Changing speeds and leaders move nothing in the summary.
+  for (const width of [1366, 390]) {
+    await page.setViewportSize({ width, height: 780 })
+    const tiles = await Promise.all(["在线节点", "今日流量", "累计流量", "实时网速"].map((text) => page.getByText(text, { exact: true }).first().boundingBox()))
+    assert(tiles.slice(1).every((box, i) => box.y > tiles[i].y + 20 || box.x > tiles[i].x), `live speed comes last at ${width}px`)
+  }
+  await page.setViewportSize({ width: 320, height: 780 })
   const overview = list
   const places = {}
   for (const [low, high] of [[1, 2], [1023.9 * 1024, 88.8 * 1024], [1023.9 * 1024 ** 2, 1023.9 * 1024 ** 2], [4.4 * 1024 ** 3, 9.9 * 1024 ** 2]]) {

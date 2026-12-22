@@ -57,7 +57,7 @@ export function Summary({ nodes }: { nodes: Node[] }) {
   const { top, rx, tx } = throughput(nodes)
 
   return (
-    <div className="tnum grid grid-cols-2 rounded-xl border bg-card lg:grid-cols-[1fr_1.7fr_1fr_1fr] lg:py-5">
+    <div className="tnum grid grid-cols-2 rounded-xl border bg-card lg:grid-cols-[1fr_1fr_1fr_1.7fr] lg:py-5">
       <Tile icon={Server} label="在线节点">
         <div className="text-xl font-semibold leading-tight sm:text-2xl">
           {online} <span className="text-base font-normal text-muted-foreground">/ {nodes.length}</span>
@@ -65,8 +65,15 @@ export function Summary({ nodes }: { nodes: Node[] }) {
         <div className="mt-1 text-xs text-muted-foreground">{fleetParts(nodes).join(" · ")}</div>
       </Tile>
 
+      <Tile icon={ArrowDownUp} label="今日流量" className="border-l">
+        <Flow down={total("day_rx")} up={total("day_tx")} />
+      </Tile>
+      <Tile icon={Database} label="累计流量" className="max-lg:border-t lg:border-l">
+        <Flow down={total("total_rx")} up={total("total_tx")} />
+      </Tile>
+
       <div className="contents lg:flex lg:min-w-0 lg:justify-center lg:gap-6 lg:border-l lg:px-4 xl:gap-10">
-        <Tile icon={Gauge} label="实时网速" className="shrink-0 max-lg:border-l lg:px-0">
+        <Tile icon={Gauge} label="实时网速" className="shrink-0 max-lg:border-t max-lg:border-l lg:px-0">
           <Flow down={top.length ? <Rate value={rx} /> : "—"} up={top.length ? <Rate value={tx} /> : "—"} />
         </Tile>
         <div className="col-span-2 min-w-0 self-center px-2 pb-3 lg:w-52 lg:p-0 xl:w-60">
@@ -87,13 +94,6 @@ export function Summary({ nodes }: { nodes: Node[] }) {
           )}
         </div>
       </div>
-
-      <Tile icon={ArrowDownUp} label="今日流量" className="max-lg:border-t lg:border-l">
-        <Flow down={total("day_rx")} up={total("day_tx")} />
-      </Tile>
-      <Tile icon={Database} label="累计流量" className="border-l max-lg:border-t">
-        <Flow down={total("total_rx")} up={total("total_tx")} />
-      </Tile>
     </div>
   )
 }
