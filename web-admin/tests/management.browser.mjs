@@ -261,10 +261,11 @@ try {
   const reality={...task.request.payload,uuid:'11111111-1111-4111-8111-111111111111',private_key:Buffer.alloc(32,2).toString('base64url'),public_key:Buffer.alloc(32,1).toString('base64url'),short_id:'1234abcd'}
   snapshot.modules.sb.resources=[reality];snapshot.modules.sb.runtime={'34567':'active'};snapshot.modules.sb.revision='b'.repeat(64);await finish(task)
   const realityRow=instances.getByTestId('instance-34567')
-  await realityRow.getByText('运行中',{exact:true}).waitFor();assert.equal(await realityRow.getByText('www.microsoft.com',{exact:true}).count(),0)
+  await realityRow.getByText('运行中',{exact:true}).waitFor()
   await realityRow.getByTestId('client-configuration').waitFor();assert.match(await configuration.getByLabel('客户端配置内容').textContent(),/^vless:\/\//)
   assert(!(await configuration.getByLabel('客户端配置内容').textContent()).includes(reality.private_key))
   await realityRow.getByRole('button',{name:'收起详情',exact:true}).click();await configuration.waitFor({state:'detached'})
+  assert.equal(await realityRow.getByText('www.microsoft.com',{exact:true}).count(),0,'the SNI belongs to the details, not the row')
   await instances.getByRole('button',{name:'新增实例',exact:true}).click()
   await editor.getByLabel('协议',{exact:true}).selectOption('ss2022');assert.equal(await editor.getByLabel('SNI 地址',{exact:true}).count(),0)
   await editor.getByLabel('监听端口',{exact:true}).fill('34568')
