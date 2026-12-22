@@ -166,10 +166,10 @@ export function AddEdgePanel({ value, monitored, externals, services, onChange, 
   )
 }
 
-/** One hop, or the parallel hops drawn as its line, such as two forwards from A to B. */
 /** What a start hop can be read from: the nodes running its monitor. */
 const START_MEASURER = "该节点测到的延迟代表这个地区到终点的延迟。终点只放行白名单时，可选同地区、同服务商的节点代测。"
 
+/** One hop, or the parallel hops drawn as its line, such as two forwards from A to B. */
 export function EdgePanel({ edges, nodes, monitored, graph, editing, draft, setDraft, onClose }: {
   edges: LinkEdge[]
   nodes: LinkNode[]
@@ -347,7 +347,6 @@ export function ExternalFields({ value, showDetails = true, onChange, onRemove }
   )
 }
 
-/** Which latency monitors start chains: the ones some entry runs. */
 /** Links a start to a node, read from a node running its monitor. */
 export function LinkStartPanel({ value, title, monitored, runs, onChange, onConnect, onClose }: {
   value: StartHop
@@ -368,6 +367,7 @@ export function LinkStartPanel({ value, title, monitored, runs, onChange, onConn
   )
 }
 
+/** Which latency monitors start chains: the ones some entry runs. */
 export function StartsPanel({ draft, candidates, setDraft, onClose }: {
   draft: Layout
   candidates: LinkGraph["candidates"]

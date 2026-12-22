@@ -86,9 +86,9 @@ export const MERGE = 4
 const SPLIT = Math.round(GUTTER * 0.38)
 const MIDDLE = 24
 /** The least room from a gutter's left to its merges, for the splits. */
-const SPLIT_LEAST = 72
+const SPLIT_LEAST = 64
 /** The least the canvas narrows to before it scrolls. */
-const NARROW = { card: 174, gutter: 150, pad: 20 }
+const NARROW = { card: 174, gutter: 140, pad: 20 }
 
 /**
  * Cards and gutters as drawn: each column's left, and in each gutter how far from its
@@ -100,7 +100,7 @@ type Metrics = { card: number; pad: number; x: number[]; split: number[]; merge:
  * Each gutter is as wide as the labels by its arrows need. Gutters narrow first, but never
  * below the room for those labels, then margins, then cards; past that the drawing is scaled.
  */
-function fit(columns: number, room: number, entry: number[], lead = 0): Metrics {
+function fit(columns: number, room: number, entry: number[], lead = 0, narrow = NARROW.card): Metrics {
   const merge = Array.from({ length: columns - 1 }, (_, g) => Math.max(SPLIT, entry[g] ?? 0))
   const wanted = merge.map((m) => Math.max(GUTTER, SPLIT + m + MIDDLE))
   const least = merge.map((m, g) => Math.max(NARROW.gutter, Math.min(wanted[g], m + SPLIT_LEAST)))
@@ -113,13 +113,20 @@ function fit(columns: number, room: number, entry: number[], lead = 0): Metrics 
       gutters = wanted.map((g, i) => Math.floor(g - (g - least[i]) * cut))
     }
     if (over() > 0) pad = Math.max(NARROW.pad, pad - Math.ceil(over() / 2))
-    if (over() > 0) card = Math.max(NARROW.card, card - Math.ceil(over() / columns))
+    if (over() > 0) card = Math.max(narrow, card - Math.ceil(over() / columns))
   }
   const x = [Math.max(pad, lead)]
   for (const g of gutters) x.push(x[x.length - 1] + card + g)
   // The merges keep the labels' room; the splits take what is left.
   const merges = gutters.map((g, i) => Math.min(merge[i], g - SPLIT_LEAST))
   return { card, pad, x, merge: merges, split: gutters.map((g, i) => Math.min(SPLIT, (g - merges[i]) / 2)) }
+}
+
+/** The least width that shows these names whole beside a flag: short ones on one line, long ones on two. */
+export function cardRoom(names: string[]) {
+  const text = (t: string) => [...t].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 0x2e80 ? 13 : 7.8), 0)
+  const room = names.map((name) => Math.min(text(name), Math.max(110, text(name) * 0.6, ...name.split(/[\s-]/).map((part) => text(part) + 8))))
+  return Math.min(NARROW.card, Math.max(128, Math.ceil(Math.max(0, ...room)) + 60))
 }
 
 /** How far left of its target a hop back turns up, by its place among the hops back. */
@@ -137,14 +144,16 @@ function leadRoom(edges: LinkEdge[], cells: Map<string, Cell>) {
 /** The room each gutter needs between its merges and the next column, for a label by every arrow. */
 function entryRoom(edges: LinkEdge[], cells: Map<string, Cell>, width: (e: LinkEdge) => number) {
   const room: number[] = []
-  // Every hop into the next column may merge on a track of its own, half of them toward the cards.
-  const merging = (c: number) => edges.filter((o) => cells.get(o.to)?.c === c + 1 && (cells.get(o.from)?.c ?? c + 1) <= c).length
+  const lone = (o: LinkEdge) => edges.filter((e) => e.from === o.from).length === 1
+  // A hop past a column or a start's only hop may merge on a track of its own, half of them toward the cards.
+  // Others turn where their source splits.
+  const merging = (c: number) => edges.filter((o) => cells.get(o.to)?.c === c + 1 && (cells.get(o.from)?.c ?? c + 1) <= (fromStart(o) && lone(o) ? c : c - 1)).length
   for (const e of edges) {
     const s = cells.get(e.from), t = cells.get(e.to)
     if (!s || !t || t.c !== s.c + 1) continue
     const arrows = edges.filter((o) => o.to === e.to && (cells.get(o.from)?.c ?? t.c) < t.c).length
     room[s.c] = Math.max(room[s.c] ?? 0,
-      width(e) + BY_ARROW + 26 + 8 * Math.max(0, arrows - 1) + TRACK * Math.ceil((merging(s.c) - 1) / 2))
+      width(e) + BY_ARROW + 26 + 8 * Math.max(0, arrows - 1) + TRACK * Math.ceil(merging(s.c) / 2))
   }
   return room
 }
@@ -175,7 +184,7 @@ export function measuredForEntry(e: LinkEdge) {
 export function sampling(e: LinkEdge, graph: { interval: number; window: number }) {
   const interval = e.ping?.interval ?? graph.interval
   const seconds = Math.max(graph.window, interval * 5)
-  return { interval, window: seconds % 60 ? `${seconds} 秒` : `${seconds / 60} 分钟` }
+  return { interval, count: Math.floor(seconds / interval), window: seconds % 60 ? `${seconds} 秒` : `${seconds / 60} 分钟` }
 }
 
 export function measurementName(e: LinkEdge, source?: MeasuringNode) {
@@ -320,8 +329,31 @@ export function autoPositions(nodes: Pick<LinkNode, "key">[], edges: Pick<LinkEd
     sweep("from", columns)
     sweep("to", [...columns].reverse())
   }
-  // Placed column by column, level with the source nearest their middle where the order allows.
-  for (const column of columns) {
+  // Ahead of the tallest column, cards sit amid the ones they lead to, as close as their order
+  // allows, so a relay with many exits is in their middle rather than at the top.
+  const heights = columns.map((column) => column?.length ?? 0)
+  const tallest = heights.indexOf(Math.max(...heights))
+  if (tallest > 0) columns[tallest].forEach((key, i) => row.set(key, i))
+  for (let c = tallest - 1; c >= 0; c--) {
+    const blocks: { keys: string[]; sum: number }[] = []
+    let i = 0
+    for (const key of columns[c] ?? []) {
+      const ahead = links.filter((e) => e.from === key).map((e) => row.get(e.to)!).sort((a, b) => a - b)
+      blocks.push({ keys: [key], sum: (ahead[(ahead.length - 1) >> 1] ?? row.get(key)!) - i++ })
+      // Cards wanting the same rows share them out about their middle.
+      for (let last = blocks.at(-1)!, prev = blocks.at(-2); prev && prev.sum / prev.keys.length >= last.sum / last.keys.length; last = prev, prev = blocks.at(-2)) {
+        prev.keys.push(...last.keys)
+        prev.sum += last.sum
+        blocks.pop()
+      }
+    }
+    i = 0
+    for (const { keys, sum } of blocks) for (const key of keys) row.set(key, Math.round(sum / keys.length) + i++)
+  }
+  const above = Math.min(0, ...row.values())
+  if (above) for (const [key, r] of row) row.set(key, r - above)
+  // The rest are placed column by column, level with the source nearest their middle where the order allows.
+  for (const column of columns.slice(tallest > 0 ? tallest + 1 : 0)) {
     let free = 0
     for (const key of column ?? []) {
       const mean = centre(key, "from")
@@ -442,7 +474,8 @@ export function totalOf(path: LinkEdge[]): { text: string; state: LinkState; ms:
   return { text: ms === 0 && path.length ? `<${path.length} ms` : `≈ ${ms} ms`, state: states.includes("high") ? "high" : "ok", ms }
 }
 
-type LinkRoute = { d: string; label: [number, number] }
+/** `own` is the hop's stretch past the last one shared with its source's other hops. */
+type LinkRoute = { d: string; own: string; label: [number, number] }
 type Point = [number, number]
 
 /** A hop from a start card. */
@@ -644,7 +677,11 @@ export function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: nu
     for (const merge of [true, false]) {
       const here = [...runs].filter(([id, r]) => r.gutter === gutter && id.includes("|i:") === merge).map(([id, r]) => ({ id, ...r }))
       const base = merge ? left(gutter + 1) - m.merge[gutter] : right(gutter) + (m.split[gutter] ?? SPLIT)
-      for (const r of stack(here)) trackX.set(r.id, base + offset(r.index) * TRACK)
+      const tracks = stack(here)
+      // Splits of many cards draw closer together rather than reach the cards beside them.
+      const aside = Math.max(1, ...tracks.map((r) => Math.abs(offset(r.index))))
+      const apart = merge ? TRACK : Math.min(TRACK, (base - right(gutter) - 8) / aside)
+      for (const r of tracks) trackX.set(r.id, base + offset(r.index) * apart)
     }
   }
 
@@ -785,20 +822,46 @@ export function routeLines(edges: LinkEdge[], cells: Map<string, Cell>, rows: nu
   }
   // Where a level stretch crosses another line's upright one away from either's ends, it hops
   // over it, so a crossing is not read as a junction.
+  const ownStretch = (i: number) => {
+    const { e, points } = drafts[i]
+    let from = 0, start = points[0]
+    segments[i].forEach(([a, b], at) => {
+      const axis = a[1] === b[1] ? 0 : 1, dir = Math.sign(b[axis] - a[axis])
+      for (const [j, list] of segments.entries()) if (j !== i && drafts[j].e.from === e.from) for (const [c, d] of list) {
+        if (c[1 - axis] !== a[1 - axis] || d[1 - axis] !== a[1 - axis]) continue
+        const low = Math.max(Math.min(a[axis] * dir, b[axis] * dir), Math.min(c[axis] * dir, d[axis] * dir))
+        const high = Math.min(Math.max(a[axis] * dir, b[axis] * dir), Math.max(c[axis] * dir, d[axis] * dir))
+        if (high <= low) continue
+        const reached: Point = axis ? [a[0], high * dir] : [high * dir, a[1]]
+        if (at > from || (reached[axis] - start[axis]) * dir > 0) { from = at; start = reached }
+      }
+    })
+    // Leaving at a turn, it begins past the rounded corner.
+    const [, end] = segments[i][from]
+    const next = segments[i].slice(from + 1).find(([a, b]) => a[0] !== b[0] || a[1] !== b[1])
+    if (start[0] === end[0] && start[1] === end[1] && next) {
+      const past = next.map((p) => [...p] as Point)
+      const axis = past[0][1] === past[1][1] ? 0 : 1, length = past[1][axis] - past[0][axis]
+      start = past[0]
+      start[axis] += Math.sign(length) * Math.min(10, Math.abs(length) / 2)
+      from = segments[i].indexOf(next)
+    }
+    return [start, ...points.slice(from + 1)]
+  }
   const uprights = segments.map((list) => list.filter(([a, b]) => a[0] === b[0]))
   const paths: ({ e: LinkEdge; points: Point[] } & LinkRoute)[] = drafts.map(({ e, points }, i) => {
     const hops = segments[i].filter(([a, b]) => a[1] === b[1]).flatMap(([a, b]) => uprights.flatMap((list, j) => j === i ? [] : list
       .filter(([c, d]) => c[0] > Math.min(a[0], b[0]) + 14 && c[0] < Math.max(a[0], b[0]) - 14
         && Math.min(c[1], d[1]) < a[1] - 2 && Math.max(c[1], d[1]) > a[1] + 2)
       .map(([c]): Point => [c[0], a[1]])))
-    return { e, points, d: polyline(points, 10, hops), label: label.get(e.key)! }
+    return { e, points, d: polyline(points, 10, hops), own: polyline(ownStretch(i), 10, hops), label: label.get(e.key)! }
   })
   return { paths, right: reach, bottom: cardsBottom + LANE * lanes }
 }
 
 
 /** The lines to draw, each the worst of the hops it stands for, and the grid sized to the room. */
-export function measure(edges: LinkEdge[], placed: Map<string, Cell>, room: number, editing: boolean, preferred?: ReadonlySet<string>) {
+export function measure(edges: LinkEdge[], placed: Map<string, Cell>, room: number, editing: boolean, preferred?: ReadonlySet<string>, narrow?: number) {
   const columns = Math.max(1, ...[...placed.values()].map((cell) => cell.c + 1)) + (editing ? 1 : 0)
   const rows = Math.max(1, ...[...placed.values()].map((cell) => cell.r + 1)) + (editing ? 1 : 0)
   // Viewing, parallel hops share a line; editing keeps each one to pick.
@@ -808,7 +871,7 @@ export function measure(edges: LinkEdge[], placed: Map<string, Cell>, room: numb
   const members = new Map(drawn.map((e, i) => [e.key, groups[i]]))
   const labelSize = (e: LinkEdge) => labelWidth(e, members.get(e.key)!)
   // Narrowed to the room, and past that drawn smaller, down to a readable size; then it scrolls.
-  const m = fit(columns, room, entryRoom(drawn, placed, labelSize), leadRoom(drawn, placed))
+  const m = fit(columns, room, entryRoom(drawn, placed, labelSize), leadRoom(drawn, placed), narrow)
   return { columns, rows, groups, drawn, members, labelSize, m }
 }
 
@@ -830,10 +893,10 @@ export function labelParts(e: LinkEdge, group: LinkEdge[]) {
   }
 }
 
-/** About how wide a label is drawn: 11px monospace, wider for Chinese characters. */
+/** About how wide a label is drawn: 12px with tabular figures, wider for Chinese characters. */
 function labelWidth(e: LinkEdge, group: LinkEdge[]) {
   const { result, loss, count, notice, borrowed } = labelParts(e, group)
-  const text = (t: string) => [...t].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 0x2e80 ? 11 : 6.7), 0)
+  const text = (t: string) => [...t].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 0x2e80 ? 12 : 7.3), 0)
   return 18 + text(result) + (loss !== null ? 4 + text(`${loss}%`) : 0) + (count > 1 ? 4 + text(`×${count}`) : 0)
     + (notice ? 16 : 0) + (borrowed ? 22 : 0)
 }

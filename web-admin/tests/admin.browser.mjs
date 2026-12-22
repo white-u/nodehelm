@@ -355,9 +355,7 @@ try {
     await label.click()
     await details.getByText(`${nodes[0].name}（代测）`, {exact:true}).waitFor()
     await details.getByText('等待测量节点上线', {exact:true}).waitFor()
-    await details.getByText('测量信息', {exact:true}).click()
-    await details.getByText('120 秒', {exact:true}).waitFor()
-    await details.getByText('10 分钟', {exact:true}).waitFor()
+    await details.getByText('每 120 秒测一次，取近 10 分钟（约 5 次）成功结果的中位数', {exact:true}).waitFor()
     assert.equal(await details.getByText('实际起点的 TCP 可达性待确认。').count(), 0)
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   }
@@ -368,9 +366,7 @@ try {
     assert.equal(await failed.getAttribute('aria-pressed'), 'true')
     await page.getByRole('heading', {name:`${relay.name} → ${rawHost}`,exact:true}).waitFor()
     await details.getByText('TCP 握手全部失败').first().waitFor()
-    await details.getByText('测量信息', {exact:true}).click()
-    await details.getByText('20 秒', {exact:true}).waitFor()
-    await details.getByText('5 分钟', {exact:true}).waitFor()
+    await details.getByText('每 20 秒测一次，取近 5 分钟（约 15 次）成功结果的中位数', {exact:true}).waitFor()
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'details fit a narrow viewport')
   }
   async function checkDelegatedHop() {
@@ -467,9 +463,9 @@ try {
     const table = details.getByRole('table',{name:'端口测量'})
     assert.equal(await table.getByRole('button').count(),4)
     await table.getByRole('button',{name:/监听 10003 · 目标端口 20003/}).click()
-    await table.getByText('测量信息',{exact:true}).waitFor()
+    await table.getByText(/成功结果的中位数/).waitFor()
     await table.getByRole('button',{name:/监听 10004 · 目标端口 20004/}).click()
-    assert.equal(await table.getByText('测量信息',{exact:true}).count(),1)
+    assert.equal(await table.getByText(/成功结果的中位数/).count(),1)
     await page.setViewportSize({width:320,height:720})
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth))
     await page.setViewportSize({width:1280,height:900})

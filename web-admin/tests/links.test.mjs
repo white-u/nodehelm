@@ -272,9 +272,9 @@ try {
   const route = [hop("a1", "n:1", "n:2", 2000, 1000), hop("a2", "n:2", "n:3", 443, 2000), hop("b1", "n:1", "n:4", 443, 1001)]
   // A manually attached start may enter an existing route at its relay.
   const viaRelay = { ...start(9, 30), key: "p:9:2", to: "n:2", measurer: 2, probe: null, ping: { task: 9, interval: 125, linked: true } }
-  const cadence = { interval: 20, window: 300 }
-  assert.deepEqual(sampling(route[0], cadence), { interval: 20, window: "5 分钟" })
-  assert.deepEqual(sampling(viaRelay, cadence), { interval: 125, window: "625 秒" })
+  const cadence = { interval: 20, count: 15, window: 300 }
+  assert.deepEqual(sampling(route[0], cadence), { interval: 20, count: 15, window: "5 分钟" })
+  assert.deepEqual(sampling(viaRelay, cadence), { interval: 125, count: 5, window: "625 秒" })
   const local = hop("local", "n:2", "n:2", 2000, 2100)
   assert.deepEqual(chains([viaRelay, local, route[1]]), [[viaRelay, local, route[1]]], "local handoff is not a second route")
   const sharedEntry = hop("other", "n:4", "n:2", 2000, 1002)

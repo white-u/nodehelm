@@ -26,12 +26,12 @@ function random(seed) {
 
 /**
  * Cards on a grid and hops between them, mostly forward as forwarding chains run; `chained`,
- * only ever to the next column.
+ * only ever to the next column; `tall`, a fleet of up to a dozen cards a column.
  */
-function generate(seed, chained) {
+function generate(seed, chained, tall) {
   const rand = random(seed)
   const pick = (list) => list[Math.floor(rand() * list.length)]
-  const columns = 2 + Math.floor(rand() * 4), rows = 1 + Math.floor(rand() * 4)
+  const columns = 2 + Math.floor(rand() * 4), rows = (tall ? 8 : 1) + Math.floor(rand() * 4)
   const cells = new Map()
   let n = 0
   for (let c = 0; c < columns; c++) {
@@ -81,13 +81,13 @@ try {
   }
   let drawings = 0
   let crowded = 0
-  for (const chained of [true, false]) for (let seed = 1; seed <= SEEDS; seed++) {
-    const { cells, edges } = generate(seed, chained)
+  for (const [chained, tall, seeds] of [[true, false, SEEDS], [false, false, SEEDS], [true, true, SEEDS / 8]]) for (let seed = 1; seed <= seeds; seed++) {
+    const { cells, edges } = generate(seed, chained, tall)
     for (const room of ROOMS) {
-      const { rows, drawn, labelSize, m } = measure(edges, cells, room, false)
+      const { rows, drawn, labelSize, m } = measure(edges, cells, room, false, undefined, tall ? 128 : undefined)
       const { paths } = routeLines(drawn, cells, rows, m, labelSize)
       drawings++
-      const where = (key) => `${chained ? "chained " : ""}seed ${seed} room ${room}${key ? ` hop ${key}` : ""}`
+      const where = (key) => `${tall ? "tall " : ""}${chained ? "chained " : ""}seed ${seed} room ${room}${key ? ` hop ${key}` : ""}`
       const card = ({ c, r }) => [m.x[c], m.pad + r * ROW, m.x[c] + m.card, m.pad + r * ROW + CARD_H]
       const segments = paths.map(({ points }) => points.slice(1).map((p, i) => [points[i], p]))
       const boxes = paths.map(({ e, label: [x, y] }) => {
@@ -97,6 +97,9 @@ try {
       const meets = ([x1, y1, x2, y2], [a, b], inset = 0) =>
         Math.max(a[0], b[0]) > x1 + inset && Math.min(a[0], b[0]) < x2 - inset
         && Math.max(a[1], b[1]) > y1 + inset && Math.min(a[1], b[1]) < y2 - inset
+      // A turn keeps off the cards beside its gutter, however many share it.
+      if (segments.some((list) => list.some(([a, b]) => a[0] === b[0] && Math.abs(a[1] - b[1]) > CARD_H
+        && [...cells.values()].some((cell) => { const [x1, , x2] = card(cell); return a[0] > x1 - 4 && a[0] < x2 + 4 && meets(card(cell), [[x1 + 5, a[1]], [x1 + 5, b[1]]]) })))) fail("a turn touches a card", where())
       const overlaps = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
       const onLine = ([x, y], list) => list.some(([a, b]) =>
         x >= Math.min(a[0], b[0]) - 1 && x <= Math.max(a[0], b[0]) + 1 && y >= Math.min(a[1], b[1]) - 1 && y <= Math.max(a[1], b[1]) + 1)

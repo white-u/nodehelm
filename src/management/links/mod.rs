@@ -178,6 +178,20 @@ fn layout(c: &Connection) -> Result<Layout> {
     Ok(crate::db::setting(c, LAYOUT)?.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default())
 }
 
+/// An ignored forward stays ignored when its listen port, part of its key, moves.
+pub(super) fn follow_port(c: &Connection, node: i64, from: i64, to: i64) -> Result<()> {
+    let mut layout = layout(c)?;
+    let (old, new) = (format!("a:{node}:{from}"), format!("a:{node}:{to}"));
+    if !layout.ignored.contains(&old) {
+        return Ok(());
+    }
+    layout.ignored.retain(|key| *key != old && *key != new);
+    layout.ignored.push(new);
+    // An open draft still names the old port, so it has to be reconciled.
+    layout.rev += 1;
+    crate::db::put_setting(c, LAYOUT, &serde_json::to_string(&layout)?)
+}
+
 /// A hop end the layout may name: a monitored node or one of its external nodes.
 fn card_exists(key: &str, nodes: &HashSet<i64>, externals: &HashSet<&str>) -> bool {
     match key.split_once(':') {

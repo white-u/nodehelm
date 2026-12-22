@@ -180,10 +180,12 @@ export default function App() {
   // The status page is closed and nobody is signed in: redirect to the panel.
   if (!me.public_page && !me.authed) return null
 
+  // The topology uses a wide screen, as in the panel.
+  const width = open === "links" ? "max-w-[1800px]" : "max-w-[1328px]"
   return (
     <div className="min-h-svh bg-muted/40">
       <header className="sticky top-0 z-10 border-b bg-card/95 backdrop-blur">
-        <div className="mx-auto flex max-w-[1328px] items-center gap-1 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+        <div className={`mx-auto flex ${width} items-center gap-1 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3`}>
           <button className="flex min-w-0 items-center gap-2 font-semibold tracking-tight transition-opacity hover:opacity-70 sm:text-lg" onClick={() => go(null)}>
             <Activity className="size-7 shrink-0 rounded-lg bg-foreground p-1.5 text-background" />
             <span className="truncate" title={me.site_name}>{me.site_name || "Monitor"}</span>
@@ -207,7 +209,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1328px] space-y-3 px-3 py-4 sm:space-y-5 sm:px-6 sm:py-6">
+      <main className={`mx-auto ${width} space-y-3 px-3 py-4 sm:space-y-5 sm:px-6 sm:py-6`}>
         {error && <p className="text-sm text-destructive">{error}</p>}
 
         {open === "links" ? (

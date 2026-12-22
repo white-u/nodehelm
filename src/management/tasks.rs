@@ -864,6 +864,13 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
                         }
                     }
                 }
+                if module == "fw" && action == "apply" && result.status == "succeeded" {
+                    let request = open(&bytes, node, &payload)?;
+                    let fields = &request["payload"];
+                    if let (Some(from), Some(to)) = (fields["port"].as_i64(), fields["new_port"].as_i64()) {
+                        links::follow_port(&tx, node, from, to)?;
+                    }
+                }
                 if matches!(action.as_str(), "core_upgrade" | "core_rollback") {
                     let request = open(&bytes, node, &payload)?;
                     if let Some(version) = request["payload"]["version"].as_str().filter(|v| core_version(v))

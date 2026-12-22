@@ -284,6 +284,8 @@ pub struct Watch {
     hour: i64,
     pruned: i64,
     baselines: HashMap<Series, Option<latency::Baseline>>,
+    /// Per probe, when its destination node was last seen offline.
+    covered: HashMap<i64, i64>,
 }
 
 impl Watch {
@@ -334,7 +336,9 @@ fn note(event: &'static str, mark: &str, what: &str, lines: Vec<(String, String)
 }
 
 /// Once a minute from the notification sweep: keeps the probes in line with the
-/// rules, prunes, and judges every hop whose measuring node is online. `armed`
+/// rules, prunes, and judges every hop whose measuring node is online. A hop into
+/// a node with an offline alert of its own is left to that alert while the node is
+/// offline, and is judged afterwards on samples since its return. `armed`
 /// is whether any channel is configured; without one nothing is recorded as
 /// announced.
 pub fn tick(app: &App, online: &HashSet<i64>, armed: bool, now: i64) -> Result<Vec<Note>> {
@@ -364,17 +368,24 @@ pub fn tick(app: &App, online: &HashSet<i64>, armed: bool, now: i64) -> Result<V
     }
     let mut hops: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
     if !silenced && armed {
+        let nodes = app.db.nodes()?;
+        let offline: HashSet<String> = nodes
+            .iter()
+            .filter(|n| n.notify && n.last_seen > 0 && !online.contains(&n.id))
+            .map(|n| format!("n:{}", n.id))
+            .collect();
+        let measured_by: HashMap<i64, String> = nodes.into_iter().map(|n| (n.id, n.name)).collect();
         let judged = graph
             .edges
             .iter()
             .filter(|e| !e.probe_paused && online.contains(&e.measurer))
             .filter_map(|e| e.probe.map(|probe| (probe, e)));
-        let measured_by = if judged.clone().any(|(_, e)| e.from != format!("n:{}", e.measurer)) {
-            app.db.nodes()?.into_iter().map(|n| (n.id, n.name)).collect()
-        } else {
-            HashMap::new()
-        };
+        watch.covered.retain(|_, &mut at| now - at < FLAP_WINDOW);
         for (probe, e) in judged {
+            if offline.contains(&e.to) {
+                watch.covered.insert(probe, now);
+                continue;
+            }
             hops.entry(probe).or_default().insert(hop_name(&graph, e, &measured_by));
         }
     }
@@ -394,7 +405,8 @@ pub fn tick(app: &App, online: &HashSet<i64>, armed: bool, now: i64) -> Result<V
             WINDOW
         };
         let from = if frozen.is_none() {
-            state.recovered.get(&probe).copied().unwrap_or(i64::MIN)
+            let since = |at: Option<&i64>| at.copied().unwrap_or(i64::MIN);
+            since(state.recovered.get(&probe)).max(since(watch.covered.get(&probe)))
         } else {
             i64::MIN
         };

@@ -6,7 +6,7 @@ import { ArrowDown, ChevronRight, Globe, Maximize2, Minimize2, Radio, Server, Tr
 import { Fragment, useEffect, useId, useRef, useState } from "react"
 
 import {
-  CARD_H, cellAt, chains, edgeNotices, gridCells, handshake, hopState, labelParts, latencyText, measure,
+  CARD_H, cardRoom, cellAt, chains, edgeNotices, gridCells, handshake, hopState, labelParts, latencyText, measure,
   measuredForEntry, measurementName, RANK, region, routeLines, ROW, sampling, through, totalOf, usesAlternateMeasurer,
   validTcpPort, type Cell, type LinkEdge, type LinkNode, type LinkState, type MeasuringNode,
 } from "./linkLayout"
@@ -18,7 +18,7 @@ export const TONE: Record<LinkState, string> = {
   unknown: "text-muted-foreground",
 }
 const STROKE: Record<LinkState, string> = {
-  ok: "color-mix(in srgb, var(--muted-foreground) 80%, var(--foreground))", high: "#d97706", down: "#ef4444", unknown: "color-mix(in srgb, var(--muted-foreground) 78%, transparent)",
+  ok: "var(--muted-foreground)", high: "#d97706", down: "#ef4444", unknown: "color-mix(in srgb, var(--muted-foreground) 78%, transparent)",
 }
 const FIGURE: Record<LinkState, string> = {
   ok: "var(--foreground)", high: "light-dark(#a16207, #fbbf24)", down: "light-dark(#b91c1c, #f87171)", unknown: "var(--muted-foreground)",
@@ -58,14 +58,20 @@ type CanvasProps = {
 
 function NodeLabel({ node, flag, compact }: { node: LinkNode; flag: CanvasProps["flag"]; compact?: boolean }) {
   const { icon: Icon, text } = KINDS[node.kind]
+  // The dashed card with a globe already says it is a bare address.
+  const about = node.label || (node.kind === "target" ? "" : text)
+  const offline = node.online === false
   return (
     <>
       {node.country && node.kind !== "origin" ? flag(node.country) : <Icon className="size-4 shrink-0 text-muted-foreground" />}
       <span className="min-w-0 flex-1">
-        <span className={`text-[13px] leading-4 font-semibold [overflow-wrap:anywhere] ${compact ? "block" : "line-clamp-2 text-balance"}`}>{node.name}</span>
-        {(node.label || text) && <span className="block truncate text-[11px] leading-4 text-muted-foreground">{node.label || text}</span>}
+        <span className={`text-[13px] leading-4 font-semibold [overflow-wrap:anywhere] ${compact ? "block" : about || offline ? "line-clamp-2 text-balance" : "line-clamp-3 text-balance"}`}>{node.name}</span>
+        {(about || offline) && (
+          <span className="block truncate text-[11px] leading-4 text-muted-foreground">
+            {offline && <span className={TONE.down}>离线</span>}{offline && about && " · "}{about}
+          </span>
+        )}
       </span>
-      {node.online !== undefined && <span title={node.online ? "在线" : "离线"} className={`size-2 shrink-0 rounded-full ${node.online ? "bg-emerald-500" : "bg-neutral-400"}`} />}
     </>
   )
 }
@@ -109,7 +115,7 @@ export function Canvas(props: CanvasProps) {
     const n = cards.get(key)
     return n && (
       <button type="button" aria-label={n.name} aria-pressed={selected === key} onClick={() => { if (current) setChoice(routeKey(current)); onSelect?.(key) }}
-        className={`flex w-full items-center gap-3 border bg-background px-4 py-3 text-left aria-pressed:border-foreground ${n.kind === "origin" ? "rounded-full" : "rounded-xl"}`}>
+        className={`flex w-full items-center gap-3 border bg-card px-4 py-3 text-left aria-pressed:border-foreground ${n.kind === "origin" ? "rounded-full" : "rounded-xl"}`}>
         <NodeLabel node={n} flag={flag} compact />
       </button>
     )
@@ -138,26 +144,28 @@ export function Canvas(props: CanvasProps) {
               <div key={e.key}>
                 <button type="button" aria-label={hopSummary(e, names, source)} aria-pressed={selected === e.key}
                   onClick={() => { setChoice(routeKey(current)); onSelect?.(e.key) }}
-                  className="my-1 flex min-h-11 w-full flex-wrap items-center justify-center gap-2 rounded-lg text-xs aria-pressed:bg-muted">
-                  <ArrowDown className="size-4" />
-                  <span className="text-muted-foreground">{e.ping ? "延迟监控" : e.auto ? "realm 转发" : "手动测量"}</span>
-                  <b style={{ color: FIGURE[hopState(e)] }}>{result}</b>
-                  {loss !== null && <span className={TONE.high}>{loss}%</span>}
-                  {borrowed && <span>代测</span>}
-                  {notice && <TriangleAlert className={`size-4 ${TONE.high}`} />}
+                  className="my-1 grid min-h-11 w-full grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-lg text-xs aria-pressed:bg-muted">
+                  <span className="text-right text-muted-foreground">{e.ping ? "延迟监控" : e.auto ? "realm 转发" : "手动测量"}</span>
+                  <ArrowDown className="size-4 text-muted-foreground" />
+                  <span className="flex flex-wrap items-center gap-x-2 text-left tabular-nums">
+                    <b className="font-semibold" style={{ color: FIGURE[hopState(e)] }}>{result}</b>
+                    {loss !== null && <span className={TONE.high}>{loss}%</span>}
+                    {borrowed && <span>代测</span>}
+                    {notice && <TriangleAlert className={`size-4 ${TONE.high}`} />}
+                  </span>
                 </button>
                 {node(e.to)}
               </div>
             )
           })}
-          <div className="mt-4 flex justify-between border-t pt-3"><span className="text-muted-foreground">共 {current.length} 跳</span>{summary(current)}</div>
+          <div className="mt-4 flex justify-between"><span className="text-muted-foreground">共 {current.length} 跳</span>{summary(current)}</div>
         </div>
       ) : (
         <>
           <Topology {...props} routes={paths} active={selected ? chosen : undefined}
             onSelect={onSelect && ((key) => { setChoice(""); onSelect(key) })} />
           {selected && cards.has(selected) && related.length > 0 && (
-            <section aria-label="关联线路" className="max-h-80 divide-y overflow-auto rounded-xl border bg-card text-sm">
+            <section aria-label="关联线路" className="max-h-80 overflow-auto rounded-xl border bg-card p-2 text-sm">
               {related.map((path) => {
                 const open = chosen === path
                 const borrowed = path.some((e) => measuredForEntry(e) || usesAlternateMeasurer(e))
@@ -165,7 +173,7 @@ export function Canvas(props: CanvasProps) {
                 return (
                   <button key={routeKey(path)} type="button" aria-pressed={open} title={portText ? `端口 ${portText}` : undefined}
                     onClick={() => setChoice(open ? "" : routeKey(path))}
-                    className="grid w-full grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 px-4 py-3 text-left hover:bg-muted aria-pressed:bg-muted sm:grid-cols-[1fr_4rem_7rem]">
+                    className="grid w-full grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 rounded-lg px-2 py-2.5 text-left hover:bg-muted aria-pressed:bg-muted sm:grid-cols-[1fr_4rem_7rem]">
                     <span className="wrap-anywhere">{title(path, true)}
                       {borrowed && <span className="ml-2 text-xs text-muted-foreground">代测</span>}
                     </span>
@@ -217,7 +225,7 @@ function Topology({ nodes, edges, positions, flag, measurers = [], showAddress =
   const moved = useRef(false)
   const placed = gridCells(nodes.map((n) => n.key), positions, edges)
   const preferred = active ? new Set(active.map((e) => e.key)) : selected ? new Set([selected]) : undefined
-  const { columns, rows, groups, drawn, members, labelSize, m } = measure(edges, placed, room[0], editing, preferred)
+  const { columns, rows, groups, drawn, members, labelSize, m } = measure(edges, placed, room[0], editing, preferred, cardRoom(nodes.map((n) => n.name)))
   const place = ({ c, r }: Cell): [number, number] => [m.x[c], m.pad + r * ROW]
   // While a card is dragged, it shows where it would land and what it would swap with.
   const dropX = drag?.kind === "move" ? drag.x - drag.dx : 0
@@ -237,7 +245,7 @@ function Topology({ nodes, edges, positions, flag, measurers = [], showAddress =
   const painted = [...paths].sort((a, b) => RANK[hopState(a.e)] - RANK[hopState(b.e)])
   const contentWidth = Math.max(m.x[columns - 1] + m.card, right) + m.pad
   const contentHeight = bottom + m.pad
-  const scale = room[0] > 0 ? Math.min(1, Math.max(0.75, room[0] / contentWidth)) : 1
+  const scale = room[0] > 0 ? Math.min(1, Math.max(0.9, room[0] / contentWidth)) : 1
   // Whole pixels, the width never over the room: a fraction too wide would show a scrollbar,
   // which narrows the room and changes the scale, and the frame would keep resizing. The frame
   // grows to the height and never scrolls up and down.
@@ -286,7 +294,7 @@ function Topology({ nodes, edges, positions, flag, measurers = [], showAddress =
   return (
     <div className="flex w-full min-w-0 max-w-full flex-col-reverse rounded-xl border bg-card">
       {edges.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 text-xs text-muted-foreground">
           {edges.some((e) => e.auto) && <span className="inline-flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t border-current" /> realm 转发</span>}
           {edges.some((e) => !e.auto && !e.ping) && <span className="inline-flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t border-dashed border-current" /> 手动测量</span>}
           {edges.some((e) => e.ping) && <span className="inline-flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t border-dotted border-current" /> 延迟监控</span>}
@@ -349,13 +357,16 @@ function Topology({ nodes, edges, positions, flag, measurers = [], showAddress =
               const [x, y] = place(target)
               return <rect x={x + 0.5} y={y + 0.5} width={m.card - 1} height={CARD_H - 1} rx={12} fill="var(--muted)" stroke="var(--foreground)" strokeDasharray="4 5" />
             })()}
-            {painted.map(({ e, d }) => {
+            {painted.map(({ e, d, own }) => {
               const state = hopState(e)
               const alarm = state === "down" || state === "high"
               const color = strokeOf(e, state)
+              // A stretch shared with its source's other hops is not at fault for one of them.
+              const part = alarm && !picked(e.key) && own !== d
               return (
                 <g key={e.key} opacity={dim(e.key) ? 0.28 : 1}>
-                  <path d={d} fill="none" stroke={color} strokeLinejoin="round"
+                  {part && <path d={d} fill="none" stroke={strokeOf(e, "ok")} strokeWidth={1.5} strokeLinejoin="round" strokeDasharray={e.auto ? undefined : e.ping ? "2 4" : "5 4"} />}
+                  <path d={part ? own : d} fill="none" stroke={color} strokeLinejoin="round"
                     opacity={alarm || picked(e.key) ? 1 : 0.95}
                     markerEnd={arrow(color)}
                     strokeWidth={picked(e.key) ? 2.6 : alarm ? 2.2 : 1.5} strokeDasharray={e.auto ? undefined : e.ping ? "2 4" : "5 4"} />
@@ -372,11 +383,9 @@ function Topology({ nodes, edges, positions, flag, measurers = [], showAddress =
             const held = drag?.kind === "move" && drag.key === n.key && target !== null
             const [x, y] = held ? [drag.x - drag.dx, drag.y - drag.dy] : at(n.key)
             const into = edges.filter((e) => e.to === n.key).map(hopState)
-            const failing = into.filter((state) => state === "down").length
-            const slow = into.filter((state) => state === "high").length
             const picked = selected === n.key
             const border = picked || (active && !hover && !dim(n.key)) ? "border-foreground ring-1 ring-foreground"
-              : failing ? "border-red-500" : slow ? "border-amber-500" : "border-border"
+              : into.includes("down") ? "border-red-500" : into.includes("high") ? "border-amber-500" : "border-border"
             const Tag = onSelect ? "button" : "div"
             const movable = editing && onMove
             return (
@@ -387,7 +396,7 @@ function Topology({ nodes, edges, positions, flag, measurers = [], showAddress =
                   aria-label={onSelect ? n.name : undefined}
                   aria-pressed={onSelect ? picked : undefined}
                   title={editing ? n.name : undefined}
-                  className={`relative flex size-full items-center gap-1.5 border bg-background px-2.5 text-left text-foreground transition-opacity ${border} ${n.kind === "origin" ? "rounded-full" : "rounded-xl"} ${dim(n.key) ? "opacity-40" : ""} ${n.kind === "target" ? "border-dashed" : ""} ${movable ? "touch-none cursor-grab active:cursor-grabbing" : onSelect ? "cursor-pointer" : ""} ${focusClass}`}
+                  className={`relative flex size-full items-center gap-2 border bg-card px-3 text-left text-foreground transition-opacity ${border} ${n.kind === "origin" ? "rounded-full" : "rounded-xl"} ${dim(n.key) ? "opacity-40" : ""} ${n.kind === "target" ? "border-dashed" : ""} ${movable ? "touch-none cursor-grab active:cursor-grabbing" : onSelect ? "cursor-pointer" : ""} ${focusClass}`}
                   onClick={onSelect ? (e) => { if (e.detail === 0 || !moved.current) onSelect(n.key) } : undefined}
                   onDragStart={(e) => e.preventDefault()}
                   onPointerDown={(e) => {
@@ -399,11 +408,6 @@ function Topology({ nodes, edges, positions, flag, measurers = [], showAddress =
                     setDrag({ kind: "move", pointer: e.pointerId, key: n.key, dx: px - x, dy: py - y, startX: px, startY: py, x: px, y: py, moved: false })
                   }}
                 >
-                  {(failing > 0 || slow > 0) && !editing && (
-                    <span className={`absolute -top-2 right-2.5 rounded-full border bg-card px-1.5 text-[10px] leading-4 ${failing ? TONE.down : TONE.high}`}>
-                      {failing ? `${failing} 段异常` : `${slow} 段偏高`}
-                    </span>
-                  )}
                   <NodeLabel node={n} flag={flag} />
                 </Tag>
                 {editing && onConnect && n.kind !== "target" && (
@@ -440,13 +444,16 @@ function Topology({ nodes, edges, positions, flag, measurers = [], showAddress =
                   left: x, top: y, color: FIGURE[state],
                   borderColor: picked(e.key) ? "currentColor" : "transparent",
                 }}
-                className={`absolute z-10 inline-flex h-5 -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border bg-card px-1.5 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums ${dim(e.key) ? "opacity-40 hover:opacity-100 focus-visible:opacity-100" : ""} ${focusClass}`}
+                className={`group absolute z-10 inline-flex h-5 -translate-x-1/2 -translate-y-1/2 items-center rounded-full border bg-card px-1.5 text-xs font-semibold whitespace-nowrap tabular-nums ${focusClass}`}
               >
+                {/* Faded inside its own background, which keeps the line from showing through. */}
+                <span className={`inline-flex items-center gap-1 ${dim(e.key) ? "opacity-40 group-hover:opacity-100 group-focus-visible:opacity-100" : ""}`}>
                 <span>{result}</span>
                 {loss !== null && <span className={state === "down" ? "text-red-600 dark:text-red-400" : "text-amber-700 dark:text-amber-400"}>{loss}%</span>}
                 {count > 1 && <span className="font-normal text-muted-foreground">×{count}</span>}
-                {borrowed && <span title="由其他节点代测" className="rounded-sm bg-muted px-0.5 font-sans text-[10px] font-normal leading-3.5 text-muted-foreground">代</span>}
+                {borrowed && <span title="由其他节点代测" className="rounded-sm bg-muted px-0.5 text-[10px] font-normal leading-3.5 text-muted-foreground">代</span>}
                 {notice && <TriangleAlert aria-hidden="true" className="size-3 shrink-0 text-amber-700 dark:text-amber-400" />}
+                </span>
               </Tag>
             )
           })}
@@ -554,7 +561,7 @@ export function HopList({ edges, children }: { edges: LinkEdge[]; children: (edg
   return (
     <table aria-label="端口测量" className="w-full text-right text-xs tabular-nums sm:text-sm">
       <thead className="text-muted-foreground">
-        <tr className="border-b [&>th]:pb-2 [&>th]:font-normal">
+        <tr className="[&>th]:pb-1 [&>th]:font-normal">
           <th className="text-left">{listen ? "监听" : "目标端口"}</th>
           {listen && <th>目标端口</th>}
           <th>延迟</th><th>失败率</th><th>状态</th>
@@ -567,7 +574,7 @@ export function HopList({ edges, children }: { edges: LinkEdge[]; children: (edg
           const delegated = usesAlternateMeasurer(edge)
           return (
             <Fragment key={edge.key}>
-              <tr className={`relative border-b hover:bg-muted focus-within:bg-muted ${open ? "bg-muted" : ""}`}>
+              <tr className={`relative hover:bg-muted focus-within:bg-muted ${open ? "bg-muted" : ""}`}>
                 <td className="text-left">
                   <button type="button" aria-expanded={open} aria-label={hopKind(edge)}
                     onClick={() => setExpanded(open ? null : edge.key)}
@@ -581,7 +588,7 @@ export function HopList({ edges, children }: { edges: LinkEdge[]; children: (edg
                 <td>{delegated || edge.loss === null ? "—" : `${edge.loss}%`}</td>
                 <td className={TONE[state]}>{labels[state]}</td>
               </tr>
-              {open && <tr><td colSpan={listen ? 5 : 4} className="border-b py-3 text-left">{children(edge)}</td></tr>}
+              {open && <tr><td colSpan={listen ? 5 : 4} className="py-3 text-left">{children(edge)}</td></tr>}
             </Fragment>
           )
         })}
@@ -597,19 +604,15 @@ export function HopMetrics({ edge, source, graph }: {
   const timing = sampling(edge, graph)
   return (
     <div className="space-y-3 text-sm tabular-nums">
-      <dl className="grid grid-cols-[1.4fr_1fr_1fr] gap-2 rounded-lg bg-muted/60 p-3 wrap-anywhere">
-        <div><dt className="mb-1 text-xs text-muted-foreground">测量结果</dt><dd className={TONE[status.state]}>{status.text}</dd></div>
-        <div><dt className="mb-1 text-xs text-muted-foreground">延迟中位数</dt><dd>{latencyText(edge)}</dd></div>
-        <div><dt className="mb-1 text-xs text-muted-foreground">握手失败率</dt><dd>{edge.loss === null ? "—" : `${edge.loss}%`}</dd></div>
+      <dl className="grid grid-cols-[1.4fr_1fr_1fr] gap-2 pt-2 wrap-anywhere">
+        <div><dt className="mb-1 text-xs text-muted-foreground">测量结果</dt><dd className={`font-medium ${TONE[status.state]}`}>{status.text}</dd></div>
+        <div><dt className="mb-1 text-xs text-muted-foreground">延迟中位数</dt><dd className="font-medium">{latencyText(edge)}
+          {edge.baseline != null && <span className="font-normal text-muted-foreground">（平时 {edge.baseline} ms）</span>}</dd></div>
+        <div><dt className="mb-1 text-xs text-muted-foreground">握手失败率</dt><dd className="font-medium">{edge.loss === null ? "—" : `${edge.loss}%`}</dd></div>
       </dl>
-      <details>
-        <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">测量信息</summary>
-        <dl className="mt-2 grid grid-cols-[5rem_1fr] gap-x-3 gap-y-1">
-          <dt className="text-muted-foreground">采样间隔</dt><dd>{timing.interval} 秒</dd>
-          <dt className="text-muted-foreground">统计窗口</dt><dd>{timing.window}</dd>
-          {edge.baseline != null && <><dt className="text-muted-foreground">平时延迟</dt><dd>{edge.baseline} ms</dd></>}
-        </dl>
-      </details>
+      <p className="text-xs text-muted-foreground">
+        每 {timing.interval} 秒测一次，取近 {timing.window}（约 {timing.count} 次）成功结果的中位数
+      </p>
     </div>
   )
 }

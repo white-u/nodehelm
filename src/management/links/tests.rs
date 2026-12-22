@@ -750,6 +750,114 @@ fn a_delegated_alert_names_its_measurement_source_and_does_not_set_live_latency(
     assert!(notes[0].title.contains("实际测量点 → 落地:443（代测 逻辑入口 → 落地）"));
 }
 
+/// A machine that is down has its own alert; its hops start afresh once it is back.
+#[test]
+fn an_offline_destination_leaves_the_alert_to_the_node() {
+    let app = App::for_test(Db::open(":memory:").unwrap());
+    let from = app.db.create_node(&node(0, "入口", "1.1.1.1"), "entry-token").unwrap();
+    let landing = node(0, "落地", "");
+    let to = app.db.create_node(&landing, "landing-token").unwrap();
+    app.db
+        .conn()
+        .execute("UPDATE node SET notify=1, last_seen=1, ipv4_pin='8.8.8.8' WHERE id=?1", [to])
+        .unwrap();
+    let layout = Layout {
+        edges: vec![ManualEdge {
+            id: "e".into(),
+            from: format!("n:{from}"),
+            to: format!("n:{to}"),
+            port: 443,
+            measurer: from,
+        }],
+        ..Default::default()
+    };
+    app.db.set(LAYOUT, &serde_json::to_string(&layout).unwrap()).unwrap();
+    let probe = build(&app, None).unwrap().0.edges[0].probe.unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let generation = app.db.restore_generation();
+    let fill = |since: i64, latency: i64| {
+        let samples: Vec<_> =
+            (1..=WINDOW / INTERVAL).map(|i| (-probe, since + i * INTERVAL, latency)).collect();
+        record(&app.db, from, generation, &samples).unwrap();
+        since + WINDOW
+    };
+    let (down, up) = (HashSet::from([from]), HashSet::from([from, to]));
+
+    let at = fill(now, -1);
+    assert!(tick(&app, &down, true, at).unwrap().is_empty(), "the node's own alert covers it");
+    // Back online with the outage still filling the window.
+    assert!(tick(&app, &up, true, at + 60).unwrap().is_empty());
+    // Its port still failing after the return is the hop's own fault.
+    let at = fill(at, -1);
+    assert_eq!(tick(&app, &up, true, at).unwrap()[0].event, "link");
+
+    // An announced hop waits out an outage and recovers once, after it.
+    let at = fill(at, 12);
+    assert!(tick(&app, &down, true, at).unwrap().is_empty());
+    let at = fill(fill(at, 12), 12);
+    assert_eq!(tick(&app, &up, true, at).unwrap()[0].event, "link_recovered");
+
+    // Without an offline alert of its own, the hop is the only notice.
+    app.db.conn().execute("UPDATE node SET notify=0 WHERE id=?1", [to]).unwrap();
+    let at = fill(fill(fill(at, -1), -1), -1);
+    assert_eq!(tick(&app, &down, true, at).unwrap()[0].event, "link");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ignored_forward_stays_ignored_when_its_listen_port_moves() {
+    let (_dir, db) = scratch_db();
+    let id = db.create_node(&node(0, "relay", "1.1.1.1"), "monitor-token").unwrap();
+    db.set("management_enabled", "on").unwrap();
+    let credential = "a".repeat(64);
+    db.conn()
+        .execute(
+            "INSERT INTO managed_node (node, credential) VALUES (?1, ?2)",
+            params![id, crate::auth::sha256(&credential)],
+        )
+        .unwrap();
+    let app = std::sync::Arc::new(App::for_test(db));
+    let rule =
+        |port: u16| json!({"name": "kept", "port": port, "target_host": "8.8.8.8", "target_port": 443});
+    let poll = |port: u16, result: Value| {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(axum::http::header::AUTHORIZATION, format!("Bearer {credential}").parse().unwrap());
+        let input = serde_json::from_value(json!({"result": result, "snapshot": {
+            "installed": false, "blocked": false, "revision": "b".repeat(64), "resources": [],
+            "modules": {"fw": {
+                "installed": true, "blocked": false, "revision": "c".repeat(64), "resources": [rule(port)]
+            }}
+        }}))
+        .unwrap();
+        super::super::tasks::poll(State(app.clone()), headers, Json(input))
+    };
+    assert_eq!(poll(10001, Value::Null).await.status(), axum::http::StatusCode::OK);
+    let (_, base) = build(&app, None).unwrap();
+    let ignored = Layout { ignored: vec![format!("a:{id}:10001")], ..base };
+    let (_, saved) = build(&app, Some(ignored)).unwrap();
+
+    let mut payload = rule(10001);
+    payload["new_port"] = json!(10002);
+    for (task, status, port) in [("d", "rolled_back", 10001), ("e", "succeeded", 10002)] {
+        let operation = serde_json::from_value(json!({
+            "id": task.repeat(32), "module": "fw", "action": "apply", "intent": "update",
+            "revision": "c".repeat(64), "payload": payload,
+        }))
+        .unwrap();
+        let sent = super::super::tasks::submit(Admin, State(app.clone()), Path(id), Json(operation)).await;
+        let sent = to_bytes(sent.into_body(), 4096).await.unwrap();
+        assert_eq!(sent, json!({"id": task.repeat(32)}).to_string());
+        assert_eq!(poll(10001, Value::Null).await.status(), axum::http::StatusCode::OK);
+        let receipt = json!({"id": task.repeat(32), "status": status, "message": "", "revision": ""});
+        assert_eq!(poll(port, receipt).await.status(), axum::http::StatusCode::OK);
+        let (graph, layout) = build(&app, None).unwrap();
+        assert!(graph.edges.is_empty(), "{status}");
+        assert_eq!(layout.ignored, [format!("a:{id}:{port}")]);
+        assert!(tasks_for(&app.db, id).unwrap().is_empty());
+        // A draft opened before the move is reconciled rather than undoing it.
+        assert_eq!(layout.rev > saved.rev, status == "succeeded");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restored_realm_history_waits_for_the_component_to_confirm_its_rules() {
     let (dir, db) = scratch_db();

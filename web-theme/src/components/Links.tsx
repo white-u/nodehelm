@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { Globe, X } from "lucide-react"
+import { Globe, Radio, X } from "lucide-react"
 
 import { Canvas, Stats, HopList, HopMetrics } from "@/components/LinkCanvas"
 import {
@@ -86,7 +86,7 @@ function Detail({ graph, selected, measurers }: { graph: LinkGraph; selected: st
   }
   return (
     <>
-      <h3 className="flex items-center gap-2 pr-8 font-medium wrap-anywhere">{flag(node.country)}{node.name}</h3>
+      <h3 className="flex items-center gap-2 pr-8 font-medium wrap-anywhere">{node.kind === "origin" ? <Radio className="size-4 shrink-0 text-muted-foreground" /> : flag(node.country)}{node.name}</h3>
       {rows.length > 0 && <Facts rows={rows} />}
     </>
   )
@@ -141,7 +141,7 @@ export function Links({ onSessionExpired, measurers = [] }: { onSessionExpired: 
         onSelect={selectLink} />
       {/* Under the topology, so it keeps its full width. */}
       {shown && (
-        <Card ref={detail} tabIndex={-1} role="region" aria-label="拓扑详情" className="relative w-full gap-4 p-4 lg:max-w-2xl">
+        <Card ref={detail} tabIndex={-1} role="region" aria-label="拓扑详情" className="relative w-full gap-4 p-4 shadow-none lg:max-w-2xl">
           <Button variant="ghost" size="icon" className="absolute top-2 right-2" onClick={() => setSelected(null)} aria-label="关闭"><X /></Button>
           <Detail graph={graph} selected={shown} measurers={measurers} />
         </Card>
