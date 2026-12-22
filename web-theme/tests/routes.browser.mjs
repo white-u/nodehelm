@@ -181,6 +181,26 @@ try {
         `only aligned names and speeds at ${width}px`)
     }
   }
+  // Changing speeds and leaders move nothing in the summary.
+  const overview = list
+  const places = {}
+  for (const [low, high] of [[1, 2], [1023.9 * 1024, 88.8 * 1024], [1023.9 * 1024 ** 2, 1023.9 * 1024 ** 2], [4.4 * 1024 ** 3, 9.9 * 1024 ** 2]]) {
+    list = { nodes: overview.nodes.map((item, i) => ({ ...item, metrics: { ...item.metrics, net_rx: i < 4 ? low * (i === 1 ? 1 : 0.2) : 0, net_tx: i < 4 ? high * (i === 2 ? 1 : 0.1) : 0 } })) }
+    await page.goto(base)
+    await leaders.waitFor()
+    for (const width of [1366, 1024, 390, 320]) {
+      await page.setViewportSize({ width, height: 780 })
+      const now = await leaders.evaluate((ol) => {
+        const box = (el) => { const { left, width } = el.getBoundingClientRect(); return [left, width].map(Math.round) }
+        const flow = ol.parentElement.previousElementSibling
+        return [...flow.children, ...flow.querySelectorAll("*"), ol, ...ol.children, ...(innerWidth < 768 ? [] : ol.querySelectorAll("li > :last-child"))].map(box)
+      })
+      assert.deepEqual(now, places[width] ??= now, `speeds stay in place at ${width}px`)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+    }
+  }
+  list = overview
+  await page.goto(base)
   await page.setViewportSize({ width: 1280, height: 780 })
   await page.getByText("丢包率", { exact: true }).waitFor()
   assert.deepEqual(await page.getByTitle("图示时段丢包率").allTextContents(), ["0%", "100%"])

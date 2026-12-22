@@ -20,7 +20,17 @@ function Tile({ icon: Icon, label, children, className }: {
   )
 }
 
-function Flow({ down, up }: { down: string; up: string }) {
+/** A rate in a box wide enough for any, so the layout holds still as it changes. */
+function Rate({ value, className }: { value: number; className?: string }) {
+  const [amount, unit] = rate(value).split(" ")
+  return (
+    <span className="whitespace-nowrap">
+      <span className={cn("inline-block min-w-[5.5ch] text-right", className)}>{amount}</span> <span className={cn("inline-block min-w-[2.7em]", className)}>{unit}</span>
+    </span>
+  )
+}
+
+function Flow({ down, up }: { down: React.ReactNode; up: React.ReactNode }) {
   return (
     <div className="grid gap-0.5 text-sm font-semibold sm:text-base">
       <span className="flex items-center gap-1">
@@ -57,9 +67,9 @@ export function Summary({ nodes }: { nodes: Node[] }) {
 
       <div className="contents lg:flex lg:min-w-0 lg:justify-center lg:gap-6 lg:border-l lg:px-4 xl:gap-10">
         <Tile icon={Gauge} label="实时网速" className="shrink-0 max-lg:border-l lg:px-0">
-          <Flow down={top.length ? rate(rx) : "—"} up={top.length ? rate(tx) : "—"} />
+          <Flow down={top.length ? <Rate value={rx} /> : "—"} up={top.length ? <Rate value={tx} /> : "—"} />
         </Tile>
-        <div className="col-span-2 min-w-0 self-center px-2 pb-3 lg:max-w-52 lg:p-0">
+        <div className="col-span-2 min-w-0 self-center px-2 pb-3 lg:w-52 lg:p-0 xl:w-60">
           {top.length ? (
             <ol aria-label="实时网速前三名，按上下行合计" className="flex rounded-md bg-muted py-1.5 text-xs max-lg:divide-x lg:grid lg:grid-cols-[minmax(0,1fr)_max-content] lg:gap-x-5 lg:gap-y-2 lg:bg-transparent lg:py-0">
               {top.map(({ id, name, speed }) => (
@@ -67,7 +77,8 @@ export function Summary({ nodes }: { nodes: Node[] }) {
                   <span className="min-w-0 text-center text-balance wrap-anywhere text-muted-foreground lg:text-left">
                     {name}
                   </span>
-                  <span className="whitespace-nowrap font-medium lg:text-right">{rate(speed)}</span>
+                  {/* Phones centre it under the name, in a column of its own. */}
+                  <span className="font-medium"><Rate value={speed} className="max-md:min-w-0" /></span>
                 </li>
               ))}
             </ol>
