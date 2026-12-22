@@ -1275,7 +1275,7 @@
     "block_ips": 8
    }
   },
-  "valid": false
+  "valid": true
  },
  {
   "module": "snell",
@@ -1414,6 +1414,127 @@
    "target_host": "192.0.2.1",
    "target_port": 443,
    "rotate": true
+  },
+  "valid": false
+ },
+ {
+  "module": "snell",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44221,
+   "name": "snell",
+   "host": "node.example.com",
+   "public_port": 44231,
+   "mode": "default",
+   "psk": "",
+   "new_port": 44231
+  },
+  "valid": true
+ },
+ {
+  "module": "sb",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44222,
+   "name": "sb",
+   "host": "node.example.com",
+   "public_port": 44222,
+   "protocol": "ss2022",
+   "sni": "",
+   "psk": "",
+   "new_port": 44232
+  },
+  "valid": true
+ },
+ {
+  "module": "fw",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44224,
+   "name": "fw",
+   "target_host": "192.0.2.1",
+   "target_port": 443,
+   "new_port": 44234
+  },
+  "valid": true
+ },
+ {
+  "module": "fw",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44224,
+   "name": "fw",
+   "target_host": "192.0.2.1",
+   "target_port": 443,
+   "new_port": 44224
+  },
+  "valid": false
+ },
+ {
+  "module": "fw",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44224,
+   "name": "fw",
+   "target_host": "192.0.2.1",
+   "target_port": 443,
+   "new_port": 0
+  },
+  "valid": false
+ },
+ {
+  "module": "fw",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44224,
+   "name": "fw",
+   "target_host": "192.0.2.1",
+   "target_port": 443,
+   "new_port": 65536
+  },
+  "valid": false
+ },
+ {
+  "module": "fw",
+  "action": "apply",
+  "intent": "update",
+  "payload": {
+   "port": 44224,
+   "name": "fw",
+   "target_host": "192.0.2.1",
+   "target_port": 443,
+   "new_port": "44234"
+  },
+  "valid": false
+ },
+ {
+  "module": "fw",
+  "action": "apply",
+  "intent": "create",
+  "payload": {
+   "port": 44224,
+   "name": "fw",
+   "target_host": "192.0.2.1",
+   "target_port": 443,
+   "new_port": 44234
+  },
+  "valid": false
+ },
+ {
+  "module": "fw",
+  "action": "apply",
+  "payload": {
+   "port": 44224,
+   "name": "fw",
+   "target_host": "192.0.2.1",
+   "target_port": 443,
+   "new_port": 44234
   },
   "valid": false
  }

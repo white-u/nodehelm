@@ -51,10 +51,10 @@
 在后台主机以 root 运行，按提示填写 HTTPS 地址：
 
 ```sh
-curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm.sh | sudo sh
+curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm.sh | sh
 ```
 
-后台默认仅监听 `127.0.0.1:9911`，使用独立的 `node-manager-hub` 服务及数据目录。配置自己的 HTTPS 反向代理后访问 `/admin/`，先以安装时显示的应急密码登录，再设置 GitHub 登录。安装后用 `sudo nodehelm-hub` 更新、查看日志、重置密码和卸载；节点接入服务管理后用 `sudo nodehelm` 升级、换绑和卸载；备份与恢复在后台「数据」页。
+后台默认仅监听 `127.0.0.1:9911`，使用独立的 `node-manager-hub` 服务及数据目录。配置自己的 HTTPS 反向代理后访问 `/admin/`，先以安装时显示的应急密码登录，再设置 GitHub 登录。安装后用 `nodehelm-hub` 更新、查看日志、重置密码和卸载；节点接入服务管理后用 `nodehelm` 升级、换绑和卸载；备份与恢复在后台「数据」页。
 
 四步上手见 [快速开始](QUICK_START.md)，离线安装和全部参数见 [部署文档](DEPLOY.md)。
 

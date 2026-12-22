@@ -40,7 +40,7 @@ if __name__ == '__main__': unittest.main()
 
 
 class NodeCommandTests(unittest.TestCase):
-    """`sudo nodehelm` belongs to the component: placed with it, never over another, gone with it."""
+    """`nodehelm` belongs to the component: placed with it, never over another, gone with it."""
     def setUp(self):
         import install
         from unittest.mock import patch

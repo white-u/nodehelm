@@ -58,7 +58,7 @@ def maintenance(lifecycle):
             lifecycle.private_dir(directory)
         with lifecycle.exclusive_lock(hub.state / 'lock'):
             if lifecycle.exists(hub.journal):
-                raise ValueError('上次后台操作中断，请先运行 sudo nodehelm-hub 继续')
+                raise ValueError('上次后台操作中断，请先运行 nodehelm-hub 继续')
             yield hub
 
 
@@ -245,7 +245,7 @@ def revert_data(point, record, lifecycle, hub):
                     hub.recover(lifecycle.load_json(hub.journal))
                 except Exception as recovery_error:
                     raise ValueError(f'连同数据换回失败（{error}），恢复未完成（{recovery_error}）。'
-                                     '请运行 sudo nodehelm-hub 继续') from recovery_error
+                                     '请运行 nodehelm-hub 继续') from recovery_error
                 raise ValueError(f'连同数据换回失败（{error}），已恢复换回前的程序和数据') from error
             raise
         # From ready onward, the restored database may accept writes. If the

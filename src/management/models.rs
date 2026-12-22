@@ -166,7 +166,7 @@ fn pm(value: &Value, snapshot: bool) -> Result<()> {
         ip_limit(limit)?;
         // A rule saved with a higher limit must not stop its node from reporting.
         if !snapshot && limit["max_ips"].as_u64().is_some_and(|n| n > IP_STEP_MAX) {
-            refuse!("IP 阈值最大 4095，且须满足告警 ≤ 报警 < 阻断");
+            refuse!("IP 阈值最大 4095，且须满足告警 ≤ 报警 ≤ 阻断");
         }
     }
     Ok(())
@@ -255,10 +255,10 @@ fn ip_limit(value: &Value) -> Result<()> {
         (step("alarm_ips", limit.saturating_add(2)), step("block_ips", limit.saturating_add(3)));
     if alarm.is_none_or(|n| n < limit)
         || blocked.is_none()
-        || (block.is_some() && blocked <= alarm)
+        || (block.is_some() && blocked < alarm)
         || (map.contains_key("block_ips") && block.is_none())
     {
-        refuse!("IP 阈值最大 4095，且须满足告警 ≤ 报警 < 阻断");
+        refuse!("IP 阈值最大 4095，且须满足告警 ≤ 报警 ≤ 阻断");
     }
     let optional = ["block", "alarm_ips", "block_ips"].iter().filter(|key| map.contains_key(**key)).count();
     if map.len() != 3 + optional
@@ -363,9 +363,6 @@ pub struct ModuleSnapshot {
     /// Legacy province suggestions. These do not enable or enforce access rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provinces: Option<Vec<String>>,
-    /// Legacy availability marker associated with `provinces`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub province_data_ready: Option<bool>,
     /// Presence indicates support for province access rules. An empty list disables them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_provinces: Option<Vec<String>>,
@@ -389,7 +386,6 @@ impl ModuleSnapshot {
                 && (!self.runtime.is_empty() || (!self.installed && !self.resources.is_empty())))
             || (module != "pm"
                 && (self.provinces.is_some()
-                    || self.province_data_ready.is_some()
                     || self.access_provinces.is_some()
                     || self.access_ready.is_some()
                     || self.access_only.is_some()))
@@ -575,13 +571,11 @@ mod tests {
 
         let mut capable = base.clone();
         capable["provinces"] = json!([]);
-        capable["province_data_ready"] = json!(true);
         let capable: ModuleSnapshot = serde_json::from_value(capable).unwrap();
         assert!(capable.validate("pm").is_ok(), "legacy suggestion fields remain valid even when unused");
 
         let mut configured = base.clone();
         configured["provinces"] = json!(["江苏省"]);
-        configured["province_data_ready"] = json!(false);
         configured["access_provinces"] = json!(["江苏省", "北京市"]);
         configured["access_ready"] = json!(true);
         configured["blocked"] = json!(true);

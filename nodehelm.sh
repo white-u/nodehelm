@@ -1,9 +1,9 @@
 #!/bin/sh
 # NodeHelm hub entry point: installs on a fresh host, updates an installed one,
 # and runs the usual maintenance.
-#   curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm.sh | sudo sh
-#   ... | sudo sh -s -- --site https://hub.example.com --yes
-#   ... | sudo sh -s -- update --yes
+#   curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm.sh | sh
+#   ... | sh -s -- --site https://hub.example.com --yes
+#   ... | sh -s -- update --yes
 # Prompts read the terminal, so a piped script still asks; without one, pass
 # the options. The work itself stays in the package's install-hub.sh,
 # update-hub.sh and hub-lifecycle.py.
@@ -60,7 +60,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-[ "$(id -u)" = 0 ] || die "请以 root 运行（sudo sh）"
+[ "$(id -u)" = 0 ] || die "请以 root 运行"
 [ -d /run/systemd/system ] || die "需要 systemd"
 for c in python3 curl sha256sum tar; do
 	command -v "$c" >/dev/null 2>&1 || die "缺少 $c，请先安装"
@@ -150,7 +150,7 @@ put() {
 	mv -f "$2.new" "$2"
 }
 
-# `sudo nodehelm-hub` reopens this menu. Its files live beside the program, and
+# `nodehelm-hub` reopens this menu. Its files live beside the program, and
 # hub-lifecycle.py removes them and the link with the installation.
 COMMAND_LINK=/usr/local/sbin/nodehelm-hub
 place_command() {
@@ -219,9 +219,9 @@ print(m[1],m[2]) if m else sys.exit(1)' "$PLAN") || die "安装恢复记录无�
 	if [ -n "$PASS" ]; then
 		echo "应急密码: $PASS（仅显示一次）"
 	else
-		echo "应急密码未生成，请运行 sudo nodehelm-hub reset-password"
+		echo "应急密码未生成，请运行 nodehelm-hub reset-password"
 	fi
-	echo "以后运行 sudo nodehelm-hub 维护"
+	echo "以后运行 nodehelm-hub 维护"
 	proxy_notes "$SITE" "127.0.0.1:$PORT"
 }
 

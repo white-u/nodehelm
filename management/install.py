@@ -66,7 +66,7 @@ WantedBy=multi-user.target
 '''
 
 
-# `sudo nodehelm` opens the node menu. It lives and goes with the component, and
+# `nodehelm` opens the node menu. It lives and goes with the component, and
 # the marker line is how it is told apart from a command someone else installed.
 COMMAND = pathlib.Path('/usr/local/sbin/nodehelm')
 COMMAND_MARKER = b'# NodeHelm node menu; installed and removed with the management component.'
@@ -325,7 +325,7 @@ def ensure_idle():
         if present(directory):
             owned_directory(directory, True)
             if any(present(directory / name) for name in ('recovery.json', 'nft-transition.json')):
-                raise ValueError('有未完成的业务操作，再运行 sudo nodehelm 完成')
+                raise ValueError('有未完成的业务操作，再运行 nodehelm 完成')
     for name in ('pending-result.json', 'enrollment.json'):
         if present(ROOT / name):
             raise ValueError('有未确认回执或登记，请先核实')
@@ -335,7 +335,7 @@ def ensure_no_journal():
     if present(PURGE_JOURNAL):
         raise ValueError('有未完成的彻底清理，请使用相同命令重试 uninstall --purge')
     if present(ROOT / JOURNAL):
-        raise ValueError('有未完成的组件升级，再运行 sudo nodehelm 完成')
+        raise ValueError('有未完成的组件升级，再运行 nodehelm 完成')
     job = read_json(ROOT / 'lifecycle-job.json')
     if (job and job.get('status') in ('running', 'paused', 'cleaning')) or present(pathlib.Path('/var/lib/node-manager-cleanup')):
         raise ValueError('节点卸载尚未完成，请先恢复生命周期操作')
@@ -737,7 +737,7 @@ def change(binding, before, after, incoming):
             else:
                 restore_before(record, binding)
         except Exception:
-            raise ValueError('升级未完成，再运行 sudo nodehelm 继续') from None
+            raise ValueError('升级未完成，再运行 nodehelm 继续') from None
         raise ValueError(f'升级失败，已恢复原版本（{reason(error)}）') from None
     finish(record, binding, 'ready')
     print('已升级')
@@ -830,7 +830,7 @@ def install(args):
     server = base_url(args.server)
     existing = read_json(ROOT / 'binding.json')
     if existing and (existing['server'] != server or revoked(existing)):
-        raise ValueError('本机已接入过，请运行 sudo nodehelm rebind')
+        raise ValueError('本机已接入过，请运行 nodehelm rebind')
     check_owned_unit(UNITS / SERVICE)
     ctl('daemon-reload')
     unit_info(SERVICE)
@@ -858,7 +858,7 @@ def install(args):
     remove(ROOT / 'enrollment.json')
     start_confirmed('管理组件已安装并保留原身份，但首次上报结果未确认；请检查后台与日志，使用原安装命令重试')
     place_command()
-    print('管理组件已安装，节点授权及后台首次上报已确认。以后在本机运行 sudo nodehelm 维护。')
+    print('管理组件已安装，节点授权及后台首次上报已确认。以后在本机运行 nodehelm 维护。')
 
 
 def nft_table_names():

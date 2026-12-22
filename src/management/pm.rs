@@ -210,7 +210,7 @@ fn rule_of(snapshot: &Value, port: &str) -> Value {
 /// follows the rule's billing direction; a quota the node reports as reached is
 /// 100 % even if the counters lag the nftables quota.
 fn threshold(usage: &Value, rule: &Value, thresholds: &[u64]) -> u64 {
-    let quota = rule["quota_gb"].as_u64().unwrap_or(0) as u128 * (1 << 30);
+    let quota = rule["quota_gb"].as_u64().unwrap_or(0) as u128 * 1_000_000_000;
     if quota == 0 || !matches!(usage["alert"].as_str(), Some("normal" | "quota_warning" | "quota_reached")) {
         return 0;
     }
@@ -308,9 +308,9 @@ mod tests {
     #[test]
     fn failed_reads_repeat_no_alert_and_lose_no_traffic() {
         let c = conn();
-        let gib = 1i64 << 30;
+        let gb = 1_000_000_000i64;
         let reading = |rx: i64, alert: &str, seq: u64| json!({"rx":rx,"tx":0,"period_start":"","alert":alert,"ip_level":2,"ip_alert":seq,"ip_count":4});
-        for state in [("quota_warning", gib * 85 / 100), ("quota_reached", gib), ("expired", gib / 10)] {
+        for state in [("quota_warning", gb * 85 / 100), ("quota_reached", gb), ("expired", gb / 10)] {
             let (alert, rx) = state;
             let good = reported(Some(reading(rx, alert, 7)));
             let failed = reported(None);
@@ -319,10 +319,10 @@ mod tests {
         }
         // What really changed during the failure is still told, once.
         let reports = [
-            reported(Some(reading(gib / 10, "normal", 7))),
+            reported(Some(reading(gb / 10, "normal", 7))),
             reported(None),
-            reported(Some(reading(gib / 10, "normal", 8))),
-            reported(Some(reading(gib / 10, "normal", 8))),
+            reported(Some(reading(gb / 10, "normal", 8))),
+            reported(Some(reading(gb / 10, "normal", 8))),
         ];
         assert_eq!(alerts(&c, &reports), [0, 1, 0]);
 

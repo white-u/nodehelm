@@ -54,22 +54,22 @@ hub、监控 Agent 与管理组件可在同机共存，服务、凭据和卸载�
 ## 日志与更新
 
 ```sh
-sudo nodehelm-hub logs
+nodehelm-hub logs
 systemctl status node-manager-hub --no-pager
 journalctl -u node-manager-hub -n 100 --no-pager
 ```
 
-更新后台用 `sudo nodehelm-hub update`：先按发布的校验清单比对，已是最新直接退出；否则下载并校验发布包，做更新前备份并检查新程序，失败自动回退，完成后删除这份备份。还没有 `nodehelm-hub` 命令时用安装时的同一条命令，已安装时它显示菜单（无终端时加 `--yes` 即更新）：
+更新后台用 `nodehelm-hub update`：先按发布的校验清单比对，已是最新直接退出；否则下载并校验发布包，做更新前备份并检查新程序，失败自动回退，完成后删除这份备份。还没有 `nodehelm-hub` 命令时用安装时的同一条命令，已安装时它显示菜单（无终端时加 `--yes` 即更新）：
 
 ```sh
-curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm.sh | sudo sh
+curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm.sh | sh
 ```
 
-连不上 GitHub 时，把发布包和 `nodehelm.sh` 传到服务器，运行 `sudo sh nodehelm.sh --package 发布包`；也可解压后直接运行包内的 `update-hub.sh`。校验文件与程序来自同一发布，只能发现下载损坏；要防发布被篡改，需另行核对来源。
+连不上 GitHub 时，把发布包和 `nodehelm.sh` 传到服务器，运行 `sh nodehelm.sh --package 发布包`；也可解压后直接运行包内的 `update-hub.sh`。校验文件与程序来自同一发布，只能发现下载损坏；要防发布被篡改，需另行核对来源。
 
-更新中断后再运行一次 `sudo nodehelm-hub` 即自动完成，不能删除恢复记录绕过检查。
+更新中断后再运行一次 `nodehelm-hub` 即自动完成，不能删除恢复记录绕过检查。
 
-后台更新后再更新节点：节点上 `sudo nodehelm upgrade` 同时升级管理组件和监控 Agent。监控 Agent 随后台发布并嵌入后台，后台「更新」页列出 agent 或管理组件与后台不一致的节点；未接入服务管理的节点用该页给出的升级命令。
+后台更新后再更新节点：节点上 `nodehelm upgrade` 同时升级管理组件和监控 Agent。监控 Agent 随后台发布并嵌入后台，后台「更新」页列出 agent 或管理组件与后台不一致的节点；未接入服务管理的节点用该页给出的升级命令。
 
 数据库版本 15 的节点带有重置时刻、商家时区和计量进制，从更早版本升级的节点取午夜重置、跟随 Hub 时区和 1024 进制。旧版后台读不了新版数据库，回退时使用升级前导出的备份。
 
@@ -144,10 +144,10 @@ realm 转发到本机另一个监听端口时，诊断会继续跟踪该端口�
 
 ## 密码与维护命令
 
-遗失应急密码时，在后台主机运行 `sudo nodehelm-hub reset-password`；定制部署直接调用程序，确认数据库路径确实属于本项目：
+遗失应急密码时，在后台主机运行 `nodehelm-hub reset-password`；定制部署直接调用程序，确认数据库路径确实属于本项目：
 
 ```sh
-sudo /opt/node-manager-hub/monitor-hub --db /var/lib/node-manager-hub/hub.db --reset-password
+/opt/node-manager-hub/monitor-hub --db /var/lib/node-manager-hub/hub.db --reset-password
 ```
 
 新密码只在当前终端显示；所有旧登录会话失效。不要将终端输出分享给他人。自定义部署须使用对应程序和数据库路径。
@@ -156,8 +156,8 @@ sudo /opt/node-manager-hub/monitor-hub --db /var/lib/node-manager-hub/hub.db --r
 
 | 位置 | 命令 | 作用 |
 | --- | --- | --- |
-| 后台主机 | `sudo nodehelm-hub`（安装前为 `nodehelm.sh`） | 无参数在终端显示菜单；`update`、`logs`、`reset-password`、`uninstall` |
-| 节点 | `sudo nodehelm` | 无参数显示菜单；`upgrade`、`logs`、`rebind`、`uninstall` |
+| 后台主机 | `nodehelm-hub`（安装前为 `nodehelm.sh`） | 无参数在终端显示菜单；`update`、`logs`、`reset-password`、`uninstall` |
+| 节点 | `nodehelm` | 无参数显示菜单；`upgrade`、`logs`、`rebind`、`uninstall` |
 
 - 两个命令在运行时都先自动完成上次中断的更新、卸载或业务操作。
 - `nodehelm-hub logs` 先显示服务状态与本机 HTTP 检查，并隐藏日志中的应急密码；`nodehelm logs` 显示管理组件与监控 Agent 的运行状态和管理组件日志。

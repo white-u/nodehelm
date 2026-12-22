@@ -9,14 +9,14 @@
 要求 Linux + systemd（已验证 Debian 13 amd64），root 权限，已装 `python3`（3.10+）、`curl`、`sha256sum`、`tar`，并有一个公共 CA 证书的 HTTPS 域名。
 
 ```sh
-curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm.sh | sudo sh
+curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm.sh | sh
 ```
 
-以 root 登录且没有 `sudo` 时，去掉命令里的 `sudo`。
+本文命令均以 root 执行。
 
 脚本只问两件事：后台 HTTPS 地址（填 `https://hub.example.com`）和本机端口（回车用默认 9911）。下载有进度条，发布包校验通过后才安装。
 
-装完会显示一次**应急密码**，请立即保存，它不会留在日志里。之后在这台机器上运行 `sudo nodehelm-hub` 可打开更新与维护菜单。
+装完会显示一次**应急密码**，请立即保存，它不会留在日志里。之后在这台机器上运行 `nodehelm-hub` 可打开更新与维护菜单。
 
 后台只监听 `127.0.0.1:9911`，这时还打不开面板，下一步配反向代理。
 
@@ -38,7 +38,7 @@ hub.example.com {
 
 1. 打开 `https://hub.example.com/admin/`，用应急密码登录。
 2. 进入「服务管理」，点顶部「启用服务管理」，只需一次。
-3. 可选：在设置中配置 GitHub 登录和通知渠道。应急密码保留作备用入口；遗失时在后台主机运行 `sudo nodehelm-hub reset-password` 重置。
+3. 可选：在设置中配置 GitHub 登录和通知渠道。应急密码保留作备用入口；遗失时在后台主机运行 `nodehelm-hub reset-password` 重置。
 
 ## 4. 接入节点
 

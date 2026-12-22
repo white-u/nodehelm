@@ -7,7 +7,7 @@
 ## 提交问题
 
 - 先确认后台和节点组件已是最新版本，并搜索已有 Issue。
-- 写明版本（后台「更新」页可见）、架构、系统版本、复现步骤，以及 `sudo nodehelm-hub logs` 或 `sudo nodehelm logs` 的相关输出。
+- 写明版本（后台「更新」页可见）、架构、系统版本、复现步骤，以及 `nodehelm-hub logs` 或 `nodehelm logs` 的相关输出。
 - 贴出日志前去掉域名、IP、token 和登记码。
 
 ## 提交代码

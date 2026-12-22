@@ -82,6 +82,17 @@ class Tests(unittest.TestCase):
         after = self.c.snapshot()['resources'][0]
         self.assertNotEqual(after['psk'], before['psk'])
         self.assertEqual({**after, 'psk': ''}, {**before, 'psk': ''}, 'nothing else changes and the flag is not stored')
+    def test_changing_the_port_keeps_the_instance(self):
+        self.install()
+        self.c.execute(self.req('apply', self.item()))
+        self.c.execute(self.req('apply', {**self.item(), 'port': 12347}))
+        before = self.c.snapshot()['resources'][0]
+        move = lambda port: {**self.req('apply', {**self.item(), 'new_port': port}), 'intent': 'update'}
+        with self.assertRaisesRegex(Rejected, '该端口已有实例'): self.c.execute(move(12347))
+        self.assertEqual(self.c.execute(move(12346))['status'], 'succeeded')
+        after = self.c.snapshot()['resources']
+        self.assertEqual([r['port'] for r in after], [12346, 12347])
+        self.assertEqual(after[0], {**before, 'port': 12346})
     def test_explicit_create_and_update_cannot_upsert(self):
         self.install()
         item = self.item()

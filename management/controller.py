@@ -75,8 +75,8 @@ class Controller:
             if self.journal.exists():
                 journal = read(self.journal)
                 if journal['id'] == req['id'] and hmac.compare_digest(journal['digest'], digest):
-                    return {'id': req['id'], 'status': 'recovery_failed', 'message': '有未核实操作，请在 VPS 运行 sudo nodehelm'}
-                raise Rejected('有未核实操作，请先在 VPS 运行 sudo nodehelm')
+                    return {'id': req['id'], 'status': 'recovery_failed', 'message': '有未核实操作，请在 VPS 运行 nodehelm'}
+                raise Rejected('有未核实操作，请先在 VPS 运行 nodehelm')
             before = read(self.state, {'installed': False, 'resources': []})
             if revision(before) != req['revision']:
                 raise Rejected('配置已变化，请刷新后重新编辑', 'revision_changed')
@@ -118,7 +118,11 @@ class Controller:
                 if action in ('apply', 'delete'):
                     after['resources'] = [r for r in after['resources'] if r['port'] != payload['port']]
                 if action == 'apply':
-                    item = self.driver.complete(dict(payload), existing)
+                    item = dict(payload)
+                    target = item.pop('new_port', item['port'])
+                    if any(r['port'] == target for r in after['resources']):
+                        raise Rejected('该端口已有实例，请换用端口或编辑现有实例', 'instance_exists')
+                    item = {**self.driver.complete(item, existing), 'port': target}
                     if len(after['resources']) >= 64:
                         raise Rejected('每台 VPS 最多支持 64 个实例')
                     after['resources'].append(item)
@@ -184,7 +188,7 @@ class Controller:
             diagnostic = str(error) if isinstance(error, Rejected) else type(error).__name__
             write(self.root / 'last-error.json', {'id': journal['id'], 'stage': 'restore', 'reason': diagnostic})
             return {'id': journal['id'], 'status': 'recovery_failed',
-                    'message': f'恢复未完成，已暂停写入：{diagnostic}。核实后再运行 sudo nodehelm'}
+                    'message': f'恢复未完成，已暂停写入：{diagnostic}。核实后再运行 nodehelm'}
         message = '应用失败，已恢复原配置及服务状态'
         if backup.get('kind') == 'core' and not backup['mutation_started']:
             message = '核心切换前已中止，保留当前配置和运行状态'
@@ -217,12 +221,12 @@ class Controller:
                         self.driver.recover_committed(journal['after'], journal.get('backup', {}))
                     else:
                         # Resource backups already record the affected port, including in older journals.
-                        port = journal.get('backup', {}).get('port')
-                        self.driver.verify(journal['after'], {'port': port} if port is not None else {})
+                        backup = journal.get('backup', {})
+                        self.driver.verify(journal['after'], {key: backup[key] for key in ('port', 'new_port') if key in backup})
                 except Exception as error:
                     diagnostic = str(error) if isinstance(error, Rejected) else type(error).__name__
                     write(self.root / 'last-error.json', {'id': journal['id'], 'stage': 'verify', 'reason': diagnostic})
                     return {'id': journal['id'], 'status': 'recovery_failed',
-                            'message': f'已提交状态核实失败：{diagnostic}。核实后再运行 sudo nodehelm'}
+                            'message': f'已提交状态核实失败：{diagnostic}。核实后再运行 nodehelm'}
                 return self._commit(journal, receipt, '已核实此前应用成功')
             return self._restore(journal, receipt)

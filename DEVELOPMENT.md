@@ -43,7 +43,7 @@ npm run dev
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 python3 -B -m unittest discover -s management/tests
-sudo unshare -n python3 -B management/tests/integration_pm.py   # Linux，需要 nftables
+unshare -n python3 -B management/tests/integration_pm.py   # Linux，需要 root 和 nftables
 cargo test
 (cd agent && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked)
 shellcheck -S warning install.sh install-hub.sh update-hub.sh nodehelm.sh scripts/*.sh
@@ -129,17 +129,17 @@ scripts/quick-deploy.sh --finish root@后台 …                          # 正�
 
 - `--revert` 只换程序，保留测试期间写入的数据。
 - **`--revert --data` 会丢弃恢复点之后的数据**，并恢复配套密钥。当前库和恢复点都必须没有待处理的管理任务。旧恢复点含加密数据却缺少配套密钥时会拒绝恢复。
-- 操作中断且存在维护日志时，先在后台运行 `sudo nodehelm-hub` 继续恢复，再从操作机运行 `--status`。如果数据恢复已进入最终确认，工具会禁止重复覆盖。核实程序和数据后再用 `--finish` 清除恢复点。
+- 操作中断且存在维护日志时，先在后台运行 `nodehelm-hub` 继续恢复，再从操作机运行 `--status`。如果数据恢复已进入最终确认，工具会禁止重复覆盖。核实程序和数据后再用 `--finish` 清除恢复点。
 - 成功换回时工具自动删除恢复点。正式发布并更新后台后可用 `--finish` 删除不再需要的恢复点。
 
-快速部署不会修改源码中的版本号。改了节点上的组件文件时，在节点上执行 `sudo nodehelm upgrade`：它按文件内容比较，版本号相同也会更新。首次运行约两分半，之后约一分半。确认无误后再按下面的步骤改版本号发布。
+快速部署不会修改源码中的版本号。改了节点上的组件文件时，在节点上执行 `nodehelm upgrade`：它按文件内容比较，版本号相同也会更新。首次运行约两分半，之后约一分半。确认无误后再按下面的步骤改版本号发布。
 
 发布新版本：
 
 1. 一批修改在 `main` 上完成后，修改 `Cargo.toml` 的版本，运行 `cargo update -p monitor-hub --offline` 同步 `Cargo.lock`，在 [CHANGELOG.md](CHANGELOG.md) 顶部补上这个版本的变化，提交 `release: x.y.z` 并推送 `main`。
 2. 等该提交的 ci 通过后，在同一提交上推送标签：`git push origin "$(git rev-parse HEAD):refs/tags/vx.y.z"`。
-3. 发布页出现 `sha256sums.txt` 即完成；随后在后台主机运行 `sudo nodehelm-hub update`，节点运行 `sudo nodehelm upgrade`。
+3. 发布页出现 `sha256sums.txt` 即完成；随后在后台主机运行 `nodehelm-hub update`，节点运行 `nodehelm upgrade`。
 
-已发布的标签不移动、不复用，有问题发布下一个版本。本地交叉编译的后台只用于测试。`quick-deploy.sh` 默认把目标后台正在提供的 agent 原样嵌入，从两种架构的帮助文本中读取并核对实际版本，无法识别或版本不同会停止。改了 `agent/` 时加 `--agent` 在本机构建，这样的 agent 与正式发布的字节不同，节点执行 `sudo nodehelm upgrade` 会换成它，换回正式版本后再重装一次。
+已发布的标签不移动、不复用，有问题发布下一个版本。本地交叉编译的后台只用于测试。`quick-deploy.sh` 默认把目标后台正在提供的 agent 原样嵌入，从两种架构的帮助文本中读取并核对实际版本，无法识别或版本不同会停止。改了 `agent/` 时加 `--agent` 在本机构建，这样的 agent 与正式发布的字节不同，节点执行 `nodehelm upgrade` 会换成它，换回正式版本后再重装一次。
 
 [audit.yml](.github/workflows/audit.yml) 检查依赖漏洞，并在定时/手动运行时核对最新发行版。修改默认主题时升高 `web-theme/theme.json` 的版本，CI 核对它与 `package.json`、`package-lock.json` 一致；默认主题只调用其 README 列出的主题契约接口。文档修改只需回读、检查本地链接与差异，无需为此下载所有依赖或发布版本。

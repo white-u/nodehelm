@@ -41,11 +41,11 @@ if __name__ == '__main__':
 
 from controller import Controller
 from core_driver import CoreDriver
-from protocol import Rejected, Spec, address, fields, name, port, rotation
+from protocol import Rejected, Spec, address, fields, name, port, relocation, rotation
 
 
 def resource(value):
-    fields(value, {'port', 'name', 'host', 'public_port', 'psk', 'mode', 'rotate'})
+    fields(value, {'port', 'name', 'host', 'public_port', 'psk', 'mode', 'rotate', 'new_port'})
     listen = port(value.get('port'))
     public_port = port(value.get('public_port', listen), '访问端口须为 1–65535')
     label = name(value.get('name', ''))
@@ -55,7 +55,7 @@ def resource(value):
     psk = value.get('psk', '')
     if not isinstance(psk, str) or (psk and not re.fullmatch(r'[A-Za-z0-9_-]{22,128}', psk)):
         raise Rejected('PSK 必须为 22–128 位字母、数字、横线或下划线；留空自动生成或保留')
-    return dict(port=listen, name=label, host=address(value.get('host')), public_port=public_port, mode=mode, psk=psk, **rotation(value, psk))
+    return dict(port=listen, name=label, host=address(value.get('host')), public_port=public_port, mode=mode, psk=psk, **rotation(value, psk), **relocation(value))
 
 
 SPEC = Spec('snell', frozenset({'install', 'apply', 'delete', 'core_upgrade', 'core_rollback', 'core_uninstall'}),

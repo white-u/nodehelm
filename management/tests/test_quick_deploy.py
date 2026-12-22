@@ -149,7 +149,7 @@ class QuickDeployRestoreTests(unittest.TestCase):
         self.assertFalse(self.active)
         self.assertEqual(self.reports(), [42])
         self.assertEqual(lifecycle.load_json(hub.journal)['phase'], 'switching')
-        with self.assertRaisesRegex(ValueError, 'sudo nodehelm-hub'):
+        with self.assertRaisesRegex(ValueError, 'nodehelm-hub'):
             with quick.maintenance(lifecycle):
                 self.fail('started another quick operation during recovery')
         hub.recover(lifecycle.load_json(hub.journal))
@@ -172,8 +172,8 @@ class QuickDeployRestoreTests(unittest.TestCase):
 
     def test_upgrade_reports_the_underlying_recovery_failure(self):
         with quick.maintenance(lifecycle) as hub:
-            with patch.object(hub, 'upgrade', side_effect=ValueError('更新未完成，再运行 sudo nodehelm-hub 继续')):
-                with self.assertRaisesRegex(ValueError, '^更新未完成，再运行 sudo nodehelm-hub 继续$'):
+            with patch.object(hub, 'upgrade', side_effect=ValueError('更新未完成，再运行 nodehelm-hub 继续')):
+                with self.assertRaisesRegex(ValueError, '^更新未完成，再运行 nodehelm-hub 继续$'):
                     quick.deploy(quick.BINARY, lifecycle, hub)
 
     def test_interrupted_deploy_keeps_original_restore_point(self):

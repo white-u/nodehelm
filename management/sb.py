@@ -13,7 +13,7 @@ import time
 import uuid
 from controller import Controller
 from core_driver import CoreDriver, binary_hash, command
-from protocol import Rejected, Spec, address, fields, name, port, rotation
+from protocol import Rejected, Spec, address, fields, name, port, relocation, rotation
 from storage import private_directory
 
 # VLESS TLS instances share /home/ssl/fullchain.pem and privkey.pem; systemd hands
@@ -27,7 +27,7 @@ def certificate_files():
 
 
 def resource(value):
-    fields(value, {'port', 'name', 'host', 'public_port', 'protocol', 'sni', 'psk', 'rotate'})
+    fields(value, {'port', 'name', 'host', 'public_port', 'protocol', 'sni', 'psk', 'rotate', 'new_port'})
     listen = port(value.get('port'))
     label = name(value.get('name', ''))
     protocol = value.get('protocol', 'reality')
@@ -47,7 +47,7 @@ def resource(value):
         if '.' not in sni or ':' in sni or sni.replace('.', '').isdigit():
             raise Rejected('Reality 目标须为完整域名' if protocol == 'reality' else '证书域名须为完整域名')
     else: sni = ''
-    return dict(port=listen, name=label, host=address(value.get('host')), public_port=public_port, protocol=protocol, sni=sni, psk=psk, **rotation(value, psk))
+    return dict(port=listen, name=label, host=address(value.get('host')), public_port=public_port, protocol=protocol, sni=sni, psk=psk, **rotation(value, psk), **relocation(value))
 
 
 SPEC = Spec('sb', frozenset({'install', 'apply', 'delete', 'core_upgrade', 'core_rollback', 'core_uninstall'}),
@@ -140,8 +140,8 @@ WantedBy=multi-user.target
     def prepare(self, action, before, after, payload):
         backup = super().prepare(action, before, after, payload)
         if action != 'apply': return backup
-        item = next(r for r in after['resources'] if r['port'] == payload['port'])
-        previous = next((r for r in before['resources'] if r['port'] == item['port']), None)
+        item = next(r for r in after['resources'] if r['port'] == payload.get('new_port', payload['port']))
+        previous = next((r for r in before['resources'] if r['port'] == payload['port']), None)
         if item['protocol'] == 'reality' and (not previous or previous['sni'] != item['sni']):
             self.check_reality(item['sni'])
         if item['protocol'] == 'tls': self.check_certificate(item['sni'])

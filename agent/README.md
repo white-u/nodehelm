@@ -24,7 +24,7 @@ curl -fsSL https://your-hub/install.sh | sh -s -- --server https://your-hub --to
 
 安装脚本识别 systemd 与 OpenRC，二进制装到 `/opt/monitor/monitor-agent`，token 写入
 `/opt/monitor/agent.env`（0600）。升级用同一脚本的 `--upgrade`（不带凭证，沿用机器上已有的设置），
-卸载用 `--uninstall`；已接入服务管理的节点运行 `sudo nodehelm upgrade` 即一并升级。
+卸载用 `--uninstall`；已接入服务管理的节点运行 `nodehelm upgrade` 即一并升级。
 
 ## 运行
 

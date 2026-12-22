@@ -182,6 +182,12 @@ def execute_module_task(controllers, task, *, allow_unmetered_delete=False):
     if name != 'pm' and action == 'apply' and 'pm' in owners:
         if not any(r['port'] == port for r in read(controller.state, {}).get('resources', ())):
             return reject_module(controller, req, 'pm_dependency', '请先清理该端口遗留的 PM 规则')
+    target = req['payload'].get('new_port')
+    if target is not None:
+        if 'pm' in owners:
+            return reject_module(controller, req, 'pm_dependency', '请先删除该端口的流量统计规则，再修改监听端口')
+        if any(r['port'] == target for state in related.values() for r in state['resources']):
+            return reject_module(controller, req, 'port_in_use', '监听端口已被其他模块保留')
     if name != 'pm' and action in ('delete', 'core_uninstall'):
         if action == 'delete':
             confirmed = req['payload'].get('pm_revision')
@@ -201,7 +207,7 @@ def execute_module_task(controllers, task, *, allow_unmetered_delete=False):
             return execute_task(controller, task)
         if action not in ('apply', 'delete'):
             return execute_task(controller, task)
-        prospective = (name, req['payload']) if action == 'apply' else None
+        prospective = (name, {**req['payload'], 'port': target or port}) if action == 'apply' else None
         with business_access(controllers, prospective) as reserve:
             return execute_task(controller, task, before_apply=reserve)
     except Rejected as error:
@@ -292,7 +298,7 @@ def release(snapshot, replacement=None):
         # The poller may have advanced after the first check, before it stopped.
         job = unlink_check()
         if snapshot()['blocked']:
-            raise Rejected('仍有未恢复操作或配置漂移，禁止重新绑定；请先运行 sudo nodehelm')
+            raise Rejected('仍有未恢复操作或配置漂移，禁止重新绑定；请先运行 nodehelm')
         # Terminal transport state belongs to the old binding. Preserve module
         # receipts and audit history, but never send this job to a new identity.
         if job and (job.get('status') == 'succeeded' or job.get('status') in ACTIVE):
@@ -413,7 +419,7 @@ def main():
                 if args.action != 'uninstall':
                     locks.enter_context(lock(private_directory(ROOT) / 'lifecycle.lock'))
                 if (ROOT / 'component-recovery.json').exists():
-                    raise Rejected('有未完成的组件升级，再运行 sudo nodehelm 完成')
+                    raise Rejected('有未完成的组件升级，再运行 nodehelm 完成')
             if args.action == 'run':
                 locks.enter_context(lock(ROOT / 'agent.lock'))
                 if present(PURGE_JOURNAL):
@@ -461,7 +467,7 @@ def run_action(action, args=None):
         if not include_access:
             # Older Hubs strictly validate snapshots. The independent cleanup
             # worker also uses this baseline shape across Hub rollbacks.
-            for key in ('access_only', 'provinces', 'province_data_ready', 'access_provinces', 'access_ready'):
+            for key in ('access_only', 'provinces', 'access_provinces', 'access_ready'):
                 pm_state.pop(key, None)
         state['blocked'] = state['blocked'] or any(v['blocked'] for v in state['modules'].values())
         return state
@@ -586,7 +592,7 @@ def run_action(action, args=None):
         except urllib.error.URLError as error:
             print(f'HTTPS 连接失败（{type(error.reason).__name__}）；检查证书、DNS 和后台可达性。', file=sys.stderr, flush=True)
         except (OSError, ValueError, KeyError) as error:
-            print(f'本地状态或响应异常（{type(error).__name__}）；保留操作记录，请运行 sudo nodehelm logs 检查。', file=sys.stderr, flush=True)
+            print(f'本地状态或响应异常（{type(error).__name__}）；保留操作记录，请运行 nodehelm logs 检查。', file=sys.stderr, flush=True)
         # A finished task is reported at once with the state after it: the page
         # waits on that result. Lifecycle steps keep the interval, as a step can
         # be waiting on the Hub without doing anything.

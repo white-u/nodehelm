@@ -16,7 +16,7 @@ from core_driver import access_dropin_owned
 from modules import SPECS
 from protocol import Rejected, revision
 import pm
-from pm import Driver, GIB, batch, block_script, peers, period_start, plan, reality_probes, watch
+from pm import Driver, GB, batch, block_script, peers, period_start, plan, reality_probes, watch
 from storage import read, write
 from test_controller import Driver as FakeDriver
 
@@ -432,12 +432,31 @@ class PmBlockTests(unittest.TestCase):
         self.assertNotIn('block', levels[4])
         self.assertEqual(levels[6]['block'], ['203.0.113.5', '203.0.113.6'])
 
+    def test_equal_thresholds_alert_once_while_the_port_stays_full(self):
+        rule = policy(ip_limit={'max_ips': 2, 'alarm_ips': 2, 'block_ips': 2, 'cooldown_min': 30, 'whitelist': [], 'block': True})
+        state = watch([rule], online(1, 2, 3), {}, 1000)
+        state = watch([rule], online(1, 2, 3), state, 1060)
+        entry = state['23456']
+        self.assertEqual((entry['level'], entry['seq'], entry.pop('block')), (2, 1, ['203.0.113.3']))
+        excluded = {'23456': {'203.0.113.3'}}
+        # Another newcomer is blocked in turn, without a second alert.
+        for now in (1120, 1180):
+            state = watch([rule], online(1, 2, 3, 4), state, now, excluded, blocked={'23456'})
+        entry = state['23456']
+        self.assertEqual((entry['level'], entry['seq'], entry.pop('block')), (2, 1, ['203.0.113.4']))
+        excluded['23456'].add('203.0.113.4')
+        state = watch([rule], online(1, 2), state, 1240, excluded, blocked={'23456'})
+        self.assertEqual((state['23456']['count'], state['23456']['level'], state['23456']['seq']), (2, 2, 1))
+        # A place becoming free ends it.
+        state = watch([rule], online(1), state, 1300, excluded, blocked={'23456'})
+        self.assertEqual(state['23456']['level'], 0)
+
     def test_alarm_and_block_counts_must_rise_with_the_warning_count(self):
         limit = {'max_ips': 4, 'cooldown_min': 30, 'whitelist': [], 'block': True}
-        for good in ({'alarm_ips': 4, 'block_ips': 5}, {'alarm_ips': 6}, {'block_ips': 4095}):
+        for good in ({'alarm_ips': 4, 'block_ips': 4}, {'alarm_ips': 8, 'block_ips': 8}, {'block_ips': 6}, {'alarm_ips': 6}, {'block_ips': 4095}):
             pm.resource(policy(ip_limit=limit | good))
-        for bad in ({'alarm_ips': 3}, {'alarm_ips': 8}, {'alarm_ips': 8, 'block_ips': 7}, {'alarm_ips': 8, 'block_ips': 8},
-                    {'block_ips': 6}, {'block_ips': 4096}, {'alarm_ips': True}, {'block_ips': '9'}):
+        for bad in ({'alarm_ips': 3}, {'alarm_ips': 8}, {'alarm_ips': 8, 'block_ips': 7},
+                    {'block_ips': 4096}, {'alarm_ips': True}, {'block_ips': '9'}):
             with self.assertRaises(Rejected, msg=bad):
                 pm.resource(policy(ip_limit=limit | bad))
         off = {key: value for key, value in limit.items() if key != 'block'}
@@ -741,14 +760,14 @@ class PmTests(unittest.TestCase):
         today = dt.date(2026, 4, 1)
         active = plan({'resources': [policy()]}, today)
         expired = plan({'resources': [policy(expiry_date='2026-03-31')]}, today)
-        values = {'23456': {'rx': GIB, 'tx': 120}}
+        values = {'23456': {'rx': GB, 'tx': 120}}
         name, epoch = 'node-manager/pm/' + 'a' * 32, 'b' * 16
         unchanged = batch(name, epoch, active, active, values, (), 'c' * 16)
         self.assertNotIn('add counter', unchanged)
         self.assertNotIn('delete quota', unchanged)
         renewed = batch(name, epoch, expired, active, values, (), 'c' * 16)
         self.assertNotIn('add counter', renewed)
-        self.assertIn(f'over {GIB} bytes used {GIB} bytes', renewed)
+        self.assertIn(f'over {GB} bytes used {GB} bytes', renewed)
 
     def test_drops_come_before_quota_use_and_metering(self):
         today = dt.date(2026, 4, 1)
@@ -824,7 +843,7 @@ class PmTests(unittest.TestCase):
                                           f'create table {pm.TABLE} {{ comment "{driver.owner}"; }}'])
             self.assertIn(f'add counter {pm.TABLE} rx_23456 {{ packets 0 bytes 5; }}', script)
             self.assertIn(f'add counter {pm.TABLE} tx_23456 {{ packets 0 bytes 6; }}', script)
-            self.assertIn(f'add quota {pm.TABLE} quota_23456 {{ over {GIB} bytes used 900 bytes; }}', script)
+            self.assertIn(f'add quota {pm.TABLE} quota_23456 {{ over {GB} bytes used 900 bytes; }}', script)
             self.assertFalse([line for line in script[2:] if pm.LEGACY_TABLE in line])
 
     def test_new_rules_wait_in_the_legacy_table_during_an_upgrade(self):
@@ -846,7 +865,7 @@ class PmTests(unittest.TestCase):
     def test_a_reached_quota_survives_a_rebuild_unless_reset_or_changed(self):
         today = dt.date(2026, 4, 1)
         target = plan({'resources': [policy()]}, today)
-        saved = {'plan': target, 'values': {'23456': {'rx': GIB - 1400, 'tx': 0}}, 'quotas': {'23456': GIB}}
+        saved = {'plan': target, 'values': {'23456': {'rx': GB - 1400, 'tx': 0}}, 'quotas': {'23456': GB}}
 
         def rebuilt(new, zero=()):
             with tempfile.TemporaryDirectory() as directory:
@@ -859,9 +878,9 @@ class PmTests(unittest.TestCase):
                     driver.replace(None, saved, new, zero, zero)
             return next(line for line in nft.call_args.kwargs['script'].splitlines() if 'add quota' in line)
 
-        self.assertIn(f'used {GIB} bytes', rebuilt(target))
+        self.assertIn(f'used {GB} bytes', rebuilt(target))
         self.assertIn('used 0 bytes', rebuilt(target, {'23456'}))
-        self.assertIn(f'used {GIB - 1400} bytes', rebuilt(plan({'resources': [policy(quota_gb=2)]}, today)))
+        self.assertIn(f'used {GB - 1400} bytes', rebuilt(plan({'resources': [policy(quota_gb=2)]}, today)))
 
     def test_retry_does_not_add_already_restored_usage_again(self):
         with tempfile.TemporaryDirectory() as directory:

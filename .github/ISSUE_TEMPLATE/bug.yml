@@ -31,5 +31,5 @@ body:
     id: logs
     attributes:
       label: 相关日志
-      description: "`sudo nodehelm-hub logs` 或 `sudo nodehelm logs` 的输出。贴出前去掉域名、IP、token 和登记码。"
+      description: "`nodehelm-hub logs` 或 `nodehelm logs` 的输出。贴出前去掉域名、IP、token 和登记码。"
       render: text

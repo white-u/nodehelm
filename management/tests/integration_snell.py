@@ -61,13 +61,59 @@ def main():
         original = controller.snapshot()['resources'][0]
         assert driver.running(port)
         check_listeners(port)
+        pid = command('systemctl', 'show', '--value', '--property=MainPID', driver.unit(port)).stdout
         assert execute('apply', {**item, 'name':'edited'})['status'] == 'succeeded'
+        assert command('systemctl', 'show', '--value', '--property=MainPID', driver.unit(port)).stdout == pid, 'a rename keeps connections'
         assert controller.snapshot()['resources'][0]['psk'] == original['psk']
         driver.fail_verify = True
         assert execute('apply', {**item, 'name':'failed', 'psk':'b' * 32})['status'] == 'rolled_back'
         assert controller.snapshot()['resources'][0]['name'] == 'edited'
         assert controller.snapshot()['resources'][0]['psk'] == original['psk']
         assert driver.running(port)
+        # Changing the port: the old one keeps serving until the new one listens, and every failure returns to it.
+        def pid_of(at): return command('systemctl', 'show', '--value', '--property=MainPID', driver.unit(at)).stdout
+        def move(source, target):
+            return controller.execute(dict(id=uuid.uuid4().hex, action='apply', intent='update', revision=controller.snapshot()['revision'],
+                                           payload={**item, 'name': 'edited', 'port': source, 'new_port': target}))
+        def only(at, gone):
+            snapshot = controller.snapshot()
+            assert not snapshot['blocked'] and [r['port'] for r in snapshot['resources']] == [at]
+            assert snapshot['resources'][0]['psk'] == original['psk']
+            check_listeners(at)
+            assert not driver.running(gone) and not any(p.exists() for p in driver.files(gone))
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0)); moved = sock.getsockname()[1]
+            sock.listen()
+            try:
+                move(port, moved)
+            except Rejected as error:
+                assert error.code == 'port_in_use'
+            else:
+                raise AssertionError('An occupied port must be refused')
+        ports.append(moved)
+        pid, listening = pid_of(port), driver.verify_listener
+        def refuse(at): raise Rejected('injected new port failure')
+        driver.verify_listener = refuse
+        assert move(port, moved)['status'] == 'rolled_back'
+        driver.verify_listener = listening
+        only(port, moved)
+        assert pid_of(port) == pid, 'a failed new port must not interrupt the old one'
+        driver.fail_verify = True
+        assert move(port, moved)['status'] == 'rolled_back'
+        only(port, moved)
+        class Crash(BaseException): pass
+        def crash(*args): raise Crash
+        for holder, name, result, at, gone in ((driver, 'verify', 'rolled_back', port, moved), (controller, '_commit', 'succeeded', moved, port)):
+            setattr(holder, name, crash)
+            try:
+                move(port, moved)
+            except Crash:
+                pass
+            delattr(holder, name)
+            assert controller.recover()['status'] == result
+            only(at, gone)
+        assert move(moved, port)['status'] == 'succeeded'
+        only(port, moved)
         # Detect external edits without replacing them or publishing stale credentials.
         config, _ = driver.files(port)
         saved = config.read_text(); config.write_text(saved + '# external change\n')
@@ -121,7 +167,7 @@ def main():
         assert execute('delete', {'port':port})['status'] == 'succeeded'
         assert not driver.running(port)
         assert not controller.snapshot()['resources']
-        print('PASS: fixed-hash install, actual systemd service and available IP listeners, CRUD, credential preservation, rollback, drift and systemd ownership, stopped sibling isolation and repair, cleanup')
+        print('PASS: fixed-hash install, actual systemd service and available IP listeners, CRUD, port change with rollback and crash recovery, credential preservation, rollback, drift and systemd ownership, stopped sibling isolation and repair, cleanup')
     finally:
         for port in ports:
             command('systemctl', 'stop', driver.unit(port), check=False)

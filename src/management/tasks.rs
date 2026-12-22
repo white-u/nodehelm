@@ -250,6 +250,16 @@ pub(super) fn validate_request(op: &Operation) -> Result<()> {
     }) {
         refuse!("更换密钥参数无效");
     }
+    // The instance stays known by its present `port` until the node has moved it.
+    let target = payload.as_object_mut().and_then(|o| o.remove("new_port"));
+    if target.is_some_and(|target| {
+        op.intent != Some(ApplyIntent::Update)
+            || op.module == "pm"
+            || target == payload["port"]
+            || target.as_u64().is_none_or(|n| !(1..=65535).contains(&n))
+    }) {
+        refuse!("修改监听端口参数无效");
+    }
     if op.module != "snell" && op.action == "apply" {
         return models::resource(&op.module, &payload, false);
     }
@@ -469,6 +479,14 @@ pub async fn submit(
                 ApplyIntent::Create if exists => refuse!("该端口已有实例，请换用端口或编辑现有实例"),
                 ApplyIntent::Update if !exists => refuse!("实例不存在，请刷新配置"),
                 _ => (),
+            }
+        }
+        if let Some(target) = op.payload.get("new_port") {
+            if owns_port(&state, "pm", &op.payload["port"]) {
+                refuse!("请先删除该端口的流量统计规则，再修改监听端口");
+            }
+            if ["snell", "sb", "fw", "pm"].iter().any(|module| owns_port(&state, module, target)) {
+                refuse!("新监听端口已被其他实例或规则使用");
             }
         }
         expire_queued(&tx, node)?;
@@ -701,7 +719,6 @@ pub async fn poll_route(State(app): State<Shared>, headers: HeaderMap, body: axu
         Ok(input) => poll(State(app), headers, input).await,
         Err(rejection) => rejection.into_response(),
     };
-    reply.headers_mut().insert("x-node-manager-pm-provinces", HeaderValue::from_static("1"));
     reply.headers_mut().insert("x-node-manager-pm-ip-info", HeaderValue::from_static("1"));
     reply.headers_mut().insert("x-node-manager-pm-access", HeaderValue::from_static("1"));
     reply
@@ -787,7 +804,7 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
                         "核心操作未完成，已保留或恢复原配置，请检查实例运行状态"
                     }
                     ("rolled_back", _) => "应用失败，已恢复原配置",
-                    ("recovery_failed", _) => "恢复失败，请在 VPS 运行 sudo nodehelm",
+                    ("recovery_failed", _) => "恢复失败，请在 VPS 运行 nodehelm",
                     ("expired", _) => "操作已过期，未执行",
                     _ => "请求被拒绝，请刷新配置并检查 VPS 状态",
                 };
@@ -925,7 +942,7 @@ pub async fn poll(State(app): State<Shared>, headers: HeaderMap, Json(input): Js
         drop(c);
         notify::management(&app, node, notes, ip_alerts);
         Ok(json!({"task":task,"enabled":is_enabled,"lifecycle":lifecycle,"lifecycle_ack":lifecycle_ack,
-            "pm_provinces_supported":true,"pm_access_supported":true,"pm_ip_info_supported":true}))
+            "pm_access_supported":true,"pm_ip_info_supported":true}))
     })())
 }
 /// Beside a stored report: its `blocked` is not announced yet. Never sent to the page.

@@ -100,9 +100,9 @@ try {
   }
   const decision=()=>page.getByTestId('service-confirmation')
   async function accept(label){await (label?decision().getByRole('button',{name:label,exact:true}):decision().getByRole('button').filter({hasNotText:'取消操作'})).click()}
-  async function submit(button){
+  async function submit(button,confirmed=true){
     const posted=page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/operations'))
-    await button.click();await accept();const response=await posted;assert(response.ok(),await response.text());return (await poll()).task
+    await button.click();if(confirmed)await accept();const response=await posted;assert(response.ok(),await response.text());return (await poll()).task
   }
   async function finish(task){await poll({id:task.request.id,status:'succeeded',message:'fixture applied'});await refresh()}
   async function fits(){assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'page has horizontal overflow')}
@@ -132,7 +132,7 @@ try {
   assert.equal(await editor.getByLabel('监听端口',{exact:true}).inputValue(),'12345')
   await editor.getByRole('button',{name:'取消',exact:true}).click();await accept('放弃修改');await editor.waitFor({state:'detached'})
   await add.click();await editor.getByLabel('监听端口',{exact:true}).fill('12345')
-  let task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}))
+  let task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}),false)
   assert.equal(task.request.intent,'create');assert.equal(task.request.payload.name,'12345');assert.equal(task.request.payload.public_port,12345);assert.equal(task.request.payload.psk,'')
   const savedSnell={...task.request.payload,psk:'s'.repeat(32)}
   // While it runs, its module entry says 执行中, the node name gets no extra tag and the configuration has one line about it.
@@ -158,7 +158,7 @@ try {
     const response=await route.fetch();assert(response.ok())
     await route.abort('connectionreset')
   })
-  await editor.getByRole('button',{name:'保存并应用',exact:true}).click();await accept('确认应用')
+  await editor.getByRole('button',{name:'保存并应用',exact:true}).click()
   await page.getByTestId(`node-module-${id}-snell`).getByText('执行中',{exact:true}).waitFor()
   assert.equal(await editor.getByLabel('名称（可选）',{exact:true}).inputValue(),'Confirmed edit')
   assert(await editor.getByRole('button',{name:'保存并应用',exact:true}).isDisabled())
@@ -175,7 +175,7 @@ try {
   await editor.getByLabel('名称（可选）',{exact:true}).fill('Recovered request')
   let missingRequest
   await page.route(operationRoute,async route=>{missingRequest=route.request().postDataJSON();await route.abort('connectionreset')})
-  await editor.getByRole('button',{name:'保存并应用',exact:true}).click();await accept('确认应用')
+  await editor.getByRole('button',{name:'保存并应用',exact:true}).click()
   await page.getByText('请求结果未确认。',{exact:true}).waitFor()
   assert(await editor.getByRole('button',{name:'保存并应用',exact:true}).isDisabled())
   await page.unroute(operationRoute)
@@ -195,7 +195,7 @@ try {
   await first.getByRole('button',{name:'编辑',exact:true}).click()
   await editor.getByLabel('名称（可选）',{exact:true}).fill('Rejected retry draft')
   await page.route(operationRoute,route=>route.abort('connectionreset'))
-  await editor.getByRole('button',{name:'保存并应用',exact:true}).click();await accept('确认应用')
+  await editor.getByRole('button',{name:'保存并应用',exact:true}).click()
   await page.getByText('请求结果未确认。',{exact:true}).waitFor()
   await page.unroute(operationRoute)
   snapshot.revision='f'.repeat(64);await poll()
@@ -217,8 +217,31 @@ try {
   task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}))
   assert.equal(task.request.intent,'update');assert.equal(task.request.payload.rotate,true);assert.equal(task.request.payload.psk,'')
   snapshot.resources[1]={...snapshot.resources[1],psk:'r'.repeat(32)};snapshot.revision='9'.repeat(64);await finish(task);await editor.waitFor({state:'detached'})
-  await first.getByRole('button',{name:'详情',exact:true}).click()
   const configuration=page.getByTestId('client-configuration')
+  await configuration.waitFor();await secondSnell.getByRole('button',{name:'收起详情',exact:true}).click()
+  // A port with a traffic rule is fixed; without one it can move, and the instance is still addressed by its old port.
+  const rules=snapshot.modules.pm.resources
+  snapshot.modules.pm.resources=[...rules,{name:'Other Snell',port:12346,quota_gb:0,quota_mode:'in_out',reset_day:0,expiry_date:'',egress_mbps:0}]
+  await poll();await refresh();await secondSnell.getByRole('button',{name:'编辑',exact:true}).click()
+  const listenPort=editor.getByRole('spinbutton',{name:/^监听端口/})
+  assert.equal(await listenPort.getAttribute('readonly'),'');await editor.getByText('修改端口前，请先删除该端口的流量统计规则。',{exact:true}).waitFor()
+  snapshot.modules.pm.resources=rules;await poll();await refresh()
+  assert.equal(await listenPort.getAttribute('readonly'),null)
+  await listenPort.fill('12345');await editor.getByText(/^端口 12345 已被/).waitFor();assert(await editor.getByRole('button',{name:'保存并应用',exact:true}).isDisabled())
+  // Typed digit by digit, the listen port passes through a mapped client port without taking it along.
+  const clientPort=editor.getByLabel('客户端访问端口',{exact:true})
+  if(!await clientPort.isVisible())await editor.getByText('客户端地址与端口',{exact:true}).click()
+  await clientPort.fill('1240');await listenPort.fill('');await listenPort.pressSequentially('12400')
+  assert.equal(await clientPort.inputValue(),'1240');await clientPort.fill('12400')
+  await editor.getByRole('button',{name:'保存并应用',exact:true}).click()
+  assert.match(await decision().textContent(),/监听端口将由 12346 改为 12400/);await accept('取消操作')
+  task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}))
+  assert.equal(task.request.intent,'update');assert.deepEqual([task.request.payload.port,task.request.payload.new_port,task.request.payload.public_port],[12346,12400,12400])
+  const unmoved=snapshot.resources[1]
+  snapshot.resources[1]={...unmoved,port:12400,public_port:12400};snapshot.runtime={'12345':'active','12400':'active'};snapshot.revision='1'.repeat(64);await finish(task)
+  await instances.getByTestId('instance-12400').getByTestId('client-configuration').waitFor();await editor.waitFor({state:'detached'})
+  snapshot.resources[1]=unmoved;snapshot.runtime={'12345':'active','12346':'active'};snapshot.revision='2'.repeat(64);await poll();await refresh()
+  await first.getByRole('button',{name:'详情',exact:true}).click()
   await configuration.waitFor();assert.equal(await configuration.getByRole('button').count(),1);assert.equal(await configuration.locator('p,h3').count(),0);await configuration.getByText('客户端配置 / 分享链接',{exact:true}).waitFor()
   assert.match(await configuration.getByLabel('客户端配置内容').textContent(),/203\.0\.113\.42/)
   assert.equal((await configuration.textContent()).includes('other-snell.example.com'),false)
@@ -234,12 +257,12 @@ try {
   assert.equal(await page.getByTestId('client-configuration').count(),0,'late export leaked across modules')
   await instances.getByRole('button',{name:'新增实例',exact:true}).click()
   await editor.getByLabel('监听端口',{exact:true}).fill('34567');await editor.getByLabel('SNI 地址',{exact:true}).fill('www.microsoft.com')
-  task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}));assert.equal(task.request.payload.name,'34567')
+  task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}),false);assert.equal(task.request.payload.name,'34567')
   const reality={...task.request.payload,uuid:'11111111-1111-4111-8111-111111111111',private_key:Buffer.alloc(32,2).toString('base64url'),public_key:Buffer.alloc(32,1).toString('base64url'),short_id:'1234abcd'}
   snapshot.modules.sb.resources=[reality];snapshot.modules.sb.runtime={'34567':'active'};snapshot.modules.sb.revision='b'.repeat(64);await finish(task)
   const realityRow=instances.getByTestId('instance-34567')
   await realityRow.getByText('运行中',{exact:true}).waitFor();assert.equal(await realityRow.getByText('www.microsoft.com',{exact:true}).count(),0)
-  await realityRow.getByRole('button',{name:'详情',exact:true}).click();assert.match(await configuration.getByLabel('客户端配置内容').textContent(),/^vless:\/\//)
+  await realityRow.getByTestId('client-configuration').waitFor();assert.match(await configuration.getByLabel('客户端配置内容').textContent(),/^vless:\/\//)
   assert(!(await configuration.getByLabel('客户端配置内容').textContent()).includes(reality.private_key))
   await realityRow.getByRole('button',{name:'收起详情',exact:true}).click();await configuration.waitFor({state:'detached'})
   await instances.getByRole('button',{name:'新增实例',exact:true}).click()
@@ -248,7 +271,7 @@ try {
   // A NAT-mapped client port is folded away by default and follows the listen port until changed.
   await editor.getByText('客户端地址与端口',{exact:true}).click();assert.equal(await editor.getByLabel('客户端访问端口',{exact:true}).inputValue(),'34568')
   await editor.getByLabel('客户端访问端口',{exact:true}).fill('44568')
-  task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}));assert.equal(task.request.payload.sni,'');assert.equal(task.request.payload.public_port,44568)
+  task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}),false);assert.equal(task.request.payload.sni,'');assert.equal(task.request.payload.public_port,44568)
   snapshot.modules.sb.resources.push({...task.request.payload,psk:'AQEBAQEBAQEBAQEBAQEBAQ=='});snapshot.modules.sb.runtime['34568']='active';snapshot.modules.sb.revision='c'.repeat(64);await finish(task)
   const ssRow=instances.getByTestId('instance-34568')
   // Named by its port; the port badge shows the NAT mapping.
@@ -264,16 +287,13 @@ try {
   await editor.getByLabel('监听端口',{exact:true}).fill('23456')
   const forwardTarget=editor.getByLabel('目标地址（域名或 IPv4）',{exact:true})
   const fillTarget=editor.getByLabel('从受管实例填入目标')
-  const localTarget=fillTarget.locator('option').filter({hasText:'127.0.0.1:12346'})
-  await fillTarget.selectOption({label:await localTarget.textContent()})
-  assert.equal(await forwardTarget.inputValue(),'127.0.0.1')
-  assert.equal(await editor.getByLabel('目标端口',{exact:true}).inputValue(),'12346')
+  assert.equal(await fillTarget.locator('option').filter({hasText:'127.0.0.1'}).count(),0,'instances of this node are not offered')
   await editor.getByLabel('目标端口',{exact:true}).fill('23456')
   await forwardTarget.fill('https://relay.example.com')
   const rejected=page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/operations'))
-  await editor.getByRole('button',{name:'保存并应用',exact:true}).click();await accept();assert.equal((await rejected).status(),400)
+  await editor.getByRole('button',{name:'保存并应用',exact:true}).click();assert.equal((await rejected).status(),400)
   assert.equal(await forwardTarget.inputValue(),'https://relay.example.com')
-  await forwardTarget.fill('relay.example.com');task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}))
+  await forwardTarget.fill('relay.example.com');task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}),false)
   assert.equal(task.request.payload.target_host,'relay.example.com')
   snapshot.modules.fw.resources=[task.request.payload];snapshot.modules.fw.runtime={'23456':'active'};await finish(task)
   await instances.getByTestId('instance-23456').getByText(/relay\.example\.com:/).waitFor()
@@ -365,16 +385,16 @@ try {
   await warnAt.fill('0');assert(await warnAt.isVisible(),'clearing the warning count keeps the group open')
   assert(!await pmEditor.getByLabel('超过阈值时阻断新增 IP',{exact:true}).isChecked());assert(await pmEditor.getByLabel('超过阈值时阻断新增 IP',{exact:true}).isDisabled())
   assert.equal(await pmEditor.getByText(/提醒推送未启用/).count(),0,'metering only needs no warning')
-  await pmEditor.getByLabel('配额（GiB，0 关闭）',{exact:true}).fill('10');await pmEditor.getByLabel('每月重置日（0 关闭）',{exact:true}).fill('31')
+  await pmEditor.getByLabel('配额（GB，0 关闭）',{exact:true}).fill('10');await pmEditor.getByLabel('每月重置日（0 关闭）',{exact:true}).fill('31')
   await pmEditor.getByText(/提醒推送未启用/).waitFor()
-  task=await submit(pmEditor.getByRole('button',{name:'保存并应用',exact:true}));assert(!('ip_limit' in task.request.payload),'an IP limit left at 0 is not sent')
+  task=await submit(pmEditor.getByRole('button',{name:'保存并应用',exact:true}),false);assert(!('ip_limit' in task.request.payload),'an IP limit left at 0 is not sent')
   snapshot.modules.pm.resources=[task.request.payload];snapshot.modules.pm.revision='b'.repeat(64);await finish(task)
-  await instances.getByRole('button',{name:'编辑',exact:true}).click();await pmEditor.waitFor();await pmEditor.getByLabel('配额（GiB，0 关闭）',{exact:true}).fill('20')
+  await instances.getByRole('button',{name:'编辑',exact:true}).click();await pmEditor.waitFor();await pmEditor.getByLabel('配额（GB，0 关闭）',{exact:true}).fill('20')
   snapshot.modules.pm.revision='c'.repeat(64);snapshot.modules.pm.resources[0]={...snapshot.modules.pm.resources[0],quota_gb:30}
-  await poll();await refresh();await pmEditor.getByRole('button',{name:'重新载入最新配置',exact:true}).waitFor();assert.equal(await pmEditor.getByLabel('配额（GiB，0 关闭）',{exact:true}).inputValue(),'20')
+  await poll();await refresh();await pmEditor.getByRole('button',{name:'重新载入最新配置',exact:true}).waitFor();assert.equal(await pmEditor.getByLabel('配额（GB，0 关闭）',{exact:true}).inputValue(),'20')
   assert(await pmEditor.getByRole('button',{name:'保存并应用',exact:true}).isDisabled())
   await pmEditor.getByRole('button',{name:'重新载入最新配置',exact:true}).click();await accept()
-  assert.equal(await pmEditor.getByLabel('配额（GiB，0 关闭）',{exact:true}).inputValue(),'30')
+  assert.equal(await pmEditor.getByLabel('配额（GB，0 关闭）',{exact:true}).inputValue(),'30')
   await pmEditor.getByRole('button',{name:'取消',exact:true}).click();await pmEditor.waitFor({state:'detached'})
   await instances.getByRole('button',{name:'重置用量',exact:true}).click();assert(await decision().isVisible());await accept('取消操作')
   task=await submit(instances.getByRole('button',{name:'重置用量',exact:true}));assert.equal(task.request.action,'reset');await finish(task)
@@ -389,10 +409,10 @@ try {
   assert.equal(await pmEditor.getByLabel(/白名单 IP/).count(),0)
   // The alarm and block counts are the operator's; the block count appears with blocking on.
   const blockAt=pmEditor.getByLabel('阻断：在线 IP 超过',{exact:true});assert.equal(await blockAt.count(),0);assert.equal(await pmEditor.getByLabel('报警：在线 IP 超过',{exact:true}).inputValue(),'5')
-  await pmEditor.getByLabel('报警：在线 IP 超过',{exact:true}).fill('7');await pmEditor.getByLabel('超过阈值时阻断新增 IP',{exact:true}).check();assert.equal(await blockAt.inputValue(),'8');await blockAt.fill('9')
+  await pmEditor.getByLabel('报警：在线 IP 超过',{exact:true}).fill('7');await pmEditor.getByLabel('超过阈值时阻断新增 IP',{exact:true}).check();assert.equal(await blockAt.inputValue(),'7');await blockAt.fill('9')
   await pmEditor.getByText('>2 告警 · >7 报警 · >9 阻断新增 IP',{exact:true}).waitFor()
   await pmEditor.getByLabel('超过阈值时阻断新增 IP',{exact:true}).uncheck()
-  task=await submit(pmEditor.getByRole('button',{name:'保存并应用',exact:true}))
+  task=await submit(pmEditor.getByRole('button',{name:'保存并应用',exact:true}),false)
   assert.deepEqual(task.request.payload.ip_limit,{max_ips:2,alarm_ips:7,cooldown_min:30,whitelist:legacyWhitelist})
   snapshot.modules.pm.resources=[task.request.payload];snapshot.modules.pm.revision='d'.repeat(64)
   snapshot.modules.pm.usage={'23456':{rx:0,tx:0,sampled_at:Math.floor(Date.now()/1000),period_start:'',alert:'normal',ip_count:4,ip_level:1,ip_alert:1,ip_list:['198.51.100.1','198.51.100.2','198.51.100.3','2001:db8::4'],
@@ -443,11 +463,10 @@ try {
   const addSnell=row=>{snapshot.resources.push(row);snapshot.runtime[String(row.port)]='active';snapshot.revision=row.port.toString(16).padStart(64,'0')}
   let posts=0;const countPosts=request=>{if(request.method()==='POST'&&request.url().endsWith('/operations'))posts++};page.on('request',countPosts)
   await add.click();await editor.getByLabel('监听端口',{exact:true}).fill('40001');await editor.getByLabel(/同时启用流量统计/).check()
-  await editor.getByLabel('配额（GiB，0 关闭）',{exact:true}).fill('100')
+  await editor.getByLabel('配额（GB，0 关闭）',{exact:true}).fill('100')
   await editor.getByLabel('告警：在线 IP 超过（0 关闭）',{exact:true}).fill('3')
   assert.equal(await editor.getByLabel(/白名单 IP/).count(),0)
-  await editor.getByRole('button',{name:'保存并应用',exact:true}).click();assert.match(await decision().textContent(),/实例运行后应用流量统计规则（配额 100 GiB／IP >3 告警 · >5 报警 · >6 阻断新增 IP）/)
-  let response=posted();await accept();await response;task=(await poll()).task
+  let response=posted();await editor.getByRole('button',{name:'保存并应用',exact:true}).click();await response;task=(await poll()).task
   assert.equal(task.request.module,undefined);assert.equal(task.request.payload.port,40001);assert.equal(task.request.then,undefined,'the node never sees the follow-up')
   await progress.filter({hasText:'1/2 创建实例'}).waitFor();assert(await add.isDisabled(),'writes stay locked between the two steps')
   await refresh();await page.getByText('配置已刷新',{exact:true}).waitFor();assert(await progress.filter({hasText:'1/2 创建实例'}).isVisible(),'a refresh keeps a running step')
@@ -463,14 +482,14 @@ try {
 
   // A failed instance queues no PM rule.
   await select('snell');await add.click();await editor.getByLabel('监听端口',{exact:true}).fill('40002');await editor.getByLabel(/同时启用流量统计/).check()
-  task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}))
+  task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}),false)
   assert.equal((await poll({id:task.request.id,status:'rolled_back',message:'fixture failed'})).task,null)
   await progress.filter({hasText:'创建实例未成功，未应用流量统计规则。'}).waitFor()
 
   // A rejected PM step keeps what was filled in for "添加流量统计".
   assert.equal(await editor.getByLabel('监听端口',{exact:true}).inputValue(),'40002','failed first step retains the instance draft')
-  await editor.getByLabel('监听端口',{exact:true}).fill('40003');await editor.getByLabel(/同时启用流量统计/).check();await editor.getByLabel('配额（GiB，0 关闭）',{exact:true}).fill('7')
-  task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}));addSnell(snellRow(40003))
+  await editor.getByLabel('监听端口',{exact:true}).fill('40003');await editor.getByLabel(/同时启用流量统计/).check();await editor.getByLabel('配额（GB，0 关闭）',{exact:true}).fill('7')
+  task=await submit(editor.getByRole('button',{name:'保存并应用',exact:true}),false);addSnell(snellRow(40003))
   task=(await poll({id:task.request.id,status:'succeeded',message:'fixture applied'})).task;assert.equal(task.request.module,'pm')
   await poll({id:task.request.id,status:'rejected',message:'流量统计状态需要核实'});await progress.filter({hasText:/^应用流量统计规则未成功：请求被拒绝[^。]*。可在实例行点击“添加流量统计”继续，已保留填写的参数。$/}).waitFor()
   // A failed read leaves the result; a successful refresh, 刷新全部 included, clears the one on screen.
@@ -480,7 +499,7 @@ try {
   const allRead=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/management/nodes');await page.getByRole('button',{name:'刷新全部',exact:true}).click();await allRead
   await progress.waitFor({state:'detached'})
   await instances.getByTestId('instance-40003').getByRole('button',{name:'添加流量统计',exact:true}).click()
-  await pmEditor.getByText('新增流量统计规则',{exact:false}).waitFor();assert.equal(await pmEditor.getByLabel('配额（GiB，0 关闭）',{exact:true}).inputValue(),'7')
+  await pmEditor.getByText('新增流量统计规则',{exact:false}).waitFor();assert.equal(await pmEditor.getByLabel('配额（GB，0 关闭）',{exact:true}).inputValue(),'7')
   await pmEditor.getByRole('button',{name:'取消',exact:true}).click();await accept('放弃修改');await pmEditor.waitFor({state:'detached'})
 
   // Deleting an instance with PM removes the instance first, then the rule.

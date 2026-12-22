@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import assert from "node:assert/strict"
-import { realmTargets, requestObserved, serviceFeedbackClass, pmTrafficBars, editable, instancePayload, newPmDraft, newResource, pmBlocked, pmDraft, pmPayload, pmSummary, pmAlarmChange, pmWarnChange, ipThresholds, type PmPolicy, type RootSnapshot } from "./model.ts"
+import { realmTargets, requestObserved, serviceFeedbackClass, pmTrafficBars, editable, instancePayload, newPmDraft, newResource, pmBlocked, pmDraft, pmPayload, pmCutsOff, portOwner, restarts, pmAlarmChange, pmWarnChange, ipThresholds, type PmPolicy, type RootSnapshot } from "./model.ts"
 
 const draft = newResource("snell", "example.com")
 assert.equal(draft.name, "")
@@ -43,7 +43,7 @@ assert.deepEqual([fresh.max_ips, fresh.block, fresh.quota_gb], [3, true, 0], "ne
 assert.deepEqual(pmPayload(fresh).ip_limit, { max_ips: 3, cooldown_min: 30, whitelist: [], block: true })
 assert.deepEqual([fresh.alarm_ips, fresh.block_ips], [5, 6])
 const raisedWarn = pmWarnChange(fresh, 10)
-assert.deepEqual([raisedWarn.alarm_ips, raisedWarn.block_ips], [10, 11], "a warning count past the others raises them")
+assert.deepEqual([raisedWarn.alarm_ips, raisedWarn.block_ips], [10, 10], "a warning count past the others raises them")
 assert.deepEqual([pmWarnChange(fresh, 2).alarm_ips, pmWarnChange(fresh, 2).block_ips], [5, 6], "a lower one leaves them")
 assert.deepEqual([pmDraft(pm).alarm_ips, pmDraft(pm).block_ips], [5, 6], "a rule without a limit offers the defaults")
 const customSteps = { ...fresh, max_ips: 4, alarm_ips: 8, block_ips: 12 }
@@ -52,19 +52,32 @@ assert.deepEqual(pmDraft({ ...pm, ip_limit: pmPayload(customSteps).ip_limit }).b
 const steppedWarn = [5, 6, 7].reduce(pmWarnChange, customSteps)
 assert.deepEqual([steppedWarn.alarm_ips, steppedWarn.block_ips], [8, 12], "chosen counts stay however the warning count is stepped")
 assert.equal("block_ips" in pmPayload({ ...customSteps, block: false }).ip_limit!, false, "no block count without blocking")
-assert.deepEqual(pmAlarmChange(customSteps, 15).block_ips, 16, "an alarm count past the block count raises it")
+assert.deepEqual(pmAlarmChange(customSteps, 15).block_ips, 15, "an alarm count past the block count raises it")
 assert.deepEqual(pmAlarmChange(customSteps, 9).block_ips, 12, "a lower one leaves it")
-assert.equal(pmDraft({ ...pm, ip_limit: { max_ips: 2, alarm_ips: 7, cooldown_min: 30, whitelist: [] } }).block_ips, 8, "turning blocking on offers a count above the alarm")
+assert.equal(pmDraft({ ...pm, ip_limit: { max_ips: 2, alarm_ips: 7, cooldown_min: 30, whitelist: [] } }).block_ips, 7, "turning blocking on offers a count no lower than the alarm")
 assert.throws(() => pmPayload({ ...customSteps, alarm_ips: 3 }), /报警阈值/)
 assert.throws(() => pmPayload({ ...customSteps, block_ips: 7 }), /阻断阈值/)
-assert.throws(() => pmPayload({ ...customSteps, block_ips: 8 }), /阻断阈值须大于报警阈值/)
+assert.equal(pmPayload({ ...customSteps, block_ips: 8 }).ip_limit!.block_ips, 8, "blocking may start at the alarm")
 assert.throws(() => pmPayload({ ...customSteps, block_ips: 4096 }), /最大 4095/)
 assert.equal(ipThresholds({ max_ips: 4, alarm_ips: 8, block_ips: 12, block: true }), ">4 告警 · >8 报警 · >12 阻断新增 IP")
 assert.equal(ipThresholds({ max_ips: 3, block: true }), ">3 告警 · >5 报警 · >6 阻断新增 IP")
-assert.equal(pmSummary({ ...pm, quota_gb: 100, reset_day: 1, ip_limit: { max_ips: 3, cooldown_min: 30, whitelist: [] } }), "配额 100 GiB／每月 1 日重置／IP >3 告警 · >5 报警")
-assert.equal(pmSummary({ ...pm, ip_limit: { max_ips: 2, cooldown_min: 30, whitelist: [], block: true } }), "无限额／IP >2 告警 · >4 报警 · >5 阻断新增 IP")
+const day = Date.parse("2026-12-22T12:00:00Z")
+const usage = { rx: 6e9, tx: 5e9, sampled_at: 0, period_start: "", alert: "normal" }
+assert.equal(pmCutsOff({ ...pm, quota_gb: 12 }, usage, day), "")
+assert.match(pmCutsOff({ ...pm, quota_gb: 11 }, usage, day), /用量已达到/)
+assert.equal(pmCutsOff({ ...pm, quota_gb: 11, quota_mode: "out_only" }, usage, day), "")
+assert.equal(pmCutsOff({ ...pm, expiry_date: "2026-12-22" }, undefined, day), "")
+assert.match(pmCutsOff({ ...pm, expiry_date: "2026-12-21" }, undefined, day), /到期日已过/)
+assert(!restarts(old, { ...edited, name: "renamed", host: "new.example.com" }))
+assert(restarts(old, { ...edited, mode: "default" }) && restarts(old, { ...edited, rotate: true }))
+assert(!restarts({ name: "ss", port: 1, protocol: "ss2022" }, { name: "ss", port: 1, protocol: "ss2022", sni: "" }))
 const empty = { installed: true, blocked: false, revision: "", resources: [] }
 const root = (rules: number[] = []): RootSnapshot => ({ ...empty, modules: { pm: { ...empty, resources: rules.map(port => ({ ...pm, port })) } } })
+const used = { ...empty, resources: [{ ...old, port: 10086 }], modules: { fw: { ...empty, resources: [{ name: "转发", port: 10087 }] }, sb: { ...empty, resources: [{ name: "入口", port: 443 }] } } } as RootSnapshot
+assert.equal(portOwner(used, 10087), "realm 转发 · 转发")
+assert.equal(newResource("snell", "").port, 10086)
+assert.equal(newResource("fw", "", used).target_port, 10088, "the first port no managed instance uses")
+assert.equal(newResource("sb", "", used).public_port, 8443)
 assert.equal(pmBlocked(root(), 23456), "")
 assert.match(pmBlocked(root(), 443), /1024/)
 assert.match(pmBlocked(root([23456]), 23456), /已有/)
@@ -117,25 +130,24 @@ const landing = { name: "目标", host: "example.com", port: 8443, public_port: 
 const running = { installed: true, blocked: false, revision: "a".repeat(64), runtime: { "8443": "active" }, resources: [landing] }
 const online = { bound: true, compatible: true, online: true, snapshot: running }
 const relayRecords = { 1: { loading: false, status: online }, 2: { loading: false, status: online } }
-const targets = realmTargets(relayNodes, relayRecords, 1, 12345)
-assert.deepEqual(targets.map(({ host, port }) => [host, port]), [["127.0.0.1", 8443], ["example.com", 443]])
+const targets = realmTargets(relayNodes, relayRecords, 1)
+assert.deepEqual(targets.map(({ host, port }) => [host, port]), [["example.com", 443]])
 assert(!JSON.stringify(targets).includes("hidden"))
-assert.deepEqual(realmTargets(relayNodes, relayRecords, 1, 8443), [targets[1]])
 for (const status of [{ ...online, online: false }, { ...online, snapshot: { ...running, blocked: true } },
   { ...online, snapshot: { ...running, runtime: { "8443": "inactive" } } },
   ...["::1", "127.0.0.1", "localhost", "169.254.1.1", "0.0.0.0", "224.1.2.3", "127.1"].map(host => ({ ...online, snapshot: { ...running, resources: [{ ...landing, host }] } }))]) {
-  assert.deepEqual(realmTargets(relayNodes, { 2: { loading: false, status } }, 1, 12345), [])
+  assert.deepEqual(realmTargets(relayNodes, { 2: { loading: false, status } }, 1), [])
 }
 function landingRecord(host: string, publicPort = 443) {
   return { loading: false, status: { ...online, snapshot: { ...running, resources: [{ ...landing, host, public_port: publicPort }] } } }
 }
 for (const host of ["127.edge.example.com", "169.254.edge.example.com", "224.edge.example.com", "192.0.2.1"]) {
-  assert.deepEqual(realmTargets(relayNodes, { 2: landingRecord(host) }, 1, 12345).map(item => item.host), [host])
+  assert.deepEqual(realmTargets(relayNodes, { 2: landingRecord(host) }, 1).map(item => item.host), [host])
 }
 const sharedNodes = [...relayNodes, { id: 3, name: "备用落地" }, { id: 4, name: "另一端口" }]
 const sharedTargets = realmTargets(sharedNodes, {
   ...relayRecords, 3: landingRecord("EXAMPLE.COM"), 4: landingRecord("example.com", 8443),
-}, 1, 12345)
-assert.deepEqual(sharedTargets.map(({ host, port }) => [host, port]), [["127.0.0.1", 8443], ["example.com", 443], ["example.com", 8443]])
-assert.equal(sharedTargets[1].label, "example.com:443 · 多个节点共用")
-assert.match(sharedTargets[2].label, /另一端口/)
+}, 1)
+assert.deepEqual(sharedTargets.map(({ host, port }) => [host, port]), [["example.com", 443], ["example.com", 8443]])
+assert.equal(sharedTargets[0].label, "example.com:443 · 多个节点共用")
+assert.match(sharedTargets[1].label, /另一端口/)

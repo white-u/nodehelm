@@ -436,7 +436,7 @@ fn blocked_under_a_lease_is_told_only_if_it_outlasts_the_lease() {
 }
 #[test]
 fn quota_thresholds_sound_once_per_period_and_merge_with_the_quota() {
-    let gib = 1u64 << 30;
+    let gb = 1_000_000_000u64;
     let state = |rx: u64, tx: u64, alert: &str, period: &str, mode: &str| {
         json!({"modules":{"pm":{
             "resources":[{"port":12345,"name":"PM","quota_gb":10,"quota_mode":mode,"psk":"secret-value"}],
@@ -444,27 +444,28 @@ fn quota_thresholds_sound_once_per_period_and_merge_with_the_quota() {
     };
     let events = |old: &Value, new: &Value| snapshot_events(old, new, &[50, 80, 100]).0;
     let p = "2026-11-01";
-    assert!(events(&state(0, 0, "normal", p, "in_out"), &state(2 * gib, 2 * gib, "normal", p, "in_out"))
-        .is_empty());
-    let half = events(&state(0, 0, "normal", p, "in_out"), &state(3 * gib, 2 * gib, "normal", p, "in_out"));
+    assert!(
+        events(&state(0, 0, "normal", p, "in_out"), &state(2 * gb, 2 * gb, "normal", p, "in_out")).is_empty()
+    );
+    let half = events(&state(0, 0, "normal", p, "in_out"), &state(3 * gb, 2 * gb, "normal", p, "in_out"));
     assert_eq!(half, ["端口 12345：用量已达配额 50%"]);
     // Inbound traffic does not count against an outbound-only quota.
     assert!(
-        events(&state(0, 0, "normal", p, "out_only"), &state(9 * gib, 0, "normal", p, "out_only")).is_empty()
+        events(&state(0, 0, "normal", p, "out_only"), &state(9 * gb, 0, "normal", p, "out_only")).is_empty()
     );
     // A jump past several steps reports the highest, once.
     let jump =
-        events(&state(0, 0, "normal", p, "in_out"), &state(5 * gib, 4 * gib, "quota_warning", p, "in_out"));
+        events(&state(0, 0, "normal", p, "in_out"), &state(5 * gb, 4 * gb, "quota_warning", p, "in_out"));
     assert_eq!(jump, ["端口 12345：用量已达配额 80%"]);
-    let same = state(5 * gib, 4 * gib, "quota_warning", p, "in_out");
+    let same = state(5 * gb, 4 * gb, "quota_warning", p, "in_out");
     assert!(events(&same, &same).is_empty());
     // The quota itself is one message whether the counters or the node report it first.
-    let full = events(&same, &state(5 * gib, 4 * gib, "quota_reached", p, "in_out"));
+    let full = events(&same, &state(5 * gb, 4 * gb, "quota_reached", p, "in_out"));
     assert_eq!(full, ["端口 12345：已达配额，匹配流量已被丢弃"]);
-    let reached = state(5 * gib, 5 * gib, "quota_reached", p, "in_out");
+    let reached = state(5 * gb, 5 * gb, "quota_reached", p, "in_out");
     assert!(events(&reached, &reached).is_empty());
     // A new period starts counting again.
-    let next = events(&reached, &state(3 * gib, 3 * gib, "normal", "2026-12-01", "in_out"));
+    let next = events(&reached, &state(3 * gb, 3 * gb, "normal", "2026-12-01", "in_out"));
     assert_eq!(next, ["端口 12345：用量已达配额 50%"]);
     assert!(!jump.concat().contains("secret-value"));
 }
@@ -1044,6 +1045,22 @@ async fn two_module_changes_queue_their_second_step_on_the_hub() {
         StatusCode::BAD_REQUEST
     );
     body(poll_with(metered("3", true), None).await).await;
+    // A port with a traffic rule stays where it is.
+    let mut moved = instance.clone();
+    moved["new_port"] = json!(40002);
+    let moved = Operation {
+        module: "snell".into(),
+        id: "e".repeat(32),
+        action: "apply".into(),
+        intent: Some(ApplyIntent::Update),
+        revision: "b".repeat(64),
+        payload: moved,
+        then: None,
+    };
+    let refused = submit(Admin, f.state(), Path(f.node), Json(moved)).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let refused = axum::body::to_bytes(refused.into_body(), 4096).await.unwrap();
+    assert!(String::from_utf8_lossy(&refused).contains("请先删除该端口的流量统计规则"));
     body(submit(Admin, f.state(), Path(f.node), Json(delete("c"))).await).await;
     body(poll_with(metered("3", true), None).await).await;
     let failed = body(poll_with(metered("3", true), Some(("c", "rejected"))).await).await;

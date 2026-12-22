@@ -69,7 +69,7 @@ try {
   const policy = page.getByTestId('pm-policy-editor')
   const name = instance.getByLabel('名称（可选）', { exact: true })
   const port = instance.getByLabel('监听端口', { exact: true })
-  const quota = scope => scope.getByLabel('配额（GiB，0 关闭）', { exact: true })
+  const quota = scope => scope.getByLabel('配额（GB，0 关闭）', { exact: true })
   const withPm = instance.getByRole('checkbox', { name: /同时启用流量统计/ })
   const save = scope => button(scope, '保存并应用')
   const first = detail.getByTestId('instance-34567')
@@ -92,7 +92,7 @@ try {
   async function submit(trigger, label) {
     const posted = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/operations'))
     await trigger.click()
-    await confirm(label)
+    if (label) await confirm(label)
     const response = await posted
     assert(response.ok(), await response.text())
     const { task } = await poll()
@@ -150,9 +150,12 @@ try {
   await withPm.check()
   await quota(instance).fill('19')
   await port.fill('443')
+  await port.fill('34567')
+  await instance.getByText('端口 34567 已被 Snell · 现有实例 使用。', { exact: true }).waitFor()
+  assert(await save(instance).isDisabled())
   await port.fill('23456')
 
-  submitted = await submit(save(instance), '确认应用')
+  submitted = await submit(save(instance))
   assert.equal(submitted.request.then.payload.quota_gb, 19)
   assert(await name.isDisabled(), 'the draft stays visible and frozen while the node runs the task')
   await report(submitted.task, 'rejected', 'port_in_use')
@@ -170,7 +173,7 @@ try {
   }
   await port.fill('23457')
   await withPm.uncheck()
-  submitted = await submit(save(instance), '确认应用')
+  submitted = await submit(save(instance))
   assert.equal(submitted.task.request.payload.port, 23457)
   snapshot.resources.push({ ...submitted.task.request.payload, psk: 'r'.repeat(32) })
   snapshot.runtime[23457] = 'active'
@@ -192,7 +195,7 @@ try {
   assert.match(await config.textContent(), /client\.example\.com/)
   assert.equal(await name.inputValue(), '尚未应用的名称')
   assert.equal(await host.inputValue(), '203.0.113.42')
-  submitted = await submit(save(instance), '确认应用')
+  submitted = await submit(save(instance))
   assert.equal(submitted.task.request.payload.host, '203.0.113.42')
   assert.equal(submitted.task.request.payload.port, 34567)
   assert.equal(submitted.task.request.payload.psk, '', 'the existing key is retained')
@@ -250,7 +253,7 @@ try {
   await candidate.selectOption('45678')
   assert.equal(await remark.inputValue(), '保留计量策略')
   assert.equal(await quota(policy).inputValue(), '27')
-  submitted = await submit(save(policy), '应用规则')
+  submitted = await submit(save(policy))
   assert(await remark.isDisabled())
   await report(submitted.task, 'rolled_back', 'pm_nft')
   await page.getByRole('alert').filter({ hasText: /规则检查失败/ }).waitFor()
@@ -258,7 +261,7 @@ try {
   assert.equal(await remark.inputValue(), '保留计量策略')
   assert.equal(await quota(policy).inputValue(), '27')
   await quota(policy).fill('28')
-  submitted = await submit(save(policy), '应用规则')
+  submitted = await submit(save(policy))
   assert.equal(submitted.task.request.payload.quota_gb, 28)
   pm.resources = [submitted.task.request.payload]
   pm.revision = 'f'.repeat(64)
@@ -333,7 +336,7 @@ try {
   await port.fill('56789')
   await withPm.check()
   await quota(instance).fill('91')
-  submitted = await submit(save(instance), '确认应用')
+  submitted = await submit(save(instance))
   snapshot.resources.push({ ...submitted.task.request.payload, psk: 't'.repeat(32) })
   snapshot.runtime[56789] = 'active'
   snapshot.revision = '1'.repeat(64)

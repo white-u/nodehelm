@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Pencil, Plus, RotateCcw, Trash2 } from "lucide-react"
 import { InlinePanel, useServiceConfirmation } from "./ServiceInteractions"
-import { type ApplyIntent, type PmDraft, type PmPolicy, type PmUsage, type RootSnapshot, type Snapshot, type Status, names, pmAlerts, pmProvinces, pmTrafficBars, type PmTrafficHour, type PmTrafficBar, gib, pmDraft, newPmDraft, pmPayload, pmSummary, pmAlarmChange, pmWarnChange, ipThresholdMax, ipThresholds, readManagement } from "./model"
+import { type ApplyIntent, type PmDraft, type PmPolicy, type PmUsage, type RootSnapshot, type Snapshot, type Status, names, pmAlerts, pmProvinces, pmTrafficBars, type PmTrafficHour, type PmTrafficBar, gb, pmDraft, newPmDraft, pmPayload, pmCutsOff, pmAlarmChange, pmWarnChange, ipThresholdMax, ipThresholds, readManagement } from "./model"
 
 function sameProvinces(first: string[], second: string[]) {
   return first.length === second.length && first.every(province => second.includes(province))
@@ -198,7 +198,8 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
         void run(async () => {
           if (draftStale) throw new Error("配置已更新，请先重新载入最新配置。")
           const payload = pmPayload(form)
-          if (!await confirm(`在 ${node} 应用端口 ${form.port} 的流量统计规则（${pmSummary(payload)}）？`, { label: "应用规则" })) return
+          const warning = pmCutsOff(payload, editing ? view?.usage?.[String(form.port)] : undefined)
+          if (warning && !await confirm(`应用到 ${node} 的端口 ${form.port}？${warning}`, { destructive: true, label: "应用规则" })) return
           await submit("apply", payload, revision, editing ? "update" : "create", (id, uncertain) => setPending({ id, uncertain }))
         })
       }}>
@@ -255,7 +256,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
             const business = businesses.find(item => item.port === rule.port)
             const usage = view.usage?.[String(rule.port)]
             const used = usage ? (rule.quota_mode === "out_only" ? usage.tx : usage.rx + usage.tx) : 0
-            const percent = rule.quota_gb ? used / (rule.quota_gb * 1073741824) * 100 : 0
+            const percent = rule.quota_gb ? used / (rule.quota_gb * 1e9) * 100 : 0
             const alert = live ? usage?.alert ?? "normal" : undefined
             const tone = alert === "quota_warning" ? "bg-amber-500/12 text-amber-700 dark:text-amber-300" : alert === "quota_reached" || alert === "expired" ? "bg-destructive/12 text-destructive" : alert === "normal" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-muted text-muted-foreground"
             const label = alert === undefined ? "待确认" : pmAlerts[alert] ?? alert
@@ -278,21 +279,21 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
               {usage ? <>
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <p className="tabular-nums"><span className="text-muted-foreground">已用 </span><strong className="text-base font-semibold">{gib(used)}</strong><span className="text-muted-foreground">{rule.quota_gb ? ` / ${rule.quota_gb} GiB` : " GiB"}</span></p>
+                    <p className="tabular-nums"><span className="text-muted-foreground">已用 </span><strong className="text-base font-semibold">{gb(used)}</strong><span className="text-muted-foreground">{rule.quota_gb ? ` / ${rule.quota_gb} GB` : " GB"}</span></p>
                     <span className="rounded-full bg-muted/70 px-2.5 py-0.5 text-xs tnum text-muted-foreground">{rule.quota_gb ? `${rule.quota_mode === "out_only" ? "仅出站" : "双向"} · ${percent.toFixed(1)}%` : "无限额"}</span>
                   </div>
-                  {rule.quota_gb > 0 && <div role="progressbar" aria-label={`${rule.name}配额用量`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, percent)} aria-valuetext={`已用 ${gib(used)} / ${rule.quota_gb} GiB`} className="h-2.5 overflow-hidden rounded-full bg-muted"><div className={`h-full rounded-full transition-all ${alert === "quota_reached" || alert === "expired" ? "bg-destructive" : alert === "quota_warning" ? "bg-amber-500" : "bg-primary"}`} style={{ width: `${Math.min(100, percent)}%` }} /></div>}
+                  {rule.quota_gb > 0 && <div role="progressbar" aria-label={`${rule.name}配额用量`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, percent)} aria-valuetext={`已用 ${gb(used)} / ${rule.quota_gb} GB`} className="h-2.5 overflow-hidden rounded-full bg-muted"><div className={`h-full rounded-full transition-all ${alert === "quota_reached" || alert === "expired" ? "bg-destructive" : alert === "quota_warning" ? "bg-amber-500" : "bg-primary"}`} style={{ width: `${Math.min(100, percent)}%` }} /></div>}
                 </div>
                 <div className="flex flex-wrap items-center gap-2.5 text-xs">
-                  <p className="inline-flex items-center gap-1.5 rounded-lg bg-muted/55 px-2.5 py-1 tabular-nums"><span aria-hidden="true" className="size-2 rounded-full bg-blue-300 dark:bg-blue-400/70" /><span className="text-muted-foreground">入站 </span><span className="font-medium text-foreground">{gib(usage.rx)} GiB</span></p>
-                  <p className="inline-flex items-center gap-1.5 rounded-lg bg-muted/55 px-2.5 py-1 tabular-nums"><span aria-hidden="true" className="size-2 rounded-full bg-blue-600 dark:bg-blue-400" /><span className="text-muted-foreground">出站 </span><span className="font-medium text-foreground">{gib(usage.tx)} GiB</span></p>
+                  <p className="inline-flex items-center gap-1.5 rounded-lg bg-muted/55 px-2.5 py-1 tabular-nums"><span aria-hidden="true" className="size-2 rounded-full bg-blue-300 dark:bg-blue-400/70" /><span className="text-muted-foreground">入站 </span><span className="font-medium text-foreground">{gb(usage.rx)} GB</span></p>
+                  <p className="inline-flex items-center gap-1.5 rounded-lg bg-muted/55 px-2.5 py-1 tabular-nums"><span aria-hidden="true" className="size-2 rounded-full bg-blue-600 dark:bg-blue-400" /><span className="text-muted-foreground">出站 </span><span className="font-medium text-foreground">{gb(usage.tx)} GB</span></p>
                 </div>
               </> : <p className="text-muted-foreground">用量未知，请核实 VPS 上的流量统计服务。</p>}
               {/* Policy Summary Always Visible */}
               <dl id={`pm-rule-details-${rule.port}`} className="grid gap-3 rounded-xl bg-muted/40 p-3.5 text-xs sm:grid-cols-3">
                 <div>
                   <dt className="text-muted-foreground">配额与周期</dt>
-                  <dd className="mt-0.5 font-medium text-foreground">{rule.quota_gb ? `${rule.quota_gb} GiB · ${rule.quota_mode === "out_only" ? "单向-仅出站" : "双向"}` : "无限额"} · {rule.reset_day ? `每月 ${rule.reset_day} 日重置` : "不自动重置"}{rule.expiry_date ? ` · ${rule.expiry_date} 到期` : ""}{rule.egress_mbps > 0 ? ` · 限速 ${rule.egress_mbps} Mbps` : ""}</dd>
+                  <dd className="mt-0.5 font-medium text-foreground">{rule.quota_gb ? `${rule.quota_gb} GB · ${rule.quota_mode === "out_only" ? "单向-仅出站" : "双向"}` : "无限额"} · {rule.reset_day ? `每月 ${rule.reset_day} 日重置` : "不自动重置"}{rule.expiry_date ? ` · ${rule.expiry_date} 到期` : ""}{rule.egress_mbps > 0 ? ` · 限速 ${rule.egress_mbps} Mbps` : ""}</dd>
                 </div>
                 <div>
                   <dt className="text-muted-foreground">IP 告警与阻断</dt>
@@ -324,7 +325,7 @@ export function PmFields({ form, setForm, busy, alerts = true }: { form: PmDraft
   return <>
     <fieldset disabled={busy} className="grid gap-3.5 rounded-xl bg-muted/35 p-3.5 sm:grid-cols-2">
       <legend className="float-left -mb-1 text-xs font-semibold text-muted-foreground sm:col-span-2">配额与周期</legend>
-      <label className="grid gap-1.5 text-sm font-medium">配额（GiB，0 关闭）<Input className="block tnum" type="number" required min={0} max={8589934591} value={form.quota_gb} onChange={e => setForm({ ...form, quota_gb: Number(e.target.value) })} /></label>
+      <label className="grid gap-1.5 text-sm font-medium">配额（GB，0 关闭）<Input className="block tnum" type="number" required min={0} max={8589934591} value={form.quota_gb} onChange={e => setForm({ ...form, quota_gb: Number(e.target.value) })} /></label>
       <label className="grid gap-1.5 text-sm font-medium">计费方向<select aria-label="计费方向" className="block h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base font-normal shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm dark:bg-input/30" value={form.quota_mode} onChange={e => setForm({ ...form, quota_mode: e.target.value as PmPolicy["quota_mode"] })}><option value="in_out">双向</option><option value="out_only">单向-仅出站</option></select></label>
       <label className="grid gap-1.5 text-sm font-medium">每月重置日（0 关闭）<Input className="block tnum" type="number" required min={0} max={31} value={form.reset_day} onChange={e => setForm({ ...form, reset_day: Number(e.target.value) })} /></label>
       <label className="grid gap-1.5 text-sm font-medium">到期日期（可选）<Input type="date" value={form.expiry_date} onChange={e => setForm({ ...form, expiry_date: e.target.value })} /></label>
@@ -340,7 +341,7 @@ export function PmFields({ form, setForm, busy, alerts = true }: { form: PmDraft
         <label className="flex items-center gap-2 font-medium"><input type="checkbox" className="size-4 accent-primary" disabled={!form.max_ips} checked={form.max_ips > 0 && form.block} onChange={e => setForm({ ...form, block: e.target.checked })} />超过阈值时阻断新增 IP</label>
         {!form.max_ips && <p className="text-xs text-muted-foreground">请先设置告警阈值。</p>}
         {form.max_ips > 0 && form.block && <p className="text-xs text-muted-foreground">超出阈值的新增 IP 将被阻断 30 分钟（TCP 和 UDP）。</p>}
-        {form.max_ips > 0 && form.block && <label className="grid gap-1.5 text-sm font-medium">阻断：在线 IP 超过<Input className="block tnum sm:max-w-48" aria-label="阻断：在线 IP 超过" type="number" required min={form.alarm_ips + 1} max={ipThresholdMax} value={form.block_ips} onChange={e => setForm({ ...form, block_ips: Number(e.target.value) })} /></label>}
+        {form.max_ips > 0 && form.block && <label className="grid gap-1.5 text-sm font-medium">阻断：在线 IP 超过<Input className="block tnum sm:max-w-48" aria-label="阻断：在线 IP 超过" type="number" required min={form.alarm_ips} max={ipThresholdMax} value={form.block_ips} onChange={e => setForm({ ...form, block_ips: Number(e.target.value) })} /></label>}
       </div>
       {form.max_ips > 0 && <p className="text-xs text-muted-foreground sm:col-span-2">{ipThresholds(form)}</p>}
       <details className="text-xs text-muted-foreground sm:col-span-2"><summary className="cursor-pointer">统计与阻断说明</summary><p className="mt-2">每分钟检查一次，连续两次在线才计数。扫描和 Reality 验证失败不计入。告警和报警仅提醒，超限时按设置的间隔重复推送。</p><p className="mt-2">阻断保留最早在线的 IP，新增 IP 可能有 1–2 分钟可用。修改阈值后下一分钟重新判断。重启会清空临时阻断。</p><p className="mt-2">用量约每分钟保存一次，异常重启可能丢失上次保存后的用量。</p></details>

@@ -5,9 +5,10 @@ import { Input } from "@/components/ui/input"
 import { Activity, ArrowLeftRight, Box, Eye, Pencil, Plus, RefreshCw, Trash2, Zap } from "lucide-react"
 
 export const moduleIcons: Record<Module, typeof Zap> = { snell: Zap, sb: Box, fw: ArrowLeftRight, pm: Activity }
+import { copy } from "@/features/shared/controls"
 import { PmFields, PmPanel } from "./PortPolicies"
 import { InlinePanel, useServiceConfirmation } from "./ServiceInteractions"
-import { type realmTargets, type ManualRefresh, type Module, type ApplyIntent, type Resource, type CoreAction, type Snapshot, type Status, type NodeStatus, type UncertainRequest, type FollowUp, type PmDraft, type PmPolicy, names, modules, moduleView, lifecycleActive, lifecycleLabels, runtimeLabels, runtimeDots, actionLabels, labels, sniChoices, quote, newResource, editable, instancePayload, pmBlocked, pmDraft, newPmDraft, pmPayload, pmSummary, serviceFeedbackClass, feedbackSeconds, requestObserved } from "./model"
+import { type realmTargets, type ManualRefresh, type Module, type ApplyIntent, type Resource, type CoreAction, type Snapshot, type Status, type NodeStatus, type UncertainRequest, type FollowUp, type PmDraft, type PmPolicy, names, modules, moduleView, lifecycleActive, lifecycleLabels, runtimeLabels, runtimeDots, actionLabels, labels, sniChoices, quote, newResource, portOwner, restarts, pmCutsOff, editable, instancePayload, pmBlocked, pmDraft, newPmDraft, pmPayload, serviceFeedbackClass, feedbackSeconds, requestObserved } from "./model"
 
 // An uncertain transport outcome must preserve the draft and track the original request.
 class UnconfirmedOperation extends Error {}
@@ -15,8 +16,8 @@ function uncertainRequest(error: unknown) {
   return (error instanceof ApiError && (error.status === 0 || error.status >= 500 || (error.status >= 200 && error.status < 300))) || (error as Error).name === "AbortError"
 }
 
-export function ManagementDetail({ node, module, selectedName, targetsFor, record, refresh, defaultAddress, notice, progress = "", progressStatus = "pending", progressAction, alerts = true, onSubmitted, onUncertain, onOpenPm, pmOpening, onDirtyChange, onNodeManagement, enabled, settingsError, reload }: {
-  targetsFor: (port: number) => ReturnType<typeof realmTargets>
+export function ManagementDetail({ node, module, selectedName, targets, record, refresh, defaultAddress, notice, progress = "", progressStatus = "pending", progressAction, alerts = true, onSubmitted, onUncertain, onOpenPm, pmOpening, onDirtyChange, onNodeManagement, enabled, settingsError, reload }: {
+  targets: ReturnType<typeof realmTargets>
   node: number; module: Module; selectedName: string; record?: NodeStatus; refresh: ManualRefresh; defaultAddress: string; notice?: string
   /** A two-step change's progress; "1/2" or "2/2" while it runs. */
   progress?: string
@@ -42,9 +43,13 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
   const [configError, setConfigError] = useState("")
   const [clientConfig, setClientConfig] = useState<{ text: string; revision?: string; port: number } | null>(null)
   const [form, setForm] = useState<Resource | null>(null)
-  const [editing, setEditing] = useState(false)
+  // The saved port of the instance being edited: its identity while the form may hold a new one.
+  const [editPort, setEditPort] = useState<number | null>(null)
+  const editing = editPort !== null
+  // Kept apart from the values: while a port is typed they can be equal for a moment.
+  const clientPortFollows = useRef(true)
   const [pendingUninstall, setPendingUninstall] = useState("")
-  const [pendingForm, setPendingForm] = useState<{ id: string; uncertain?: boolean } | null>(null)
+  const [pendingForm, setPendingForm] = useState<{ id: string; uncertain?: boolean; show?: number } | null>(null)
   const [baseRevision, setBaseRevision] = useState("")
   const [initialForm, setInitialForm] = useState("")
   const [clientExpanded, setClientExpanded] = useState(false)
@@ -82,6 +87,8 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
     const timer = setTimeout(() => { setMessage(""); setSubmittedOperation("") }, feedbackSeconds * 1000)
     return () => clearTimeout(timer)
   }, [submittedResult?.status])
+  const openConfiguration = useRef<(port: number) => Promise<void>>(async () => {})
+  useLayoutEffect(() => { openConfiguration.current = showConfiguration })
   const pendingResult = status?.operations?.find(operation => operation.id === pendingForm?.id)
   useEffect(() => {
     if (!pendingForm) return
@@ -93,6 +100,8 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
         setPendingForm(null)
         if (pendingResult.status === "succeeded") {
           setForm(null); setWithPm(null)
+          // New credentials are what the client needs next.
+          if (pendingForm.show) void openConfiguration.current(pendingForm.show)
           requestAnimationFrame(() => { if (formTrigger.current?.isConnected) formTrigger.current.focus({ preventScroll: true }) })
         }
       } else if (pendingForm.uncertain && !record?.uncertain && !record?.retrying && !busy && !pendingResult) {
@@ -112,6 +121,7 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
   }, [pendingUninstall, status?.lifecycle?.id])
   const formBusy = busy || !!pendingForm
   const draftStale = form !== null && baseRevision !== view?.revision
+  const conflict = form && form.port !== editPort ? portOwner(status?.snapshot, form.port) : ""
   const chaining = /^[12]\/2/.test(progress)
   const active = !!record?.retrying || !!record?.uncertain || chaining || lifecycleActive(status?.lifecycle) || status?.operations?.some(o => ["queued", "delivered"].includes(o.status))
   const readyToWrite = Boolean(enabled && !settingsError && !fetchError && status?.bound && status.online && status.compatible && view && !active && !busy)
@@ -179,15 +189,16 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
     } finally { if (mounted.current && sequence === configSequence.current) setConfigLoading(null) }
   }
   function loadDraft(item?: Resource) {
-    const next = item ? editable(module, item) : newResource(module, defaultAddress)
+    const next = item ? editable(module, item) : newResource(module, defaultAddress, status?.snapshot)
     setClientExpanded(next.public_port !== next.port || !next.host)
-    setEditing(!!item); setBaseRevision(view?.revision ?? ""); setInitialForm(JSON.stringify(next)); setForm(next); setWithPm(null)
+    clientPortFollows.current = next.public_port === next.port
+    setEditPort(item?.port ?? null); setBaseRevision(view?.revision ?? ""); setInitialForm(JSON.stringify(next)); setForm(next); setWithPm(null)
     configSequence.current++; setConfigLoading(null); setClientConfig(null); setConfigError("")
   }
   function restoreFormFocus() { if (formTrigger.current?.isConnected) formTrigger.current.focus({ preventScroll: true }) }
   async function edit(item?: Resource, trigger?: HTMLElement) {
     if (busy) return
-    if (form && editing === !!item && (!item || form.port === item.port)) { await closeForm(); return }
+    if (form && editPort === (item?.port ?? null)) { await closeForm(); return }
     if (await discard(dirty) && mounted.current) { formTrigger.current = trigger ?? null; loadDraft(item) }
   }
   async function closeForm() {
@@ -213,14 +224,16 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
   }
   async function reloadDraft() {
     if (formBusy || !view || !form || !await confirm("重新载入最新配置将替换当前草稿，是否继续？") || !mounted.current) return
-    const latest = editing ? view.resources.find(item => item.port === form.port) : undefined
+    const latest = editing ? view.resources.find(item => item.port === editPort) : undefined
     if (editing && !latest) { setForm(null); setMessage("原实例已被删除，草稿已关闭。") }
     else loadDraft(latest)
     setError("")
   }
   function changePort(port: number) {
     if (!form) return
-    setForm({ ...form, port, ...(module === "fw" ? { target_port: !form.target_host && form.target_port === form.port ? port : form.target_port } : { public_port: form.public_port === form.port ? port : form.public_port }) })
+    // An instance named after its port keeps doing so.
+    const initialName = view?.resources.find(item => item.port === editPort)?.name
+    setForm({ ...form, port, ...(initialName === String(editPort) && form.name === String(form.port) ? { name: String(port) } : {}), ...(module === "fw" ? { target_port: !form.target_host && form.target_port === form.port ? port : form.target_port } : { public_port: clientPortFollows.current ? port : form.public_port }) })
   }
   const feedback = <>
     {record?.refreshed && !record.loading && !fetchError && !settingsError && <p role="status" className={`rounded-lg border border-border/60 bg-card px-3 py-2 text-sm ${serviceFeedbackClass("succeeded", "refresh")}`}>配置已刷新</p>}
@@ -235,12 +248,12 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
     {enabled === false && <p className="text-sm text-muted-foreground">尚未启用管理写入。后台需要配置 HTTPS 公网地址；现有监控不受此开关控制。</p>}
     {status?.bound && status.online && !status.compatible && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive">管理组件与后台版本不一致，已暂停写入。节点服务不受影响，请升级组件后继续。</p>}
     {status?.bound && !status.online && <p className="text-sm text-muted-foreground">管理组件离线，配置只读。请检查 VPS 上的管理组件。</p>}
-    {status?.snapshot?.blocked && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive">{accessOnly ? "端口计量状态需要核实，此模块只允许修改省级白名单。" : meteringOnly ? (status.unmetered_delete ? "端口计量状态需要核实，仅可删除未关联统计规则的实例。" : "计量异常时删除未计量实例需要先升级节点管理组件。") : "配置漂移或有未完成恢复，已暂停写入及配置查看。请在 VPS 运行 sudo nodehelm；外部修改需先人工核实。"}</p>}
+    {status?.snapshot?.blocked && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive">{accessOnly ? "端口计量状态需要核实，此模块只允许修改省级白名单。" : meteringOnly ? (status.unmetered_delete ? "端口计量状态需要核实，仅可删除未关联统计规则的实例。" : "计量异常时删除未计量实例需要先升级节点管理组件。") : "配置漂移或有未完成恢复，已暂停写入及配置查看。请在 VPS 运行 nodehelm；外部修改需先人工核实。"}</p>}
     {view?.blocked && !status?.snapshot?.blocked && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive">此模块配置需要核实，已暂停写入和配置查看。</p>}
     {status?.lifecycle && status.lifecycle.status !== "succeeded" ? <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/60 bg-card px-3.5 py-2.5 text-sm shadow-xs" data-testid="lifecycle-summary"><span className={serviceFeedbackClass(status.lifecycle.status, "uninstall")}>{lifecycleLabels[status.lifecycle.status] ?? "卸载结果待确认"} · {status.lifecycle.scope === "all" ? "此节点全部受管服务" : names[status.lifecycle.scope]}</span><Button variant="ghost" onClick={event => showNodeManagement(event.currentTarget)}>查看进度</Button></div> : active && !chaining && !(submittedOperation && !submittedResult) && <p role="status" className="text-sm text-muted-foreground">节点有待完成操作，核实结果后可继续修改。</p>}
   </>
-  const targets = form && module === "fw" ? targetsFor(form.port) : []
-  const formPanel = form && <InlinePanel title={editing ? `编辑 · ${view?.resources.find(item => item.port === form.port)?.name ?? form.port}` : module === "fw" ? "新增转发规则" : "新增实例"} testId="service-instance-editor" busy={busy} closable={false} embedded={editing} onClose={() => { void closeForm() }}>
+  const portLocked = editPort !== null && !!pmRule(editPort)
+  const formPanel = form && <InlinePanel title={editing ? `编辑 · ${view?.resources.find(item => item.port === editPort)?.name ?? editPort}` : module === "fw" ? "新增转发规则" : "新增实例"} testId="service-instance-editor" busy={busy} closable={false} embedded={editing} onClose={() => { void closeForm() }}>
     {feedback}
     <form className="space-y-4" onSubmit={event => {
       event.preventDefault()
@@ -250,17 +263,25 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
         const payload = instancePayload(module, form)
         if (!editing && withPm && pmBlocked(status?.snapshot, form.port)) throw new Error(pmBlocked(status?.snapshot, form.port))
         const pm = !editing && withPm ? pmPayload({ ...withPm, port: payload.port, name: payload.name }) : null
-        if (!await confirm(`应用到 ${selectedName} 的 ${form.port}？名称：${payload.name}。${editing ? `${payload.rotate ? "将更换密钥，旧的客户端配置随即失效，需重新导入。" : ""}该实例将重启。` : "将创建并启动此实例。"}${module === "fw" ? "请确认目标认证与入口限制。" : ""}${pm ? `实例运行后应用流量统计规则（${pmSummary(pm)}）。` : ""}`, { label: "确认应用" })) return
+        const original = editing ? view?.resources.find(item => item.port === editPort) : undefined
+        const running = !!original && view?.runtime?.[String(editPort)] === "active"
+        const moved = editing && payload.port !== editPort
+        const warning = [
+          moved ? `监听端口将由 ${editPort} 改为 ${payload.port}，现有连接会断开；请同步修改${module === "fw" ? "" : "客户端、"}防火墙和端口映射。` : original && running && restarts(original, payload) ? "该实例将重启，现有连接会断开。" : "",
+          payload.rotate ? "将更换密钥，旧的客户端配置随即失效，需重新导入。" : "",
+          pm ? pmCutsOff(pm) : "",
+        ].filter(Boolean).join("")
+        if (warning && !await confirm(`应用到 ${selectedName} 的 ${editPort ?? form.port}？${warning}`, { label: "确认应用", realmImpact: moved && module !== "pm" ? { node, module, port: editPort } : undefined })) return
         const next: FollowUp | undefined = pm ? { module: "pm", action: "apply", payload: pm, intent: "create", steps: ["创建实例", "应用流量统计规则"], done: "实例和流量统计规则已完成。", draft: pmDraft(pm) } : undefined
-        await submit("apply", payload, baseRevision, editing ? "update" : "create", module, next, (id, uncertain) => setPendingForm({ id, uncertain }))
+        await submit("apply", moved ? { ...payload, port: editPort, new_port: payload.port } : payload, baseRevision, editing ? "update" : "create", module, next, (id, uncertain) => setPendingForm({ id, uncertain, show: module !== "fw" && (!editing || moved || payload.rotate) ? form.port : undefined }))
       })
     }}>
       {draftStale && !pendingForm && <div role="alert" className="space-y-2 rounded-xl border border-destructive/30 bg-destructive/8 p-3 text-sm"><p>服务器配置已更新，当前草稿已保留。请先重新载入最新配置，再修改并保存。</p><Button type="button" variant="outline" disabled={formBusy || !!fetchError || !view || record?.loading} onClick={() => { void reloadDraft() }}>重新载入最新配置</Button></div>}
       <fieldset disabled={formBusy} className="grid gap-3.5 sm:grid-cols-2">
         <label className="grid gap-1.5 text-sm font-medium">{module === "fw" ? "名称／备注" : "名称（可选）"}<Input required={module === "fw"} maxLength={48} placeholder={module === "fw" ? "输入名称" : "留空使用监听端口"} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} /></label>
-        <label className="grid gap-1.5 text-sm font-medium">监听端口<Input type="number" required min={1} max={65535} readOnly={editing} className={`block tnum ${editing ? "border-transparent bg-transparent px-0 shadow-none focus-visible:ring-0" : ""}`} value={form.port} onChange={event => { if (!editing) changePort(Number(event.target.value)) }} /></label>
+        <label className="grid gap-1.5 text-sm font-medium">监听端口<Input type="number" required min={1} max={65535} readOnly={portLocked} className={`block tnum ${portLocked ? "cursor-not-allowed bg-muted/60 text-muted-foreground shadow-none focus-visible:ring-0 dark:bg-muted/60" : ""}`} value={form.port} onChange={event => { if (!portLocked) changePort(Number(event.target.value)) }} />{portLocked && <span className="text-xs font-normal text-muted-foreground">修改端口前，请先删除该端口的流量统计规则。</span>}</label>
         {module === "sb" && <><label className="grid gap-1.5 text-sm font-medium">协议<select aria-label="协议" className="block h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm font-normal shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30" disabled={editing} value={form.protocol} onChange={event => setForm({ ...form, protocol: event.target.value, sni: "", psk: "" })}><option value="reality">VLESS Reality</option><option value="tls">VLESS TLS Vision</option><option value="ss2022">Shadowsocks 2022</option></select></label>{form.protocol === "reality" && <label className="grid gap-1.5 text-sm font-medium">SNI 地址<Input list="reality-targets" required autoComplete="off" placeholder="例如：www.microsoft.com" value={form.sni ?? ""} onChange={event => setForm({ ...form, sni: event.target.value })} /><datalist id="reality-targets">{sniChoices.map(sni => <option key={sni} value={sni} />)}</datalist></label>}{form.protocol === "tls" && <label className="grid gap-1.5 text-sm font-medium">证书域名<Input required autoComplete="off" placeholder="例如：node.example.com" value={form.sni ?? ""} onChange={event => setForm({ ...form, sni: event.target.value })} /><span className="mt-1 block text-xs font-normal text-muted-foreground">读取 /home/ssl/fullchain.pem 与 privkey.pem，证书须包含此域名；证书更新后实例自动重启。</span></label>}</>}
-        {targets.length > 0 && <label className="grid min-w-0 gap-1.5 text-sm font-medium sm:col-span-2">从受管实例填入目标
+        {module === "fw" && targets.length > 0 && <label className="grid min-w-0 gap-1.5 text-sm font-medium sm:col-span-2">从受管实例填入目标
           <select className="h-9 w-full min-w-0 truncate rounded-md border border-input bg-transparent px-3 font-normal shadow-xs" value="" onChange={event => {
             const target = targets.find(item => item.key === event.target.value)
             if (target) setForm({ ...form, target_host: target.host, target_port: target.port })
@@ -271,11 +292,12 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
         </label>}
         {module === "fw" && <><label className="grid gap-1.5 text-sm font-medium">目标地址（域名或 IPv4）<Input required value={form.target_host ?? ""} onChange={event => setForm({ ...form, target_host: event.target.value })} /></label><label className="grid gap-1.5 text-sm font-medium">目标端口<Input className="block tnum" type="number" required min={1} max={65535} value={form.target_port} onChange={event => setForm({ ...form, target_port: Number(event.target.value) })} /></label></>}
       </fieldset>
-      {module !== "fw" && <details className="rounded-xl bg-muted/45 p-3.5 text-sm" open={clientExpanded} onToggle={event => setClientExpanded(event.currentTarget.open)}><summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">客户端地址与端口</summary><div className="mt-3 space-y-2.5"><label className="grid gap-1.5 text-sm font-medium">客户端访问地址<Input required maxLength={253} disabled={formBusy} value={form.host ?? ""} onChange={event => setForm({ ...form, host: event.target.value })} /></label>{defaultAddress && form.host !== defaultAddress && <Button type="button" variant="ghost" disabled={formBusy} onClick={() => setForm({ ...form, host: defaultAddress })}>采用当前节点地址</Button>}<label className="grid gap-1.5 text-sm font-medium">客户端访问端口<Input className="block tnum" type="number" required min={1} max={65535} disabled={formBusy} aria-describedby="client-port-hint" value={form.public_port} onChange={event => setForm({ ...form, public_port: Number(event.target.value) })} /></label><p id="client-port-hint" className="break-all text-xs text-muted-foreground">{form.host && form.public_port !== form.port ? `${form.host.includes(":") ? `[${form.host}]` : form.host}:${form.public_port || "?"} → 监听 ${form.port || "?"}` : "默认与监听端口相同；写入客户端配置和分享链接。"}</p></div></details>}
+      {module !== "fw" && <details className="rounded-xl bg-muted/45 p-3.5 text-sm" open={clientExpanded} onToggle={event => setClientExpanded(event.currentTarget.open)}><summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">客户端地址与端口</summary><div className="mt-3 space-y-2.5"><label className="grid gap-1.5 text-sm font-medium">客户端访问地址<Input required maxLength={253} disabled={formBusy} value={form.host ?? ""} onChange={event => setForm({ ...form, host: event.target.value })} /></label>{defaultAddress && form.host !== defaultAddress && <Button type="button" variant="ghost" disabled={formBusy} onClick={() => setForm({ ...form, host: defaultAddress })}>采用当前节点地址</Button>}<label className="grid gap-1.5 text-sm font-medium">客户端访问端口<Input className="block tnum" type="number" required min={1} max={65535} disabled={formBusy} aria-describedby="client-port-hint" value={form.public_port} onChange={event => { const public_port = Number(event.target.value); clientPortFollows.current = public_port === form.port; setForm({ ...form, public_port }) }} /></label><p id="client-port-hint" className="break-all text-xs text-muted-foreground">{form.host && form.public_port !== form.port ? `${form.host.includes(":") ? `[${form.host}]` : form.host}:${form.public_port || "?"} → 监听 ${form.port || "?"}` : "默认与监听端口相同；写入客户端配置和分享链接。"}</p></div></details>}
       {editing && module !== "fw" && <label className="flex items-center gap-2.5 rounded-xl bg-muted/45 p-3.5 text-sm font-medium"><input type="checkbox" className="size-4 accent-primary" disabled={formBusy} checked={!!form.rotate} onChange={event => setForm({ ...form, rotate: event.target.checked || undefined })} />更换密钥<span className="text-xs font-normal text-muted-foreground">{form.protocol === "reality" || form.protocol === "tls" ? "重新生成 UUID" : "重新生成密钥"}，旧客户端将无法连接</span></label>}
       {!editing && <PmOption port={form.port} blocked={pmBlocked(status?.snapshot, form.port)} draft={withPm} busy={formBusy} onChange={setWithPm} name={form.name} alerts={alerts} enable={form.port >= 1024 && !pmView?.installed && !!pmView ? () => { void run(async () => { if (await confirm(`在 ${selectedName} 启用「${names.pm}」？目标 VPS 需预装 nftables。`, { label: `启用${names.pm}` })) await submit("install", {}, pmView.revision, undefined, "pm") }) } : undefined} canEnable={Boolean(writable) && !pmView?.blocked} />}
+      {conflict && !pendingForm && <p role="alert" className="text-sm text-destructive">端口 {form.port} 已被 {conflict} 使用。</p>}
       {module !== "fw" && !form.host && <p role="alert" className="text-sm text-destructive">请填写客户端访问地址。</p>}
-      <div className="flex flex-wrap items-center justify-end gap-3">{module !== "fw" && form.rotate && <p className="mr-auto text-xs text-muted-foreground">保存后到“详情”获取新配置。</p>}<div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={formBusy} onClick={() => { void closeForm() }}>取消</Button><Button type="submit" disabled={!writable || !!pendingForm || draftStale || (!editing && !!withPm && !!pmBlocked(status?.snapshot, form.port)) || (module !== "fw" && !form.host)}>保存并应用</Button></div></div>
+      <div className="flex flex-wrap items-center justify-end gap-3"><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={formBusy} onClick={() => { void closeForm() }}>取消</Button><Button type="submit" disabled={!writable || !!pendingForm || draftStale || !!conflict || (!editing && !!withPm && !!pmBlocked(status?.snapshot, form.port)) || (module !== "fw" && !form.host)}>保存并应用</Button></div></div>
     </form>
   </InlinePanel>
   // 详情 expands under its row: the instance's access settings, then its client configuration.
@@ -307,7 +329,7 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
       {status?.bound && view?.installed && <>
         {module === "pm" ? <PmPanel refreshes={refresh.count} key={`${node}/${status.lifecycle?.id ?? ""}/${pmOpening?.seq ?? ""}`} node={selectedName} nodeId={node} live={Boolean(status.online && !fetchError)} snapshot={status.snapshot} view={view} writable={writable} accessWritable={accessWritable} busy={busy} feedback={feedback} refreshing={Boolean(record?.loading)} onDirtyChange={reportPmDirty} run={run} submit={(action, payload, revision, intent, tracked) => submit(action, payload, revision, intent, "pm", undefined, tracked)} operations={status.operations} uncertain={record?.uncertain?.id} retrying={record?.retrying} opening={pmOpening} alerts={alerts} /> : <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3"><span className="text-xs font-medium text-muted-foreground">{module === "fw" ? "转发规则" : "实例"} · <span className="tnum">{view.resources.length}</span></span><Button className="min-h-10 shadow-xs" disabled={!writable} aria-expanded={!!form && !editing} onClick={event => { void edit(undefined, event.currentTarget) }}><Plus aria-hidden="true" />{`新增${module === "fw" ? "转发规则" : "实例"}`}</Button></div>
-          {form && (!editing || !view.resources.some(item => item.port === form.port)) && formPanel}
+          {form && (!editing || !view.resources.some(item => item.port === editPort)) && formPanel}
           {view.resources.map(item => <div key={item.port} data-testid={`instance-${item.port}`} className="space-y-2.5 rounded-xl border border-border/80 bg-card p-3.5 shadow-xs transition-colors hover:border-border">
             <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0">{(() => {
               const state = status.online ? view.runtime?.[String(item.port)] ?? "unknown" : ""
@@ -332,7 +354,7 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
                 try { await submit("check", { port: item.port }, undefined, undefined, "fw", undefined, id => setChecks(previous => ({ ...previous, [item.port]: { target, id } }))) }
                 catch (failure) { if (!(failure instanceof UnconfirmedOperation)) setChecks(previous => ({ ...previous, [item.port]: { target, error: String(failure) } })) }
               }) }}>{checks[item.port]?.target === `${item.target_host}:${item.target_port}` && !checks[item.port].error && (!checks[item.port].id || status.operations?.some(operation => operation.id === checks[item.port].id && ["queued", "delivered"].includes(operation.status))) ? "正在测试…" : "测试目标 TCP"}</Button>}
-              <Button variant="outline" size="sm" disabled={!writable} aria-expanded={editing && form?.port === item.port} onClick={event => { void edit(item, event.currentTarget) }}><Pencil className="size-3.5" />{editing && form?.port === item.port ? "收起编辑" : "编辑"}</Button>
+              <Button variant="outline" size="sm" disabled={!writable} aria-expanded={!!form && editPort === item.port} onClick={event => { void edit(item, event.currentTarget) }}><Pencil className="size-3.5" />{form && editPort === item.port ? "收起编辑" : "编辑"}</Button>
               <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive" disabled={!canDelete(item.port)} onClick={() => { void run(() => remove(item)) }}><Trash2 className="size-3.5" />删除</Button>
             </div></div>
             {module === "fw" && checks[item.port] && (() => {
@@ -343,7 +365,7 @@ export function ManagementDetail({ node, module, selectedName, targetsFor, recor
               const failed = !!check.error || ["rejected", "rolled_back", "expired", "cancelled"].includes(operation?.status ?? "")
               return <p role={failed ? "alert" : "status"} className={`rounded-lg bg-muted/45 px-3 py-2 text-xs ${serviceFeedbackClass(check.error ? "failed" : operation?.status ?? "pending", "check")}`}>{check.error || (operation && !["queued", "delivered"].includes(operation.status) ? operation.message || labels[operation.status] : (check.id && record?.uncertain?.id === check.id) || notice ? "测试结果尚未确认，请刷新核实。" : check.id && !operation && !busy ? "未确认测试结果，请重新测试。" : "正在测试目标 TCP…")}</p>
             })()}
-            {editing && form?.port === item.port && formPanel}
+            {form && editPort === item.port && formPanel}
             {instanceDetail(item)}
           </div>)}
           {!view.resources.length && <p className="rounded-xl border border-dashed border-border/80 bg-card/50 p-6 text-center text-sm text-muted-foreground">{module === "fw" ? "暂无转发规则" : "暂无实例"}</p>}
@@ -495,18 +517,18 @@ export function NodeManagement({ node: target, record, refresh, onEnrolling, not
       <dl className="space-y-2.5 rounded-xl bg-muted/45 p-3.5 text-sm"><div className="flex justify-between gap-3"><dt className="text-muted-foreground">节点地址</dt><dd className="min-w-0 break-all font-mono tnum">{target.ipv4 || target.ip || target.hostname || "暂无地址"}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">管理绑定</dt><dd>{!status ? "正在读取…" : status.bound ? "已绑定" : "未绑定"}</dd></div><div className="flex justify-between gap-3"><dt className="text-muted-foreground">状态</dt><dd>{fetchError ? "读取失败" : !status ? "正在读取…" : !status.bound ? "未接入" : status.online ? "上次读取在线" : "上次读取离线"}</dd></div>{status?.last_seen ? <div className="flex flex-wrap justify-between gap-3 text-xs"><dt className="text-muted-foreground">组件最后通信</dt><dd className="tabular-nums">{new Date(status.last_seen * 1000).toLocaleString()}</dd></div> : null}</dl>
       <LifecycleProgress status={status} busy={busy || bindingCheck || !!record?.uncertain || !!record?.retrying} fetchError={!!fetchError || !!settingsError} resume={() => { void run(() => uninstall(true)) }} />
       {confirmationFor("lifecycle")}
-      {status && !status.bound && <div className="space-y-3"><p className="text-xs text-muted-foreground">重新接入请在 VPS 运行 sudo nodehelm rebind，输入后台地址和命令末尾的接入码。</p><Button disabled={!enabled || !!settingsError || !!fetchError || busy || !!active} onClick={() => { void run(enroll) }}>{expired ? "重新生成命令" : "安装并接入此节点"}</Button></div>}
+      {status && !status.bound && <div className="space-y-3"><p className="text-xs text-muted-foreground">重新接入请在 VPS 运行 nodehelm rebind，输入后台地址和命令末尾的接入码。</p><Button disabled={!enabled || !!settingsError || !!fetchError || busy || !!active} onClick={() => { void run(enroll) }}>{expired ? "重新生成命令" : "安装并接入此节点"}</Button></div>}
       {command && !expired && !status?.bound && !active && <div className="space-y-3"><p className="text-sm">在目标 VPS 以 root 执行。一次性命令 10 分钟内有效，请勿分享。需 Python 3.10+、curl、sha256sum 和 systemd。</p><pre className="max-h-72 overflow-auto rounded bg-muted p-3 text-xs">{command}</pre><Button variant="outline" onClick={() => { void run(async () => { if (Date.now() >= deadline) { setExpired(true); return } await navigator.clipboard.writeText(command); if (mounted.current) setMessage("安装命令已复制") }) }}>复制命令</Button></div>}
       {status?.bound && <>
         {!!status.last_seen && (!status.compatible || status.component_current === false) && (
           <p role={status.compatible ? "status" : "alert"} className={status.compatible ? "text-xs text-muted-foreground" : "text-sm text-destructive"} data-testid="component-outdated">
-            {status.compatible ? "组件版本不同或未知。" : "管理组件与后台版本不一致。"}升级后台后，在 VPS 执行 <code className="break-all">sudo python3 /opt/node-manager/install.py upgrade</code>。
+            {status.compatible ? "组件版本不同或未知。" : "管理组件与后台版本不一致。"}升级后台后，以 root 在 VPS 执行 <code className="break-all">nodehelm upgrade</code> <Button type="button" variant="outline" size="xs" onClick={() => copy("nodehelm upgrade")}>复制</Button>
           </p>
         )}
         <div className="space-y-3 border-t pt-4"><Button variant="outline" className="text-destructive" disabled={!writable} onClick={() => { void run(() => uninstall()) }}>全部卸载此节点</Button>{confirmationFor("uninstall")}{!status.online && <p className="text-sm text-muted-foreground">节点离线，无法执行卸载；已有请求保持未确认，恢复在线后继续。</p>}</div>
-        <details className="space-y-3 border-t pt-3"><summary className="cursor-pointer text-sm text-muted-foreground">紧急撤销授权</summary><p className="text-xs text-muted-foreground">仅撤销管理凭据，保留业务服务。</p><Button variant="outline" className="text-destructive" disabled={busy || !!active || !!fetchError || !!settingsError} onClick={() => { void run(async () => { if (!await confirm(`撤销 ${selectedName} 的管理绑定？业务服务保留，重新接入时在 VPS 运行 sudo nodehelm rebind。`, { destructive: true })) return false; await api(`/management/${node}`, { method: "DELETE", signal: AbortSignal.timeout(15_000) }) }, true) }}>撤销管理绑定</Button></details>
+        <details className="space-y-3 border-t pt-3"><summary className="cursor-pointer text-sm text-muted-foreground">紧急撤销授权</summary><p className="text-xs text-muted-foreground">仅撤销管理凭据，保留业务服务。</p><Button variant="outline" className="text-destructive" disabled={busy || !!active || !!fetchError || !!settingsError} onClick={() => { void run(async () => { if (!await confirm(`撤销 ${selectedName} 的管理绑定？业务服务保留，重新接入时在 VPS 运行 nodehelm rebind。`, { destructive: true })) return false; await api(`/management/${node}`, { method: "DELETE", signal: AbortSignal.timeout(15_000) }) }, true) }}>撤销管理绑定</Button></details>
       </>}
-      {status?.abandonable && <details className="space-y-3 border-t pt-3" data-testid="abandon-node"><summary className="cursor-pointer text-sm text-muted-foreground">节点已不存在？</summary><p className="text-xs text-muted-foreground">此节点已离线超过 10 分钟。仅在 VPS 已销毁、已重装或确定不再恢复时使用：后台放弃待确认的任务和卸载进度并撤销授权。此操作不会清理 VPS 上的任何内容；若 VPS 之后恢复，在本机运行 sudo nodehelm rebind 重新接入。</p><Button variant="outline" className="text-destructive" disabled={busy || !!fetchError || !!settingsError} onClick={() => { void run(async () => { if (!await confirm(`放弃对 ${selectedName} 的管理？此操作不清理 VPS 上的内容。`, { destructive: true, expectedName: selectedName })) return false; await api(`/management/${node}/abandon`, { method: "POST", signal: AbortSignal.timeout(15_000), body: JSON.stringify({ name: selectedName }) }) }, true) }}>确认节点已失效</Button></details>}
+      {status?.abandonable && <details className="space-y-3 border-t pt-3" data-testid="abandon-node"><summary className="cursor-pointer text-sm text-muted-foreground">节点已不存在？</summary><p className="text-xs text-muted-foreground">此节点已离线超过 10 分钟。仅在 VPS 已销毁、已重装或确定不再恢复时使用：后台放弃待确认的任务和卸载进度并撤销授权。此操作不会清理 VPS 上的任何内容；若 VPS 之后恢复，在本机运行 nodehelm rebind 重新接入。</p><Button variant="outline" className="text-destructive" disabled={busy || !!fetchError || !!settingsError} onClick={() => { void run(async () => { if (!await confirm(`放弃对 ${selectedName} 的管理？此操作不清理 VPS 上的内容。`, { destructive: true, expectedName: selectedName })) return false; await api(`/management/${node}/abandon`, { method: "POST", signal: AbortSignal.timeout(15_000), body: JSON.stringify({ name: selectedName }) }) }, true) }}>确认节点已失效</Button></details>}
       <OperationHistory status={status} />
     </div>
   </InlinePanel>

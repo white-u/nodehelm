@@ -459,7 +459,7 @@ class Hub:
                 try:
                     self.rollback(record)
                 except Exception:
-                    raise ValueError(f'更新未完成，再运行 sudo nodehelm-hub 继续；更新前备份：{old}') from None
+                    raise ValueError(f'更新未完成，再运行 nodehelm-hub 继续；更新前备份：{old}') from None
                 raise ValueError(f'更新失败，已回退（{diagnostic(original)}）') from None
             self.resume_paused(True)
             raise
@@ -676,7 +676,7 @@ def main(argv=None):
         stack.enter_context(exclusive_lock(hub.state / 'lock'))
         if exists(hub.journal):
             if args.action != 'recover':
-                raise ValueError('上次操作中断，再运行 sudo nodehelm-hub 完成')
+                raise ValueError('上次操作中断，再运行 nodehelm-hub 完成')
             hub.recover(load_json(hub.journal))
             print('已完成')
         elif args.action == 'recover':

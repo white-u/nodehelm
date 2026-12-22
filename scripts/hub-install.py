@@ -167,7 +167,7 @@ def main():
     try:fcntl.flock(install_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:raise ValueError('已有首次安装进程正在运行') from None
     if pathlib.Path('/var/lib/node-manager-hub-lifecycle/node-manager-hub.service/recovery.json').exists():
-        raise ValueError('后台有未完成的升级或卸载，请先运行 sudo nodehelm-hub 完成')
+        raise ValueError('后台有未完成的升级或卸载，请先运行 nodehelm-hub 完成')
     for parent in (CODE.parent,DATA.parent,UNIT.parent):
         if parent.is_symlink() or parent.stat().st_uid!=0 or parent.stat().st_mode & 0o022:
             raise ValueError('安装父目录须为 root 所有且不可由其他用户写入')

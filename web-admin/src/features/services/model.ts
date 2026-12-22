@@ -42,25 +42,23 @@ function realmRemoteHost(host: string): boolean {
   return first !== 0 && first !== 127 && !(first === 169 && second === 254) && !(first >= 224 && first <= 239)
 }
 
-/** A one-time copy from the last reported service state. Never copy credentials. */
-export function realmTargets(nodes: Pick<Node, "id" | "name">[], records: Record<number, NodeStatus>, source: number, listen: number) {
-  const candidates = nodes.flatMap(node => {
+/** Instances on other nodes, copied once from the last reported service state. Never copy credentials. */
+export function realmTargets(nodes: Pick<Node, "id" | "name">[], records: Record<number, NodeStatus>, source: number) {
+  const candidates = nodes.filter(node => node.id !== source).flatMap(node => {
     const record = records[node.id]
     const status = record?.status
     if (record?.error || !status?.bound || !status.compatible || !status.online || status.snapshot?.blocked
       || lifecycleActive(status.lifecycle)) return []
-    const local = node.id === source
     return (["snell", "sb"] as const).flatMap(module => {
       const view = moduleView(status, module)
       if (!view?.installed || view.blocked) return []
       return view.resources.flatMap(item => {
         if (view.runtime?.[String(item.port)] !== "active") return []
-        const host = local ? "127.0.0.1" : item.host
-        const port = local ? item.port : item.public_port ?? item.port
-        if (!host || (local ? port === listen : !realmRemoteHost(host))) return []
+        const { host } = item, port = item.public_port ?? item.port
+        if (!host || !realmRemoteHost(host)) return []
         return [{ node: node.id, target: {
           key: `${node.id}/${module}/${item.port}`, host, port,
-          label: `${local ? "本机" : node.name} · ${names[module]} · ${item.name} · ${host}:${port}`,
+          label: `${node.name} · ${names[module]} · ${item.name} · ${host}:${port}`,
         } }]
       })
     })
@@ -96,10 +94,26 @@ export function defaultHost(node?: Node): string {
       && !(a === 100 && b >= 64 && b <= 127) && !(a === 198 && (b === 18 || b === 19))
   }) ?? ""
 }
-export function newResource(module: Module, host: string): Resource {
-  if (module === "fw") return { name: "转发", port: 10086, target_host: "", target_port: 10086 }
-  if (module === "sb") return { name: "", port: 443, host, public_port: 443, protocol: "reality", sni: "", psk: "" }
-  return { name: "", port: 10086, host, public_port: 10086, mode: "default", psk: "" }
+/** The managed instance already listening on a port of this node. */
+export function portOwner(snapshot: RootSnapshot | undefined, port: number) {
+  for (const module of ["snell", "sb", "fw"] as const) {
+    const item = (module === "snell" ? snapshot : snapshot?.modules?.[module])?.resources.find(item => item.port === port)
+    if (item) return `${names[module]} · ${item.name}`
+  }
+  return ""
+}
+/** Starts on the module's usual port, or the next one no managed instance uses. */
+export function newResource(module: Module, host: string, snapshot?: RootSnapshot): Resource {
+  let port = module === "sb" ? 443 : 10086
+  if (module === "sb" && portOwner(snapshot, port)) port = 8443
+  while (portOwner(snapshot, port)) port++
+  if (module === "fw") return { name: "转发", port, target_host: "", target_port: port }
+  if (module === "sb") return { name: "", port, host, public_port: port, protocol: "reality", sni: "", psk: "" }
+  return { name: "", port, host, public_port: port, mode: "default", psk: "" }
+}
+/** Whether saving changes what the service runs with. A name or client address does not. */
+export function restarts(before: Resource, after: Resource) {
+  return !!after.rotate || (["protocol", "sni", "mode", "target_host", "target_port"] as const).some(key => (before[key] ?? "") !== (after[key] ?? ""))
 }
 export function editable(module: Module, item: Resource): Resource {
   // Do not round-trip snapshot-only public keys or metadata into a write request.
@@ -157,7 +171,7 @@ const ipBlockDefault = (max: number) => max + 3
 export function pmDraft({ ip_limit, ...rule }: PmPolicy): PmDraft {
   const max = ip_limit?.max_ips ?? 3
   const alarm_ips = ip_limit?.alarm_ips ?? ipAlarmDefault(max)
-  return { ...rule, max_ips: ip_limit?.max_ips ?? 0, alarm_ips, block_ips: ip_limit?.block_ips ?? Math.max(ipBlockDefault(max), alarm_ips + 1), cooldown_min: ip_limit?.cooldown_min ?? 30, legacyWhitelist: ip_limit?.whitelist ?? [], block: !!ip_limit?.block }
+  return { ...rule, max_ips: ip_limit?.max_ips ?? 0, alarm_ips, block_ips: ip_limit?.block_ips ?? Math.max(ipBlockDefault(max), alarm_ips), cooldown_min: ip_limit?.cooldown_min ?? 30, legacyWhitelist: ip_limit?.whitelist ?? [], block: !!ip_limit?.block }
 }
 /** No quota by default. Warn above 3 IPs, alarm above 5, and block above 6. */
 export function newPmDraft(port: number, name: string): PmDraft {
@@ -165,7 +179,7 @@ export function newPmDraft(port: number, name: string): PmDraft {
 }
 /** A new alarm count, raising the block count only when it passes it. */
 export function pmAlarmChange(form: PmDraft, alarm_ips: number): PmDraft {
-  return { ...form, alarm_ips, block_ips: Math.max(form.block_ips, alarm_ips + 1) }
+  return { ...form, alarm_ips, block_ips: Math.max(form.block_ips, alarm_ips) }
 }
 /** A new warning count, raising the alarm and block counts only when it passes them. */
 export function pmWarnChange(form: PmDraft, max: number): PmDraft {
@@ -176,7 +190,7 @@ export function pmPayload({ max_ips, alarm_ips, block_ips, cooldown_min, legacyW
   if (!max_ips) return rule
   if (!Number.isInteger(max_ips) || max_ips < 1 || max_ips > ipThresholdMax) throw new Error(`告警阈值须为 1–${ipThresholdMax}，0 关闭`)
   if (!Number.isInteger(alarm_ips) || alarm_ips < max_ips || alarm_ips > ipThresholdMax) throw new Error(`报警阈值不能小于告警阈值，最大 ${ipThresholdMax}`)
-  if (block && (!Number.isInteger(block_ips) || block_ips <= alarm_ips || block_ips > ipThresholdMax)) throw new Error(`阻断阈值须大于报警阈值，最大 ${ipThresholdMax}`)
+  if (block && (!Number.isInteger(block_ips) || block_ips < alarm_ips || block_ips > ipThresholdMax)) throw new Error(`阻断阈值不能小于报警阈值，最大 ${ipThresholdMax}`)
   return { ...rule, ip_limit: { max_ips, ...(alarm_ips !== ipAlarmDefault(max_ips) ? { alarm_ips } : {}), ...(block && block_ips !== ipBlockDefault(max_ips) ? { block_ips } : {}),
     cooldown_min, whitelist: legacyWhitelist, ...(block ? { block: true as const } : {}) } }
 }
@@ -184,9 +198,11 @@ export function ipThresholds({ max_ips, alarm_ips, block_ips, block }: { max_ips
   return `>${max_ips} 告警 · >${alarm_ips ?? ipAlarmDefault(max_ips)} 报警${block ? ` · ${ipBlock(block_ips ?? ipBlockDefault(max_ips))}` : ""}`
 }
 function ipBlock(count: number) { return `>${count} 阻断新增 IP` }
-export function pmSummary(rule: PmPolicy) {
-  return [rule.quota_gb ? `配额 ${rule.quota_gb} GiB` : "无限额", rule.reset_day ? `每月 ${rule.reset_day} 日重置` : "", rule.expiry_date ? `${rule.expiry_date} 到期` : "",
-    rule.egress_mbps ? `出站超速 ${rule.egress_mbps} Mbps 丢包` : "", rule.ip_limit ? `IP ${ipThresholds(rule.ip_limit)}` : ""].filter(Boolean).join("／")
+/** Why applying a rule would cut the port off at once, or "" when it would not. */
+export function pmCutsOff(rule: PmPolicy, usage?: PmUsage, now = Date.now()) {
+  if (rule.expiry_date && new Date(now).toISOString().slice(0, 10) > rule.expiry_date) return "到期日已过，应用后将立即阻断该端口。"
+  const used = usage ? usage.tx + (rule.quota_mode === "out_only" ? 0 : usage.rx) : 0
+  return rule.quota_gb && used >= rule.quota_gb * 1e9 ? "用量已达到该配额，应用后将立即阻断该端口。" : ""
 }
 /** Why a port cannot take a managed PM rule now, or "" when it can. */
 export function pmBlocked(snapshot: RootSnapshot | undefined, port: number) {
@@ -209,7 +225,7 @@ export function moduleView(status: Status | undefined, module: Module) {
 }
 
 export const pmAlerts: Record<string, string> = { normal: "正常", quota_warning: "配额预警", quota_reached: "配额已满", expired: "已到期 · 已阻断", maintenance_pending: "策略待应用" }
-export const gib = (bytes: number) => (bytes / 1073741824).toFixed(3)
+export const gb = (bytes: number) => (bytes / 1e9).toFixed(3)
 
 export type PmTrafficHour = [number, number, number]
 export type PmTrafficBar = { key: string; label: string; rx: number; tx: number; state: "recorded" | "missing" | "future"; partial?: boolean }

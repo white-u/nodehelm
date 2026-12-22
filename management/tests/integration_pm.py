@@ -241,12 +241,12 @@ for line in sys.stdin:
                 assert task(controller, 'reset', {'port': port}, 4)['status'] == 'succeeded'
                 assert driver.inspect()['values'][str(port)] == {'rx': 0, 'tx': 0}
 
-                # Use a small byte limit to test the actual kernel enforcement without 1 GiB of traffic.
+                # Use a small byte limit to test the actual kernel enforcement without 1 GB of traffic.
                 current = read(controller.state)
                 live = driver.inspect()
                 saved = driver.sample(live, read(driver.checkpoint))
                 current['resources'][0]['quota_gb'] = 1
-                with patch('pm.GIB', 80):
+                with patch('pm.GB', 80):
                     driver.replace(live, saved, plan(current, dt.datetime.now(dt.timezone.utc).date()))
                     write(controller.state, current)
                     traffic(100, blocked=True)
@@ -299,7 +299,7 @@ for line in sys.stdin:
                 assert driver.inspect()['values'][str(port)] == old_usage
                 traffic(100)
 
-                with patch('pm.GIB', 80):
+                with patch('pm.GB', 80):
                     quota_rule = {**rule, 'quota_gb': 1}
                     assert task(controller, 'apply', {**quota_rule, 'expiry_date': '2000-01-01'}, 9)['status'] == 'succeeded'
                     assert task(controller, 'reset', {'port': port}, 10)['status'] == 'succeeded'
@@ -327,7 +327,7 @@ for line in sys.stdin:
                     driver.repair_missing()
                     assert driver.status(read(controller.state))[1][str(port)]['alert'] == 'quota_reached', 'a rebuild keeps a reached quota'
                     traffic(100, blocked=True)
-                with patch('pm.GIB', 20):
+                with patch('pm.GB', 20):
                     out_only = {**rule, 'quota_gb': 1, 'quota_mode': 'out_only'}
                     assert task(controller, 'apply', out_only, 12)['status'] == 'succeeded'
                     assert task(controller, 'reset', {'port': port}, 13)['status'] == 'succeeded'
@@ -354,7 +354,7 @@ for line in sys.stdin:
                 assert after['values'][str(port)]['rx'] >= before['values'][str(port)]['rx'] + 100
                 assert after['values'][str(port)]['tx'] > before['values'][str(port)]['tx']
                 assert after['quotas'][str(port)] > before['quotas'][str(port)]
-                with patch('pm.GIB', after['quotas'][str(port)] + 100):
+                with patch('pm.GB', after['quotas'][str(port)] + 100):
                     assert task(controller, 'apply', {**rule, 'quota_gb': 1}, 17)['status'] == 'succeeded'
                     traffic(100, blocked=True, ipv6=True)
                     assert driver.status(read(controller.state))[1][str(port)]['alert'] == 'quota_reached'

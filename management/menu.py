@@ -119,7 +119,7 @@ def finish(component, modules):
         raise SystemExit('有操作正在进行，请稍后再试')
     print('完成上次中断的操作…')
     if component and tool('install.py', 'recover', check=False):
-        raise SystemExit('后台不可达时运行 sudo python3 /opt/node-manager/install.py recover --offline')
+        raise SystemExit('后台不可达时运行 python3 /opt/node-manager/install.py recover --offline')
     if modules:
         result = subprocess.run((sys.executable, '-B', str(CODE / 'agent.py'), 'recover'),
                                 capture_output=True, text=True, env=ENV, check=False)
@@ -186,7 +186,7 @@ def main(argv):
     # Headings must come before the output of the tools they introduce.
     sys.stdout.reconfigure(line_buffering=True)
     if os.geteuid() != 0:
-        raise SystemExit('请以 root 运行：sudo nodehelm')
+        raise SystemExit('请以 root 运行 nodehelm')
     os.umask(0o077)
     if len(argv) > 1 or (argv and argv[0] not in ACTIONS):
         raise SystemExit(USAGE)

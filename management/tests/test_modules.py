@@ -53,6 +53,40 @@ class TemplateRefreshTests(unittest.TestCase):
                 driver.refresh(state)
                 command.assert_not_called()
 
+    def test_saving_a_name_restarts_only_a_stopped_instance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            driver = self.driver(pathlib.Path(directory), {1: 'old 1\n'})
+            driver.service = lambda item: 'unit 1\n'
+            driver.enabled = lambda port: True
+            driver.unit_matches = lambda *args: True
+            driver.unit_metadata = lambda ports: {1: {}}
+            before, after = ({'resources': [{'port': 1, 'name': name}]} for name in ('old', 'new'))
+            for running in (True, False):
+                driver.running = lambda port: running
+                with patch('core_driver.command') as command:
+                    driver.apply('apply', before, after, {'port': 1})
+                restart = ('systemctl', 'restart', driver.unit(1))
+                self.assertEqual(restart in [call.args for call in command.call_args_list], not running)
+
+    def test_a_new_port_that_fails_leaves_the_old_one_running(self):
+        with tempfile.TemporaryDirectory() as directory:
+            driver = self.driver(pathlib.Path(directory), {1: 'old 1\n', 2: 'old 2\n'})
+            for path in driver.files(2): path.unlink()
+            driver.service = lambda item: f"unit {item['port']}\n"
+            driver.running = driver.enabled = lambda port: port == 1
+            driver.unit_matches = lambda *args: True
+            driver.unit_metadata = lambda ports: {port: {} for port in ports}
+            driver.require_platform = Mock()
+            driver.verify_listener = Mock(side_effect=Rejected('not listening'))
+            before, after = ({'resources': [{'port': port}]} for port in (1, 2))
+            payload = {'port': 1, 'new_port': 2}
+            with patch('core_driver.command') as command, patch('core_driver.occupied', return_value=False):
+                backup = driver.prepare('apply', before, after, payload)
+                with self.assertRaises(Rejected): driver.apply('apply', before, after, payload)
+                driver.restore(backup)
+            self.assertFalse(any(driver.unit(1) in call.args for call in command.call_args_list))
+            self.assertEqual([path.exists() for port in (1, 2) for path in driver.files(port)], [True, True, False, False])
+
     def test_a_config_the_core_refuses_changes_nothing(self):
         with tempfile.TemporaryDirectory() as directory:
             driver = self.driver(pathlib.Path(directory), {1: 'new 1\n'})
@@ -115,6 +149,20 @@ class ModuleTests(unittest.TestCase):
             task={'expires':time.time()+60,'request':{'id':'d'*32,'module':'fw','action':'apply','revision':b.snapshot()['revision'],'payload':{'name':'FW','port':12345,'target_host':'192.0.2.1','target_port':23456}}}
             self.assertEqual(execute_module_task({'snell':a,'fw':b},task)['status'],'rejected')
             self.assertEqual(b.driver.calls,0)
+    def test_port_change_respects_other_modules_and_traffic_rules(self):
+        from agent import execute_module_task
+        from storage import write
+        import time
+        with tempfile.TemporaryDirectory() as root:
+            c={name:Controller(pathlib.Path(root)/name,FakeDriver(),SPECS[name]) for name in ('snell','fw','pm')}
+            item={'name':'FW','port':12345,'target_host':'192.0.2.1','target_port':23456}
+            write(c['fw'].state,{'installed':True,'resources':[item]})
+            write(c['snell'].state,{'installed':True,'resources':[{'name':'Snell','port':12346,'host':'example.com','public_port':12346,'psk':'x'*32,'mode':'default'}]})
+            def move(ident,port): return execute_module_task(c,{'expires':time.time()+60,'request':{'id':ident*32,'module':'fw','action':'apply','intent':'update','revision':c['fw'].snapshot()['revision'],'payload':{**item,'new_port':port}}})
+            self.assertEqual(move('a',12346)['code'],'port_in_use')
+            write(c['pm'].state,{'installed':True,'resources':[{'port':12345}]})
+            self.assertEqual(move('b',12347)['code'],'pm_dependency')
+            self.assertEqual(c['fw'].driver.calls,0)
     def test_fixed_inputs_and_defaults(self):
         base={'id':'a'*32,'revision':'b'*64,'action':'apply','module':'fw','payload':{'name':'转发','port':12345,'target_host':'192.0.2.1'}}
         self.assertEqual(request(base)['payload']['target_port'],12345)

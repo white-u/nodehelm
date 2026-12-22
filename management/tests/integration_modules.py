@@ -73,8 +73,8 @@ def main():
         driver.unit=lambda port,m=module:f'node-manager-acceptance-{tag}-{m}-{port}.service'
         drivers.append(driver)
         return Controller(directory,driver,SPECS[module]),driver
-    def execute(c,action,payload=None,expected='succeeded'):
-        req=dict(id=uuid.uuid4().hex,action=action,payload=payload or {},revision=c.snapshot()['revision'])
+    def execute(c,action,payload=None,expected='succeeded',**extra):
+        req=dict(id=uuid.uuid4().hex,action=action,payload=payload or {},revision=c.snapshot()['revision'],**extra)
         if c.module!='snell':req['module']=c.module
         result=c.execute(req)
         if result['status']!=expected:
@@ -96,6 +96,12 @@ def main():
         execute(c,'apply',{**item,'name':'rollback'},expected='rolled_back')
         d.verify=original
         assert c.snapshot()['resources'][0]['name']=='edited' and d.running(item['port'])
+        # The port changes there and back; everything else stays, keys included.
+        moved=free_port();resources.append((d,moved))
+        for source,target in ((item['port'],moved),(moved,item['port'])):
+            execute(c,'apply',{**item,'name':'edited','port':source,'new_port':target},intent='update')
+            assert c.snapshot()['resources']==[{**updated,'port':target}]
+            assert d.running(target) and not d.running(source) and not any(p.exists() for p in d.files(source))
         return updated
     try:
         stage_snell_launcher(root)
@@ -108,7 +114,7 @@ def main():
                 probe=socket.socket();probe.bind(('0.0.0.0',port));probe.close();break
             except OSError:probe.close()
         resources.append((d,port));execute(c,'apply',dict(name='low-port',port=port,host='127.0.0.1',public_port=port,mode='default'));execute(c,'delete',{'port':port})
-        print('PASS Snell: CRUD, secret retention, rollback, low-port DynamicUser service',flush=True)
+        print('PASS Snell: CRUD, port change, secret retention, rollback, low-port DynamicUser service',flush=True)
         c,d=build('sb');execute(c,'install')
         port=free_port();item=dict(name='SS2022',port=port,host='127.0.0.1',public_port=port,protocol='ss2022',sni='',psk='')
         actual=crud(c,d,item)
@@ -121,7 +127,7 @@ def main():
         assert b'Example Domain' in result.stdout
         if udp_through_socks(mixed): print('PASS SB SS2022: real SOCKS UDP DNS exchange',flush=True)
         else: failures.append('Direct public UDP DNS unavailable; SS2022 UDP not verified')
-        print('PASS SB SS2022: real sing-box client TCP request, CRUD, secret retention, rollback',flush=True)
+        print('PASS SB SS2022: real sing-box client TCP request, CRUD, port change, secret retention, rollback',flush=True)
         p.terminate();p.wait(timeout=10);processes.remove(p)
         execute(c,'delete',{'port':port})
         # VLESS TLS: a root-only key under /home reaches the ProtectHome sandbox
@@ -167,7 +173,7 @@ def main():
             execute(c,'delete',{'port':port})
         finally:
             shutil.rmtree(certs,ignore_errors=True)
-        print('PASS SB VLESS TLS: certificate checks, root-only key via LoadCredential, real Vision client, renewal restart, CRUD, rollback',flush=True)
+        print('PASS SB VLESS TLS: certificate checks, root-only key via LoadCredential, real Vision client, renewal restart, CRUD, port change, rollback',flush=True)
         # External TLS target may be unavailable. Try the same presets as the script.
         chosen=None
         for target in ('addons.mozilla.org','www.microsoft.com','www.amazon.com','swdist.apple.com','updates.cdn-apple.com'):
@@ -199,7 +205,7 @@ def main():
                 print(logged[-1500:],flush=True)
                 raise RuntimeError('REALITY probe log line no longer matches pm.REALITY_PROBE')
             execute(c,'delete',{'port':port})
-            print('PASS SB Reality: target TLS1.3/h2, real client handshake, probe log matched by PM, CRUD, keys retained, rollback',flush=True)
+            print('PASS SB Reality: target TLS1.3/h2, real client handshake, probe log matched by PM, CRUD, port change, keys retained, rollback',flush=True)
         else:
             failures.append('External Reality target unavailable; handshake not verified')
         c,d=build('fw');execute(c,'install')
@@ -225,7 +231,7 @@ def main():
             sock.settimeout(5);sock.sendto(b'realm-udp',('127.0.0.1',port));assert sock.recv(100)==b'realm-udp'
         before=c.snapshot()['revision'];execute(c,'check',{'port':port},expected='checked');assert c.snapshot()['revision']==before
         execute(c,'delete',{'port':port})
-        print('PASS FW: actual TCP and UDP relay, CRUD, rollback',flush=True)
+        print('PASS FW: actual TCP and UDP relay, CRUD, port change, rollback',flush=True)
         for message in failures:print('UNVERIFIED:',message,flush=True)
     finally:
         for p in processes:

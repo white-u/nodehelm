@@ -2,7 +2,7 @@
 
 [文档索引](INDEX.md) · [发布页](https://github.com/white-u/nodehelm/releases)
 
-按版本列出对使用者可见的变化，新版本在上。升级方法：后台运行 `sudo nodehelm-hub update`，节点运行 `sudo nodehelm upgrade`；先升级后台，再升级节点。
+按版本列出对使用者可见的变化，新版本在上。升级方法：后台运行 `nodehelm-hub update`，节点运行 `nodehelm upgrade`；先升级后台，再升级节点。
 
 ## 1.1.41（2026-12-14）
 

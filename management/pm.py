@@ -78,11 +78,11 @@ BLOCK_LOOPBACK_EXPR = [
 ]
 # The source of a connection that failed REALITY authentication, in sing-box's log.
 REALITY_PROBE = re.compile(r'process connection from \[?([0-9A-Fa-f:.]+?)\]?:\d+: .*REALITY: processed invalid connection')
-GIB = 1073741824
+GB = 1_000_000_000
 BYTES_PER_MEGABIT = 125000
 MAX_COUNTER = (1 << 63) - 1
 # The rule layout `batch` writes. A checkpoint of another layout has its rules rebuilt.
-LAYOUT = 2
+LAYOUT = 3
 # Addresses kept per port for the next minute's comparison.
 IP_SEEN = 4096
 
@@ -108,11 +108,10 @@ def ip_limit(value):
             or not 1 <= cooldown <= 525600 or not isinstance(allowed, list) or len(allowed) > 32):
         raise Rejected('IP 上限须为 1–65535，冷却 1–525600 分钟，白名单最多 32 个')
     alarm, blocked = alarm_at(value), block_at(value)
-    # Blocked addresses leave the count, which must stay over the alarm or the level
-    # would fall and rise again, alerting each time. At most IP_SEEN are ever counted.
+    # At most IP_SEEN addresses are ever counted.
     if (any(key in value and (type(value[key]) is not int or value[key] >= IP_SEEN) for key in ('alarm_ips', 'block_ips'))
-            or alarm < limit or ('block' in value and blocked <= alarm)):
-        raise Rejected(f'IP 阈值最大 {IP_SEEN - 1}，且须满足告警 ≤ 报警 < 阻断')
+            or alarm < limit or ('block' in value and blocked < alarm)):
+        raise Rejected(f'IP 阈值最大 {IP_SEEN - 1}，且须满足告警 ≤ 报警 ≤ 阻断')
     try:
         if any(not isinstance(item, str) or '%' in item for item in allowed):
             raise ValueError()
@@ -185,7 +184,7 @@ def plan(state, today):
             'suspended': False,
             'period': period_start(today, rule['reset_day']),
             'expired': bool(rule['expiry_date'] and today.isoformat() > rule['expiry_date']),
-            'quota_bytes': rule['quota_gb'] * GIB,
+            'quota_bytes': rule['quota_gb'] * GB,
             'mode': rule['quota_mode'],
             'rate': rule['egress_mbps'] * BYTES_PER_MEGABIT,
         } for rule in state['resources']
@@ -236,14 +235,16 @@ def whitelist_networks(items):
     return tuple(ipaddress.ip_network(item, strict=False) for item in items)
 
 
-def watch(rules, output, previous, now, excluded=None, legacy_match=None):
+def watch(rules, output, previous, now, excluded=None, legacy_match=None, blocked=()):
     """Online addresses of every rule's port. An address counts only once seen
     in two consecutive minutes, so a port scan or a single short visit does not;
     `excluded` (blocked, or failed authentication) does not count at all.
     A rule with an IP limit adds the original PM's check: level 1 over the
     limit, 2 over `alarm_at`; an alert on a rise or after the cooldown, a silent
     reset at or under the limit. With `block`, the addresses past `block_at` that
-    came online last are returned in `block`, the earliest keep their place."""
+    came online last are returned in `block`, the earliest keep their place.
+    Those leave the count, so a port in `blocked` that is still full keeps its
+    level: with equal thresholds it would otherwise alert at every newcomer."""
     current = peers(output, {str(rule['port']) for rule in rules})
     result = {}
     for rule in rules:
@@ -261,6 +262,8 @@ def watch(rules, output, previous, now, excluded=None, legacy_match=None):
         online = [ip for ip in seen if ip in before]
         count = len(online)
         level = 0 if not limit else 2 if count > alarm_at(limit) else 1 if count > limit['max_ips'] else 0
+        if limit and limit.get('block') and port in blocked and count >= block_at(limit):
+            level = max(level, old.get('level', 0))
         entry = {'seen': seen, 'count': count, 'level': level, 'ips': online[:15],
                  'seq': old.get('seq', 0), 'last': old.get('last', 0) if level else 0}
         if limit:
@@ -440,11 +443,13 @@ def batch(owner, generation, old, new, values, reset_ports, exists, quotas=(), t
         if new_quota and not keep_quota:
             used = min(new_quota, max(counted(value, current['mode']), dict(quotas).get(port, 0)))
             lines.append(f'add quota {table} quota_{port} {{ over {new_quota} bytes used {used} bytes; }}')
-        for chain, iface, direction, field, counter in (
-            ('input', 'iifname', 'original', 'dport', 'rx'),
-            ('output', 'oifname', 'reply', 'sport', 'tx'),
+        # By port alone: conntrack may take a connection older than the rules for
+        # the opposite direction and leave all of it unmetered.
+        for chain, iface, field, counter in (
+            ('input', 'iifname', 'dport', 'rx'),
+            ('output', 'oifname', 'sport', 'tx'),
         ):
-            match = f'{iface} != "lo" ct direction {direction} meta l4proto {{ tcp, udp }} th {field} {port}'
+            match = f'{iface} != "lo" meta l4proto {{ tcp, udp }} th {field} {port}'
             # Every drop comes first: what is dropped uses no quota and is not metered.
             if current['expired']:
                 lines.append(f'add rule {table} {chain} {match} drop')
@@ -1191,9 +1196,9 @@ class Driver:
                 writer = locks.enter_context((self.root / 'write.lock').open('a'))
                 fcntl.flock(writer, fcntl.LOCK_EX)
             if (self.root.parent / 'component-recovery.json').exists():
-                raise Rejected('有未完成的组件升级，再运行 sudo nodehelm 完成')
+                raise Rejected('有未完成的组件升级，再运行 nodehelm 完成')
             if (self.root / 'recovery.json').exists():
-                raise Rejected('PM 有未完成的操作，再运行 sudo nodehelm 完成')
+                raise Rejected('PM 有未完成的操作，再运行 nodehelm 完成')
             yield
 
     def disable_empty(self):
@@ -1231,7 +1236,7 @@ class Driver:
             if read(self.root.parent / 'component-recovery.json', {}).get('phase') == 'switching':
                 raise Rejected('组件文件正在切换，暂停 PM 维护直至升级恢复')
             if (self.root / 'recovery.json').exists():
-                print('PM 等待恢复，请运行 sudo nodehelm', file=sys.stderr)
+                print('PM 等待恢复，请运行 nodehelm', file=sys.stderr)
                 return
             state = read(self.root / 'state.json')
             if state and state['installed']:
@@ -1363,7 +1368,7 @@ class Driver:
                 return database is not None and database.province(ip) in legacy
 
             match = legacy_match if databases else None
-            ports = watch(rules, output, previous, now, excluded, match)
+            ports = watch(rules, output, previous, now, excluded, match, {port for _, port in current or ()})
             drop = {(ip, port) for ip, port in current or ()
                     if port not in blocking or whitelisted(ip, blocking[port], match)}
             # Only enrich the display sample, never the counting or block decisions.
@@ -1406,7 +1411,7 @@ class PMController(Controller):
             except (OSError, ValueError, subprocess.TimeoutExpired) as error:
                 write(self.root / 'last-error.json', {'id': journal['id'], 'stage': 'commit', 'reason': str(error)})
                 return {'id': journal['id'], 'status': 'recovery_failed',
-                        'message': 'PM 端口 IP 状态待清理，请在 VPS 运行 sudo nodehelm'}
+                        'message': 'PM 端口 IP 状态待清理，请在 VPS 运行 nodehelm'}
         if after['installed'] and not after.get('access_provinces') and 'access_before' in backup:
             # Keep the boot dependencies until a disable is durable. A reboot
             # during a prepared operation can still restore the previous ACL.
@@ -1416,7 +1421,7 @@ class PMController(Controller):
             except (OSError, ValueError, subprocess.TimeoutExpired) as error:
                 write(self.root / 'last-error.json', {'id': journal['id'], 'stage': 'commit', 'reason': str(error)})
                 return {'id': journal['id'], 'status': 'recovery_failed',
-                        'message': '访问限制已关闭，启动依赖清理待恢复，请在 VPS 运行 sudo nodehelm'}
+                        'message': '访问限制已关闭，启动依赖清理待恢复，请在 VPS 运行 nodehelm'}
         return super()._commit(journal, receipt, message)
 
     def snapshot(self):

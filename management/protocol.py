@@ -60,6 +60,14 @@ def rotation(value, psk):
         raise Rejected('更换密钥参数无效')
     return {'rotate': True}
 
+def relocation(value):
+    """A new listen port for the instance on `port`, which stays its identity until then."""
+    if 'new_port' not in value:
+        return {}
+    if port(value['new_port']) == value['port']:
+        raise Rejected('新监听端口与原端口相同')
+    return {'new_port': value['new_port']}
+
 def port(value, message='监听端口须为 1–65535'):
     if type(value) is not int or not 1 <= value <= 65535:
         raise Rejected(message)
@@ -92,6 +100,8 @@ def request(value, specs):
         value = {**value, 'payload': module.resource(value['payload'])}
         if value['payload'].get('rotate') and value.get('intent') != 'update':
             raise Rejected('更换密钥参数无效')
+        if 'new_port' in value['payload'] and value.get('intent') != 'update':
+            raise Rejected('修改监听端口参数无效')
     elif action == 'configure':
         if action not in module.actions or module.configure is None:
             raise Rejected('此模块不支持节点级配置')

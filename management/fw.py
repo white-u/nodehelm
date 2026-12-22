@@ -5,12 +5,12 @@ import socket
 import time
 from controller import Controller
 from core_driver import CoreDriver, command
-from protocol import Rejected, Spec, address, fields, name, port
+from protocol import Rejected, Spec, address, fields, name, port, relocation
 from storage import private_directory
 
 
 def resource(value):
-    fields(value, {'port', 'name', 'target_host', 'target_port'})
+    fields(value, {'port', 'name', 'target_host', 'target_port', 'new_port'})
     listen = port(value.get('port'))
     label = name(value.get('name', ''))
     try:
@@ -28,7 +28,7 @@ def resource(value):
     else:
         check_address(ip)
     target_port = port(value.get('target_port', listen), '目标端口须为 1–65535')
-    return dict(port=listen, name=label, target_host=target, target_port=target_port)
+    return dict(port=listen, name=label, target_host=target, target_port=target_port, **relocation(value))
 
 
 def check_address(ip):
@@ -111,7 +111,7 @@ WantedBy=multi-user.target
     def prepare(self, action, before, after, payload):
         backup = super().prepare(action, before, after, payload)
         if action == 'apply':
-            item = next(r for r in after['resources'] if r['port'] == payload['port'])
+            item = next(r for r in after['resources'] if r['port'] == payload.get('new_port', payload['port']))
             checked_targets(item)
         return backup
 

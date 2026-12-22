@@ -703,7 +703,13 @@ class CoreDriver:
             raise Rejected('当前架构不支持所选核心安装')
     def prepare(self, action, before, after, payload):
         self.require_platform()
-        port = payload['port']
+        backup = self.resource_backup(before, payload['port'])
+        if 'new_port' in payload:
+            backup['new_port'] = payload['new_port']
+            backup['new'] = self.resource_backup(before, payload['new_port'])
+        return backup
+
+    def resource_backup(self, before, port):
         owned = any(r['port'] == port for r in before['resources'])
         paths = self.files(port)
         if not self.unit_matches(port, self.unit_metadata([port])[port], owned):
@@ -728,37 +734,48 @@ class CoreDriver:
 
     def apply(self, action, before, after, payload):
         port = payload['port']
-        config, unit = self.files(port)
         if action == 'delete':
-            command('systemctl', 'stop', self.unit(port))
-            command('systemctl', 'disable', self.unit(port))
-            for p in (config, unit):
-                p.unlink()
-                sync(p.parent)
-            command('systemctl', 'daemon-reload')
-        else:
-            item = next(r for r in after['resources'] if r['port'] == port)
-            atomic(config, self.config(item).encode())
-            atomic(unit, self.service(item).encode(), 0o644)
-            command('systemctl', 'daemon-reload')
-            if not self.unit_matches(port, self.unit_metadata([port])[port], True):
-                raise Rejected('系统加载了同名服务或额外配置，拒绝启动', 'config_changed')
-            command('systemctl', 'enable', self.unit(port))
-            command('systemctl', 'restart', self.unit(port))
+            self.remove_instance(port)
+            return
+        target = payload.get('new_port', port)
+        item = next(r for r in after['resources'] if r['port'] == target)
+        config, unit = self.files(target)
+        files = [self.config(item), self.service(item)]
+        # A name or client address is not in either file: connections stay up.
+        # A stopped instance still starts when saved.
+        if (any(r['port'] == target for r in before['resources']) and files == [config.read_text(), unit.read_text()]
+                and self.running(target) and self.enabled(target)):
+            return
+        atomic(config, files[0].encode())
+        atomic(unit, files[1].encode(), 0o644)
+        command('systemctl', 'daemon-reload')
+        if not self.unit_matches(target, self.unit_metadata([target])[target], True):
+            raise Rejected('系统加载了同名服务或额外配置，拒绝启动', 'config_changed')
+        command('systemctl', 'enable', self.unit(target))
+        command('systemctl', 'restart', self.unit(target))
+        if target != port:
+            # The old port serves until the new one is known to listen.
+            self.verify_listener(target)
+            self.remove_instance(port)
+
+    def remove_instance(self, port):
+        command('systemctl', 'stop', self.unit(port))
+        command('systemctl', 'disable', self.unit(port))
+        for p in self.files(port):
+            p.unlink()
+            sync(p.parent)
+        command('systemctl', 'daemon-reload')
 
     def verify(self, state, payload):
         if not self.consistent(state):
             raise Rejected('实际配置与已确认配置不一致', 'config_changed')
-        port = payload.get('port')
-        if port is None:
-            return
-        if not any(r['port'] == port for r in state['resources']):
-            if (any(path.exists() or path.is_symlink() for path in self.files(port))
+        for port in (payload[key] for key in ('port', 'new_port') if key in payload):
+            if any(r['port'] == port for r in state['resources']):
+                self.verify_listener(port)
+            elif (any(path.exists() or path.is_symlink() for path in self.files(port))
                     or not self.unit_matches(port, self.unit_metadata([port])[port], False)
                     or self.running(port)):
                 raise Rejected('删除后仍存在配置或服务')
-            return
-        self.verify_listener(port)
 
     def verify_listener(self, port):
         time.sleep(0.1)
@@ -767,12 +784,15 @@ class CoreDriver:
         wait_listening(port)
 
     def restore(self, backup):
-        if backup['kind'] == 'install':
-            self.binary.unlink(missing_ok=True)
-            sync(self.binary.parent)
-            return
         port = backup['port']
+        if 'new' in backup:
+            self.restore(backup['new'])
         info = self.unit_metadata([port])[port]
+        if ('new' in backup and self.unit_matches(port, info, True)
+                and [p.read_text() if p.exists() else None for p in self.files(port)] == backup['files']
+                and self.running(port) == backup['running'] and self.enabled(port) == backup['enabled']):
+            # The new port failed before the old one was touched.
+            return
         if not (self.unit_matches(port, info, True) or self.unit_matches(port, info, False)):
             raise Rejected('检测到同名服务或额外配置，无法安全恢复', 'config_changed')
         command('systemctl', 'stop', self.unit(port), check=False)

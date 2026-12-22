@@ -349,9 +349,9 @@ export function Data() {
 }
 
 // Hub and agent are published from different accounts; the hub entry matches HUB_REPO in main.rs.
-const hubUpdate = 'curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm.sh | sudo sh'
+const hubUpdate = 'curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm.sh | sh'
 const updateDocs = "https://github.com/white-u/nodehelm/blob/main/DEPLOY.md#6-更新与回退"
-const componentUpgrade = "sudo python3 /opt/node-manager/install.py upgrade"
+const componentUpgrade = "nodehelm upgrade"
 const releaseUrl = (repo: string, version: string) => `https://github.com/${repo}/releases/tag/v${version}`
 
 /** `v1.2.0 → v1.3.0` when something is published, the running version alone otherwise. */
@@ -464,7 +464,7 @@ export function Update({ versions, reload, nodes, site, refusal }: {
         {outdated.length > 0 && versions.agent_latest && (
           <>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              agent 随后台发布，从本后台下载。以 root 在每台机器上执行一次，不含凭证，沿用机器上已有的设置，不会新建节点；已接入服务管理的节点也可运行 sudo nodehelm upgrade。
+              agent 随后台发布，从本后台下载。以 root 在每台机器上执行一次，不含凭证，沿用机器上已有的设置，不会新建节点；已接入服务管理的节点也可运行 nodehelm upgrade。
             </p>
             {upgrade ? (
               <>
@@ -557,7 +557,7 @@ function Components({ nodes }: { nodes: Node[] }) {
       {outdated.length > 0 && (
         <>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            以 root 在下列节点上执行，从本后台下载并校验组件，失败自动回退；业务实例只在配置变化时重启。已有 nodehelm 命令的节点也可运行 sudo nodehelm upgrade，同时升级监控 Agent。
+            以 root 在下列节点上执行，同时升级管理组件和监控 Agent，组件升级失败自动回退。没有该命令的旧节点执行 python3 /opt/node-manager/install.py upgrade。
           </p>
           <Command>{componentUpgrade}</Command>
           <div>

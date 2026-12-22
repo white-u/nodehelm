@@ -501,7 +501,7 @@ try {
   // A development hub carries no agent, and says so instead of offering a command that would fail.
   await page.getByText('此后台构建不含 agent',{exact:true}).waitFor()
   await page.getByRole('heading',{name:'管理组件',exact:true}).waitFor();await page.getByText('1 台待升级',{exact:true}).waitFor();await page.locator('[title="管理组件未连接"]').waitFor()
-  await page.getByText('sudo python3 /opt/node-manager/install.py upgrade',{exact:true}).waitFor();await page.getByText(nodes[0].name,{exact:true}).waitFor()
+  await page.getByText('nodehelm upgrade',{exact:true}).waitFor();await page.getByText(nodes[0].name,{exact:true}).waitFor()
   await page.unroute('**/api/management',managementRoute)
   await section('服务管理','/admin/manage');await page.getByRole('heading',{name:'节点服务管理',exact:true}).waitFor()
   await page.getByTestId(`node-card-${nodes[0].id}`).waitFor()
