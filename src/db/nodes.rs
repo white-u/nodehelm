@@ -20,6 +20,9 @@ pub struct Node {
     pub billing_cycle: String,
     #[serde(default)]
     pub expires_at: Option<String>,
+    /// The day of the month renewals aim for; 0 is `expires_at`'s own.
+    #[serde(skip)]
+    pub expiry_day: u32,
     #[serde(default)]
     pub remark: String,
     /// Set in the panel for visitors to read, beside `remark`, which they never
@@ -261,6 +264,7 @@ impl Db {
                                  price=COALESCE(?4,price), currency=COALESCE(?5,currency),
                                  billing_cycle=COALESCE(?6,billing_cycle),
                                  expires_at=CASE WHEN ?7 THEN ?8 ELSE expires_at END,
+                                 expiry_day=CASE WHEN ?7 AND expires_at IS NOT ?8 THEN 0 ELSE expiry_day END,
                                  remark=COALESCE(?9,remark), traffic_limit=COALESCE(?10,traffic_limit),
                                  traffic_mode=COALESCE(?11,traffic_mode),
                                  traffic_reset_day=COALESCE(?12,traffic_reset_day),
@@ -308,8 +312,10 @@ impl Db {
         Ok(true)
     }
 
-    pub fn set_expiry(&self, id: i64, date: &str) -> Result<()> {
-        self.conn().execute("UPDATE node SET expires_at=?2 WHERE id=?1", params![id, date])?;
+    /// Rolls the expiry to `date`, keeping the `day` the next renewal aims for.
+    pub fn set_expiry(&self, id: i64, date: &str, day: u32) -> Result<()> {
+        self.conn()
+            .execute("UPDATE node SET expires_at=?2, expiry_day=?3 WHERE id=?1", params![id, date, day])?;
         Ok(())
     }
 
@@ -475,7 +481,7 @@ impl Db {
 /// node row and 6% of all the hub executed with 30 nodes reporting each second.
 /// Every read of the node list -- the public page, the live push, each sweep --
 /// maps all rows.
-const NODE_COLUMNS: &str = "id, name, public, sort, price, currency, billing_cycle, expires_at, remark, \
+const NODE_COLUMNS: &str = "id, name, public, sort, price, currency, billing_cycle, expires_at, expiry_day, remark, \
      public_remark, traffic_limit, traffic_base, traffic_mode, traffic_reset_day, traffic_reset_time, billing_timezone, hostname, os, kernel, arch, virt, cpu_name, \
      cpu_cores, mem_total, swap_total, disk_total, agent_version, ip, ip_other, ipv4, ipv6, country, country_pin, \
      group_name, ipv4_pin, ipv6_pin, last_seen, notify, down_since, token";
@@ -496,6 +502,7 @@ fn row_to_node(r: &rusqlite::Row<'_>) -> Node {
         currency: s(),
         billing_cycle: s(),
         expires_at: r.get::<_, Option<String>>(col()).unwrap_or(None),
+        expiry_day: n() as u32,
         remark: s(),
         public_remark: s(),
         traffic_limit: n(),

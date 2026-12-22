@@ -48,7 +48,7 @@ use axum::http::{header, Extensions, HeaderMap, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::Router;
-use chrono::{DateTime, Months, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Months, NaiveDate, Utc};
 use tokio::signal::unix::{signal, SignalKind};
 use tower_http::compression::Predicate;
 use tracing::{info, warn};
@@ -791,12 +791,14 @@ fn cycle_name(months: u32) -> String {
 }
 
 /// A node still reporting past its expiry date has been renewed, so the date is
-/// rolled forward by whole cycles until it lies in the future.
-fn renewed(expires: NaiveDate, cycle: &str, today: NaiveDate) -> Option<NaiveDate> {
+/// rolled forward by whole cycles until it lies in the future. It lands on `day`
+/// of the month, or the month's last where that is shorter.
+fn renewed(expires: NaiveDate, day: u32, cycle: &str, today: NaiveDate) -> Option<NaiveDate> {
     let months = Months::new(cycle_months(cycle)?);
     let mut next = expires;
     while next < today {
         next = next.checked_add_months(months)?;
+        next = (next.day()..=day).rev().find_map(|d| next.with_day(d)).unwrap_or(next);
     }
     (next != expires).then_some(next)
 }
@@ -818,8 +820,9 @@ fn renew_online_nodes(app: &App) -> Result<()> {
             continue;
         };
         let today = zone::Zone::billing(&node.billing_timezone, &hub).date(now);
-        let Some(next) = renewed(expires, &node.billing_cycle, today) else { continue };
-        app.db.set_expiry(node.id, &next.to_string())?;
+        let day = expires.day().max(node.expiry_day);
+        let Some(next) = renewed(expires, day, &node.billing_cycle, today) else { continue };
+        app.db.set_expiry(node.id, &next.to_string(), day)?;
         info!("node {} is still up past {expires}, expiry rolled to {next}", node.name);
         rolled.push((node.name.as_str(), format!("{expires} → {next}")));
     }
@@ -1067,14 +1070,48 @@ mod tests {
     fn an_expired_node_that_is_still_up_rolls_forward_whole_cycles() {
         let d = |s: &str| s.parse::<NaiveDate>().unwrap();
         // One day past a monthly expiry: the next month, clamped to its end.
-        assert_eq!(renewed(d("2026-01-31"), "monthly", d("2026-02-01")), Some(d("2026-02-28")));
+        assert_eq!(renewed(d("2026-01-31"), 31, "monthly", d("2026-02-01")), Some(d("2026-02-28")));
+        // Renewed from that clamped date, it returns to the 31st, or the 30th.
+        assert_eq!(renewed(d("2026-02-28"), 31, "monthly", d("2026-03-01")), Some(d("2026-03-31")));
+        assert_eq!(renewed(d("2026-03-31"), 31, "monthly", d("2026-04-01")), Some(d("2026-04-30")));
         // Years overdue: cycles are added until the date is in the future.
-        assert_eq!(renewed(d("2024-03-10"), "yearly", d("2026-08-28")), Some(d("2027-03-10")));
+        assert_eq!(renewed(d("2024-03-10"), 10, "yearly", d("2026-08-28")), Some(d("2027-03-10")));
         // A length without a name rolls the same way.
-        assert_eq!(renewed(d("2026-03-10"), "60m", d("2026-08-28")), Some(d("2031-03-10")));
+        assert_eq!(renewed(d("2026-03-10"), 10, "60m", d("2026-08-28")), Some(d("2031-03-10")));
         // Not yet due, and one-off billing: both left unchanged.
-        assert_eq!(renewed(d("2026-09-01"), "monthly", d("2026-08-28")), None);
-        assert_eq!(renewed(d("2020-01-01"), "once", d("2026-08-28")), None);
+        assert_eq!(renewed(d("2026-09-01"), 1, "monthly", d("2026-08-28")), None);
+        assert_eq!(renewed(d("2020-01-01"), 1, "once", d("2026-08-28")), None);
+    }
+
+    #[test]
+    fn a_month_end_expiry_returns_to_its_day_after_a_shorter_month() {
+        let app = app("");
+        let id = app
+            .db
+            .create_node(
+                &db::Node { name: "up".into(), billing_cycle: "monthly".into(), ..Default::default() },
+                "up",
+            )
+            .unwrap();
+        let node = || app.db.node(id).unwrap().unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        app.agents.write().unwrap().insert(id, Agent::new(1, tx));
+        // Set by hand long ago: renewed past any number of shorter months, the
+        // date is the 31st or its own month's last day.
+        let set = |date: &str| {
+            let patch = db::NodePatch { expires_at: Some(Some(date.into())), ..Default::default() };
+            app.db.update_node(id, &patch).unwrap();
+        };
+        set("2025-01-31");
+        renew_online_nodes(&app).unwrap();
+        let rolled = node().expires_at.unwrap();
+        let date: NaiveDate = rolled.parse().unwrap();
+        assert!(date.day() == 31 || date.succ_opt().unwrap().day() == 1, "{rolled}");
+        assert_eq!(node().expiry_day, 31, "remembered for the next renewal");
+        set(&rolled);
+        assert_eq!(node().expiry_day, 31, "saving the same date changes nothing");
+        set("2025-02-28");
+        assert_eq!(node().expiry_day, 0, "a date set by hand starts over");
     }
 
     /// Only a node still reporting has evidently been paid for; one that is down
@@ -1092,7 +1129,7 @@ mod tests {
                     name,
                 )
                 .unwrap();
-            app.db.set_expiry(id, &yesterday).unwrap();
+            app.db.set_expiry(id, &yesterday, 0).unwrap();
             ids.push(id);
         }
         let (tx, _rx) = tokio::sync::mpsc::channel(1);

@@ -197,6 +197,9 @@ fn migrate_to_15(conn: &Connection) -> Result<()> {
 ///
 /// Restoring a backup also arrives here: the copy carries its own version and
 /// requires the same migrations a restart would have run.
+fn migrate_to_16(conn: &Connection) -> Result<()> {
+    add_column(conn, "node", "expiry_day INTEGER NOT NULL DEFAULT 0")
+}
 pub(super) fn migrate(conn: &Connection, from: i64) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     if from < 1 {
@@ -243,6 +246,9 @@ pub(super) fn migrate(conn: &Connection, from: i64) -> Result<()> {
     }
     if from < 15 {
         migrate_to_15(&tx)?;
+    }
+    if from < 16 {
+        migrate_to_16(&tx)?;
     }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;

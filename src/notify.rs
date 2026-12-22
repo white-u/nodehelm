@@ -809,6 +809,10 @@ fn sweep_at(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<N
                     *told = true;
                     lost.push((node.name.as_str(), "监控在线，但管理组件已停止上报".to_owned()));
                 }
+            // An outage is not the component's silence: the monitoring agent can
+            // be back moments before it, and needs a full grace period to count.
+            } else if watch.silent.get(&node.id).is_some_and(|(_, told)| !told) {
+                watch.silent.remove(&node.id);
             }
         }
         notes.extend(batch("management", "🟠", "管理组件离线", lost));
@@ -972,6 +976,51 @@ mod tests {
         assert!(!management_delivered(&app), "switched off");
         report();
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn an_outage_does_not_count_towards_a_silent_component() {
+        let app = app();
+        with_channel(&app);
+        let id = node(&app, "a", true, 1_000);
+        app.db.set("notify_grace", "3").unwrap();
+        let seen = |at: i64| {
+            app.db
+                .conn()
+                .execute(
+                    "INSERT INTO managed_node(node,credential,last_seen) VALUES(?1,'x',?2)
+                     ON CONFLICT(node) DO UPDATE SET last_seen=?2",
+                    rusqlite::params![id, at],
+                )
+                .unwrap();
+        };
+        let disconnect = || app.agents.write().unwrap().remove(&id);
+        let events = |watch: &mut Watch, now: i64| -> Vec<String> {
+            sweep(&app, watch, now)
+                .unwrap()
+                .into_iter()
+                .filter(|n| n.event == "management")
+                .map(|n| n.title)
+                .collect()
+        };
+        let mut watch = Watch::default();
+        // Power lost: the component is silent at once, the dead session is
+        // dropped only later.
+        seen(1_000);
+        connect(&app, id);
+        assert!(events(&mut watch, 1_060).is_empty());
+        disconnect();
+        assert!(events(&mut watch, 1_120).is_empty());
+        // Back after ten minutes, the monitoring agent ahead of the component.
+        connect(&app, id);
+        assert!(events(&mut watch, 1_720).is_empty(), "the outage is not the component's silence");
+        assert_eq!(events(&mut watch, 1_900).len(), 1, "still silent a grace period later");
+        // Announced, so an outage in between does not swallow its recovery.
+        disconnect();
+        assert!(events(&mut watch, 1_930).is_empty());
+        connect(&app, id);
+        seen(1_960);
+        assert_eq!(events(&mut watch, 1_960).len(), 1);
     }
 
     #[test]
@@ -1431,7 +1480,7 @@ mod tests {
             [("later", "2026-09-30"), ("soon", "2026-09-20"), ("today", "2026-09-15"), ("gone", "2026-09-14")]
         {
             let id = node(&app, name, false, 0);
-            app.db.set_expiry(id, date).unwrap();
+            app.db.set_expiry(id, date, 0).unwrap();
         }
         assert!(expiry_digest(&app, at(9)).unwrap().is_none(), "no channel, and the day is not spent");
         with_channel(&app);

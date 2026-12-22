@@ -93,6 +93,10 @@ CREATE TABLE IF NOT EXISTS node (
   currency      TEXT    NOT NULL DEFAULT 'USD',
   billing_cycle TEXT    NOT NULL DEFAULT 'monthly',
   expires_at    TEXT,
+  -- The day of the month automatic renewal aims for, so an expiry on the 31st
+  -- returns to it after a shorter month. 0 until a renewal, and again once the
+  -- date is set by hand: the date's own day then.
+  expiry_day    INTEGER NOT NULL DEFAULT 0,
   remark        TEXT    NOT NULL DEFAULT '',
   traffic_limit INTEGER NOT NULL DEFAULT 0,
   traffic_mode  TEXT    NOT NULL DEFAULT 'sum',
@@ -260,7 +264,7 @@ CREATE TABLE IF NOT EXISTS session (
 /// cannot: `open` runs `SCHEMA` before migrating, and on an older file the
 /// column is not there yet. `an_upgraded_release_matches_a_fresh_database`
 /// holds every migration to these rules, starting from v1.0.0's schema.
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 
 /// The longest the reports' writes wait for their commit; see `Db::batched`.
 pub const BATCH: std::time::Duration = std::time::Duration::from_secs(1);

@@ -469,17 +469,11 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
         {
             Some(format!("历史保留天数要在 1 到 {} 之间", db::MAX_RETENTION_DAYS))
         }
-        // The hub fetches this URL itself, so it must be one: a scheme it cannot
-        // speak turns every agent download into a 502 that says nothing about the
-        // setting responsible.
-        //
-        // https only. What returns from this host is the agent binary, which
-        // `install.sh` writes to /opt/monitor and starts on every node provisioned
-        // here; over http:// anyone on the path between the hub and the mirror
-        // chooses that binary, while the node still sees a valid TLS connection to
-        // the hub.
+        // https only. What returns from this host is a theme archive, served on
+        // the panel's own origin and carrying no signature: over http:// anyone on
+        // the path between the hub and the mirror could replace it.
         "github_proxy" if !(value.is_empty() || value.starts_with("https://")) => {
-            Some("GitHub 代理必须以 https:// 开头：agent 程序经它下载，再安装到每个节点".into())
+            Some("GitHub 代理必须以 https:// 开头：主题包经它下载，没有签名校验".into())
         }
         "favicon" | "touch_icon" if !value.is_empty() => {
             crate::frontend::site_icon(value).err().map(Into::into)

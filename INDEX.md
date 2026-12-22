@@ -34,6 +34,7 @@
 
 | 任务 | 定位 |
 | --- | --- |
+| 改动一处时还要同步哪些模块 | [跨模块联动](AGENTS.md#跨模块联动) |
 | 登录、监控、数据库与分时流量 | [后端功能定位](src/AGENTS.md#按功能定位) |
 | 下载监控 Agent、手动提供二进制 | [监控 Agent 下载](DEPLOY.md#监控-agent-下载) |
 | 路由监控（TCP traceroute、线路评级与变化通知） | [route/](src/route/mod.rs)、[agent route.rs](agent/src/route.rs)、[Routes.tsx](web-theme/src/components/Routes.tsx) |

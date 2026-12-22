@@ -1,9 +1,11 @@
+import ast
 import base64
 from contextlib import ExitStack
 import errno
 import hashlib
 import json
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -448,3 +450,75 @@ class ModuleListTests(unittest.TestCase):
         expected = {name: module.Driver.binary_name
                     for name, module in modules.MODULES.items() if issubclass(module.Driver, CoreDriver)}
         self.assertEqual(install.CORES, expected)
+
+class SharedListTests(unittest.TestCase):
+    """Lists kept by the component, the hub, the pages and the docs, where an
+    entry missing on one side raises no error of its own."""
+    root = pathlib.Path(__file__).resolve().parents[2]
+
+    def text(self, path):
+        return (self.root / path).read_text()
+
+    def test_hub_explains_every_refusal_code(self):
+        sent = set()
+        for path in (self.root / 'management').glob('*.py'):
+            for call in ast.walk(ast.parse(path.read_text())):
+                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+                    continue
+                at = {'Rejected': 1, 'reject_module': 2}.get(call.func.id)
+                # A literal, or a choice of two; anything else passes on a code sent elsewhere.
+                code = call.args[at] if at is not None and len(call.args) > at else None
+                for part in (code.body, code.orelse) if isinstance(code, ast.IfExp) else (code,):
+                    if isinstance(part, ast.Constant):
+                        sent.add(part.value)
+        tasks = self.text('src/management/tasks.rs')
+        table = tasks[tasks.index('let detail = match result.code'):]
+        known = set(re.findall(r'Some\("(\w+)"\)', table[:table.index('_ => ""')]))
+        self.assertIn('port_in_use', sent)
+        self.assertEqual(sent, known)
+
+    def test_hub_distributes_every_component_file(self):
+        served = set(re.findall(r'include_str!\("../../management/([^"/]+)"\)', self.text('src/management/enroll.rs')))
+        folder = self.root / 'management'
+        self.assertEqual(served, {path.name for kind in ('*.py', '*.json') for path in folder.glob(kind)})
+
+    def test_protocol_and_headers_agree(self):
+        import protocol
+        hub = self.text('src/management/mod.rs')
+        self.assertEqual(int(re.search(r'const PROTOCOL: i64 = (\d+);', hub)[1]), protocol.PROTOCOL)
+        sides = []
+        for folder, kind in (('management', '*.py'), ('src/management', '*.rs')):
+            # Tests are left out: one naming a header would hide its absence.
+            source = ''.join(path.read_text() for path in (self.root / folder).glob(kind) if 'tests' not in path.name)
+            sides.append({name.lower() for name in re.findall(r'x-node-manager-[a-z-]*[a-z]', source, re.I)})
+        self.assertEqual(*sides)
+
+    def test_provinces_agree(self):
+        import pm_geo
+        hub = re.search(r'const PROVINCES[^=]*= &\[(.*?)\];', self.text('src/management/models.rs'), re.S)[1]
+        page = re.search(r'pmProvinces = \[(.*?)\]', self.text('web-admin/src/features/services/model.ts'), re.S)[1]
+        for listed in (hub, page):
+            self.assertEqual(re.findall(r'"([^"]+)"', listed), list(pm_geo.PROVINCES))
+
+    def test_pages_word_every_link_issue(self):
+        found = set()
+        for name in ('graph.rs', 'watch.rs'):
+            source = self.text(f'src/management/links/{name}')
+            for block in re.findall(r'let issue = .*?;|\.issue = [^;]+;', source, re.S):
+                found |= set(re.findall(r'Some\("(\w+)"\)', block))
+        page = self.text('web-admin/src/features/links/linkLayout.ts')
+        worded = set(re.findall(r'^  (\w+):', re.search(r'const ISSUES[^{]*\{(.*?)\n\}', page, re.S)[1], re.M))
+        # The paused probe has its own wording in `handshake`.
+        self.assertEqual(found, worded | {'over_limit'})
+
+    def test_operations_lists_every_notification_event(self):
+        sent = set()
+        for path in (self.root / 'src').rglob('*.rs'):
+            source = path.read_text()
+            sent |= set(re.findall(r'\bevent: "(\w+)"', source))
+            # `batch`, `note` and the route pair give the name, then its emoji.
+            sent |= set(re.findall(r'"([a-z_]+)", "[\u2300-\u2bff\U0001f300-\U0001faff]', source))
+        table = self.text('OPERATIONS.md').split('| 事件 | 事件名 |')[1].split('\n\n')[0]
+        listed = {name for row in table.splitlines()[2:] for name in re.findall(r'`(\w+)`', row.split('|')[2])}
+        # `test` is the settings page's own trial message.
+        self.assertEqual(sent - {'test'}, listed)

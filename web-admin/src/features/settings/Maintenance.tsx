@@ -348,7 +348,7 @@ export function Data() {
   )
 }
 
-// Hub and agent are published from different accounts; the hub entry matches HUB_REPO in main.rs.
+// Matches HUB_REPO in main.rs.
 const hubUpdate = 'curl -fsSL https://github.com/white-u/nodehelm/releases/latest/download/nodehelm.sh | sh'
 const updateDocs = "https://github.com/white-u/nodehelm/blob/main/DEPLOY.md#6-更新与回退"
 const componentUpgrade = "nodehelm upgrade"

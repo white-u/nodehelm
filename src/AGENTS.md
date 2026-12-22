@@ -43,4 +43,4 @@
 | 路由监控 | [Ping.tsx](../web-admin/src/features/monitoring/Ping.tsx)（`ROUTE`）→ `route/` → `agent_ws.rs`（`route.tasks`／`route.run`／`route.result`）→ 公开主题节点详情「路由」 |
 | 链路拓扑 | 管理快照／手动布局 → `management/links/` → `agent_ws.rs`（`ping.tasks` 负数编号）→ [Links.tsx](../web-admin/src/features/links/Links.tsx)、公开主题 `/links` |
 
-模块字段、动作、状态和错误提示的定义分布在 Rust、Python 模型和管理页面；修改协议时从这三处共同定位。
+模块字段、动作、状态和错误提示的定义分布在 Rust、Python 模型和管理页面；修改时按[跨模块联动](../AGENTS.md#跨模块联动)逐项核对。

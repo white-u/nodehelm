@@ -32,6 +32,25 @@ NodeHelm 是基于 monitor Hub 派生的独立节点管理项目，包含监控�
 - 节点卸载：后台生命周期任务 → 节点持久步骤 → 模块清理 → 全部卸载时由独立执行器清理管理组件并确认结果。
 - 页面资源：管理界面与默认主题（`web-theme/`）的构建产物由 Hub 嵌入并提供；业务模块文件由管理分发接口提供。
 
+## 跨模块联动
+
+改动左列时，同一次提交内改完中列。标「自动」的漏改会被测试拦下，其余需要人工核对。
+
+| 改动 | 需要一起改的位置 | 核对 |
+| --- | --- | --- |
+| 服务模块的字段、取值范围或动作 | 组件模块文件（`management/`）→ [models.rs](src/management/models.rs)、[tasks.rs](src/management/tasks.rs) 的 `validate_request` → 页面 [model.ts](web-admin/src/features/services/model.ts) 与表单 → 样例 [operations.json](management/tests/operations.json) | 组件与后台按样例自动；页面人工 |
+| 组件上报的快照字段 | 组件 `snapshot` → 后台 `Snapshot`／`ModuleSnapshot`／`PmUsage`（拒绝未知字段，漏改会使整份上报失败）→ `model.ts` 类型 | 人工 |
+| 组件的拒绝代码 | `tasks.rs` 的提示文字 | 自动 |
+| 组件文件增删、省份名单 | [enroll.rs](src/management/enroll.rs) 的 `FILES`；`pm_geo.py`、`models.rs`、`model.ts` 三份名单 | 自动 |
+| 组件与后台的协议或 `X-Node-Manager-*` 请求头 | `protocol.py` 与 `src/management/mod.rs` 的 `PROTOCOL`；`agent.py`、`install.py`、`lifecycle.py` 与 `src/management/` | 协议号和请求头名称自动；含义人工 |
+| 监听端口的修改或实例删除 | 流量统计规则（`agent.py`）、已忽略的链路（`links/` 的 `follow_port`）、其他节点指向它的 Realm 目标（只提示，不自动改） | 人工 |
+| 链路接口字段或状态判断 | `links/graph.rs`、`links/watch.rs` → `linkLayout.ts`（`sampling` 与 `watch::status` 使用同一时段规则） | 问题代码自动；其余人工 |
+| `linkLayout.ts`、`LinkCanvas.tsx` | 管理界面与默认主题各一份，内容相同 | 自动 |
+| 监控上报字段 | `agent/src/` → [agent_ws.rs](src/agent_ws.rs) → `api/nodes.rs` 的 `PUBLIC_METRICS` → 两个前端的 `lib/api.ts` | 前两段由 `e2e.sh` 自动；前端人工 |
+| 公开接口 | 主题契约（[web-theme/README.md](web-theme/README.md)），第三方主题也依赖 | 人工 |
+| 通知事件 | [OPERATIONS.md](OPERATIONS.md#通知) 的事件表；开关和范围另改「通知」页 | 事件名自动；开关人工 |
+| 默认主题 | `theme.json`、`package.json`、`package-lock.json` 的版本号 | 三处一致自动；是否升版人工 |
+
 ## 根目录文件索引
 
 | 文件 | 内容 |

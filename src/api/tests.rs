@@ -965,7 +965,7 @@ fn days_to_expiry_follow_the_hubs_calendar() {
     assert_eq!(expires_in(), Value::Null);
     let today = crate::zone::sgt_now().date_naive();
     for days in [3, 0, -1] {
-        app.db.set_expiry(id, &(today + chrono::Duration::days(days)).to_string()).unwrap();
+        app.db.set_expiry(id, &(today + chrono::Duration::days(days)).to_string(), 0).unwrap();
         assert_eq!(expires_in(), json!(days));
     }
 }
