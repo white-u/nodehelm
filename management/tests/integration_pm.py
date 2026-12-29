@@ -246,7 +246,7 @@ for line in sys.stdin:
                 live = driver.inspect()
                 saved = driver.sample(live, read(driver.checkpoint))
                 current['resources'][0]['quota_gb'] = 1
-                with patch('pm.GB', 80):
+                with patch('pm.GB', 160):
                     driver.replace(live, saved, plan(current, dt.datetime.now(dt.timezone.utc).date()))
                     write(controller.state, current)
                     traffic(100, blocked=True)
@@ -299,7 +299,7 @@ for line in sys.stdin:
                 assert driver.inspect()['values'][str(port)] == old_usage
                 traffic(100)
 
-                with patch('pm.GB', 80):
+                with patch('pm.GB', 160):
                     quota_rule = {**rule, 'quota_gb': 1}
                     assert task(controller, 'apply', {**quota_rule, 'expiry_date': '2000-01-01'}, 9)['status'] == 'succeeded'
                     assert task(controller, 'reset', {'port': port}, 10)['status'] == 'succeeded'
@@ -354,7 +354,7 @@ for line in sys.stdin:
                 assert after['values'][str(port)]['rx'] >= before['values'][str(port)]['rx'] + 100
                 assert after['values'][str(port)]['tx'] > before['values'][str(port)]['tx']
                 assert after['quotas'][str(port)] > before['quotas'][str(port)]
-                with patch('pm.GB', after['quotas'][str(port)] + 100):
+                with patch('pm.GB', (after['quotas'][str(port)] + 100) * 2):
                     assert task(controller, 'apply', {**rule, 'quota_gb': 1}, 17)['status'] == 'succeeded'
                     traffic(100, blocked=True, ipv6=True)
                     assert driver.status(read(controller.state))[1][str(port)]['alert'] == 'quota_reached'

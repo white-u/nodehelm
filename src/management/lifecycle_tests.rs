@@ -439,7 +439,7 @@ fn quota_thresholds_sound_once_per_period_and_merge_with_the_quota() {
     let gb = 1_000_000_000u64;
     let state = |rx: u64, tx: u64, alert: &str, period: &str, mode: &str| {
         json!({"modules":{"pm":{
-            "resources":[{"port":12345,"name":"PM","quota_gb":10,"quota_mode":mode,"psk":"secret-value"}],
+            "resources":[{"port":12345,"name":"PM","quota_gb":if mode == "in_out" { 20 } else { 10 },"quota_mode":mode,"psk":"secret-value"}],
             "usage":{"12345":{"rx":rx,"tx":tx,"alert":alert,"period_start":period}}}}})
     };
     let events = |old: &Value, new: &Value| snapshot_events(old, new, &[50, 80, 100]).0;
@@ -447,6 +447,7 @@ fn quota_thresholds_sound_once_per_period_and_merge_with_the_quota() {
     assert!(
         events(&state(0, 0, "normal", p, "in_out"), &state(2 * gb, 2 * gb, "normal", p, "in_out")).is_empty()
     );
+    // Both directions count relayed traffic twice: 5 GB at the port is 10 GB billed.
     let half = events(&state(0, 0, "normal", p, "in_out"), &state(3 * gb, 2 * gb, "normal", p, "in_out"));
     assert_eq!(half, ["端口 12345：用量已达配额 50%"]);
     // Inbound traffic does not count against an outbound-only quota.

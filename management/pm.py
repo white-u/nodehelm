@@ -82,7 +82,7 @@ GB = 1_000_000_000
 BYTES_PER_MEGABIT = 125000
 MAX_COUNTER = (1 << 63) - 1
 # The rule layout `batch` writes. A checkpoint of another layout has its rules rebuilt.
-LAYOUT = 3
+LAYOUT = 4
 # Addresses kept per port for the next minute's comparison.
 IP_SEEN = 4096
 
@@ -177,6 +177,13 @@ def period_start(today, day):
     return candidate.isoformat()
 
 
+def quota_bytes(rule):
+    """The quota in this port's own bytes. A provider billing both directions counts
+    relayed traffic twice, to and from the upstream; the port sees only the client side."""
+    total = rule['quota_gb'] * GB
+    return total if rule['quota_mode'] == 'out_only' else total // 2
+
+
 def plan(state, today):
     # `suspended` is always false now; kept so saved plans still compare equal.
     return {
@@ -184,7 +191,7 @@ def plan(state, today):
             'suspended': False,
             'period': period_start(today, rule['reset_day']),
             'expired': bool(rule['expiry_date'] and today.isoformat() > rule['expiry_date']),
-            'quota_bytes': rule['quota_gb'] * GB,
+            'quota_bytes': quota_bytes(rule),
             'mode': rule['quota_mode'],
             'rate': rule['egress_mbps'] * BYTES_PER_MEGABIT,
         } for rule in state['resources']
@@ -1173,8 +1180,10 @@ class Driver:
                 raise ValueError()
             if not re.fullmatch(r'[0-9a-f]{64}', saved['fingerprint']):
                 raise ValueError()
+            # Another layout may have converted the quota differently; its rules are rebuilt.
+            keys = ('mode', 'rate') + (('quota_bytes',) if saved.get('layout') == LAYOUT else ())
             for port, policy in policies.items():
-                if any(saved['plan'][port][key] != policy[key] for key in ('mode', 'quota_bytes', 'rate')):
+                if any(saved['plan'][port][key] != policy[key] for key in keys):
                     raise ValueError()
                 values = saved['values'][port]
                 if set(values) != {'rx', 'tx'} or any(type(n) is not int or not 0 <= n <= MAX_COUNTER for n in values.values()):

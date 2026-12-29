@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import assert from "node:assert/strict"
-import { realmTargets, requestObserved, serviceFeedbackClass, pmTrafficBars, editable, instancePayload, newPmDraft, newResource, pmBlocked, pmDraft, pmPayload, pmCutsOff, portOwner, restarts, pmAlarmChange, pmWarnChange, ipThresholds, type PmPolicy, type RootSnapshot } from "./model.ts"
+import { realmTargets, requestObserved, serviceFeedbackClass, pmTrafficBars, editable, instancePayload, newPmDraft, newResource, pmBlocked, pmDraft, pmPayload, pmCutsOff, pmUsed, portOwner, restarts, pmAlarmChange, pmWarnChange, ipThresholds, type PmPolicy, type RootSnapshot } from "./model.ts"
 
 const draft = newResource("snell", "example.com")
 assert.equal(draft.name, "")
@@ -63,8 +63,10 @@ assert.equal(ipThresholds({ max_ips: 4, alarm_ips: 8, block_ips: 12, block: true
 assert.equal(ipThresholds({ max_ips: 3, block: true }), ">3 告警 · >5 报警 · >6 阻断新增 IP")
 const day = Date.parse("2026-12-22T12:00:00Z")
 const usage = { rx: 6e9, tx: 5e9, sampled_at: 0, period_start: "", alert: "normal" }
-assert.equal(pmCutsOff({ ...pm, quota_gb: 12 }, usage, day), "")
-assert.match(pmCutsOff({ ...pm, quota_gb: 11 }, usage, day), /用量已达到/)
+assert.equal(pmUsed(pm, usage), 22e9, "both directions count relayed traffic twice, as the provider does")
+assert.equal(pmUsed({ ...pm, quota_mode: "out_only" }, usage), 5e9)
+assert.equal(pmCutsOff({ ...pm, quota_gb: 23 }, usage, day), "")
+assert.match(pmCutsOff({ ...pm, quota_gb: 22 }, usage, day), /用量已达到/)
 assert.equal(pmCutsOff({ ...pm, quota_gb: 11, quota_mode: "out_only" }, usage, day), "")
 assert.equal(pmCutsOff({ ...pm, expiry_date: "2026-12-22" }, undefined, day), "")
 assert.match(pmCutsOff({ ...pm, expiry_date: "2026-12-21" }, undefined, day), /到期日已过/)

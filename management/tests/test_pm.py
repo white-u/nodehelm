@@ -767,7 +767,23 @@ class PmTests(unittest.TestCase):
         self.assertNotIn('delete quota', unchanged)
         renewed = batch(name, epoch, expired, active, values, (), 'c' * 16)
         self.assertNotIn('add counter', renewed)
-        self.assertIn(f'over {GB} bytes used {GB} bytes', renewed)
+        self.assertIn(f'over {GB // 2} bytes used {GB // 2} bytes', renewed)
+
+    def test_a_quota_in_both_directions_is_reached_at_half_of_it_on_the_port(self):
+        today = dt.date(2026, 4, 1)
+        both = plan({'resources': [policy(quota_gb=300)]}, today)['23456']
+        outbound = plan({'resources': [policy(quota_gb=300, quota_mode='out_only')]}, today)['23456']
+        self.assertEqual((both['quota_bytes'], outbound['quota_bytes']), (150 * GB, 300 * GB))
+
+    def test_a_checkpoint_of_an_earlier_quota_conversion_survives_a_reboot(self):
+        state = {'installed': True, 'resources': [policy()]}
+        old = plan(state, dt.date(2026, 4, 1))
+        old['23456']['quota_bytes'] = GB
+        saved = {'plan': old, 'layout': pm.LAYOUT - 1, 'fingerprint': 'a' * 64,
+                 'values': {'23456': {'rx': 5, 'tx': 6}}}
+        Driver.check_saved_state(state, saved)
+        with self.assertRaises(Rejected):
+            Driver.check_saved_state(state, {**saved, 'layout': pm.LAYOUT})
 
     def test_drops_come_before_quota_use_and_metering(self):
         today = dt.date(2026, 4, 1)
@@ -843,7 +859,7 @@ class PmTests(unittest.TestCase):
                                           f'create table {pm.TABLE} {{ comment "{driver.owner}"; }}'])
             self.assertIn(f'add counter {pm.TABLE} rx_23456 {{ packets 0 bytes 5; }}', script)
             self.assertIn(f'add counter {pm.TABLE} tx_23456 {{ packets 0 bytes 6; }}', script)
-            self.assertIn(f'add quota {pm.TABLE} quota_23456 {{ over {GB} bytes used 900 bytes; }}', script)
+            self.assertIn(f'add quota {pm.TABLE} quota_23456 {{ over {GB // 2} bytes used 900 bytes; }}', script)
             self.assertFalse([line for line in script[2:] if pm.LEGACY_TABLE in line])
 
     def test_new_rules_wait_in_the_legacy_table_during_an_upgrade(self):
@@ -865,7 +881,7 @@ class PmTests(unittest.TestCase):
     def test_a_reached_quota_survives_a_rebuild_unless_reset_or_changed(self):
         today = dt.date(2026, 4, 1)
         target = plan({'resources': [policy()]}, today)
-        saved = {'plan': target, 'values': {'23456': {'rx': GB - 1400, 'tx': 0}}, 'quotas': {'23456': GB}}
+        saved = {'plan': target, 'values': {'23456': {'rx': GB // 2 - 1400, 'tx': 0}}, 'quotas': {'23456': GB // 2}}
 
         def rebuilt(new, zero=()):
             with tempfile.TemporaryDirectory() as directory:
@@ -878,9 +894,9 @@ class PmTests(unittest.TestCase):
                     driver.replace(None, saved, new, zero, zero)
             return next(line for line in nft.call_args.kwargs['script'].splitlines() if 'add quota' in line)
 
-        self.assertIn(f'used {GB} bytes', rebuilt(target))
+        self.assertIn(f'used {GB // 2} bytes', rebuilt(target))
         self.assertIn('used 0 bytes', rebuilt(target, {'23456'}))
-        self.assertIn(f'used {GB - 1400} bytes', rebuilt(plan({'resources': [policy(quota_gb=2)]}, today)))
+        self.assertIn(f'used {GB // 2 - 1400} bytes', rebuilt(plan({'resources': [policy(quota_gb=2)]}, today)))
 
     def test_retry_does_not_add_already_restored_usage_again(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -198,11 +198,14 @@ export function ipThresholds({ max_ips, alarm_ips, block_ips, block }: { max_ips
   return `>${max_ips} 告警 · >${alarm_ips ?? ipAlarmDefault(max_ips)} 报警${block ? ` · ${ipBlock(block_ips ?? ipBlockDefault(max_ips))}` : ""}`
 }
 function ipBlock(count: number) { return `>${count} 阻断新增 IP` }
+/** Usage as the provider bills it: both directions count relayed traffic twice, to and from the upstream. */
+export function pmUsed(rule: PmPolicy, usage?: PmUsage) {
+  return !usage ? 0 : rule.quota_mode === "out_only" ? usage.tx : (usage.rx + usage.tx) * 2
+}
 /** Why applying a rule would cut the port off at once, or "" when it would not. */
 export function pmCutsOff(rule: PmPolicy, usage?: PmUsage, now = Date.now()) {
   if (rule.expiry_date && new Date(now).toISOString().slice(0, 10) > rule.expiry_date) return "到期日已过，应用后将立即阻断该端口。"
-  const used = usage ? usage.tx + (rule.quota_mode === "out_only" ? 0 : usage.rx) : 0
-  return rule.quota_gb && used >= rule.quota_gb * 1e9 ? "用量已达到该配额，应用后将立即阻断该端口。" : ""
+  return rule.quota_gb && pmUsed(rule, usage) >= rule.quota_gb * 1e9 ? "用量已达到该配额，应用后将立即阻断该端口。" : ""
 }
 /** Why a port cannot take a managed PM rule now, or "" when it can. */
 export function pmBlocked(snapshot: RootSnapshot | undefined, port: number) {

@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Pencil, Plus, RotateCcw, Trash2 } from "lucide-react"
 import { InlinePanel, useServiceConfirmation } from "./ServiceInteractions"
-import { type ApplyIntent, type PmDraft, type PmPolicy, type PmUsage, type RootSnapshot, type Snapshot, type Status, names, pmAlerts, pmProvinces, pmTrafficBars, type PmTrafficHour, type PmTrafficBar, gb, pmDraft, newPmDraft, pmPayload, pmCutsOff, pmAlarmChange, pmWarnChange, ipThresholdMax, ipThresholds, readManagement } from "./model"
+import { type ApplyIntent, type PmDraft, type PmPolicy, type PmUsage, type RootSnapshot, type Snapshot, type Status, names, pmAlerts, pmProvinces, pmTrafficBars, type PmTrafficHour, type PmTrafficBar, gb, pmDraft, newPmDraft, pmPayload, pmUsed, pmCutsOff, pmAlarmChange, pmWarnChange, ipThresholdMax, ipThresholds, readManagement } from "./model"
 
 function sameProvinces(first: string[], second: string[]) {
   return first.length === second.length && first.every(province => second.includes(province))
@@ -255,7 +255,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
           {rules?.map(rule => {
             const business = businesses.find(item => item.port === rule.port)
             const usage = view.usage?.[String(rule.port)]
-            const used = usage ? (rule.quota_mode === "out_only" ? usage.tx : usage.rx + usage.tx) : 0
+            const used = pmUsed(rule, usage)
             const percent = rule.quota_gb ? used / (rule.quota_gb * 1e9) * 100 : 0
             const alert = live ? usage?.alert ?? "normal" : undefined
             const tone = alert === "quota_warning" ? "bg-amber-500/12 text-amber-700 dark:text-amber-300" : alert === "quota_reached" || alert === "expired" ? "bg-destructive/12 text-destructive" : alert === "normal" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-muted text-muted-foreground"
@@ -268,7 +268,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
                 <div className="flex flex-wrap gap-1.5">
                   <Button variant="outline" size="sm" disabled={!writable || formBusy} aria-expanded={editing && form?.port === rule.port} onClick={event => { void edit(rule, event.currentTarget) }}><Pencil className="size-3.5" />{editing && form?.port === rule.port ? "收起编辑" : "编辑"}</Button>
                   <Button variant="outline" size="sm" disabled={!writable} onClick={() => run(async () => {
-                    if (await confirm(`重置 ${node} 上端口 ${rule.port} 的入站和出站用量？重置后按当前规则重新累计。`, { destructive: true, label: "确认重置用量" })) await submit("reset", { port: rule.port })
+                    if (await confirm(`重置 ${node} 上端口 ${rule.port} 的用量？重置后按当前规则重新累计。`, { destructive: true, label: "确认重置用量" })) await submit("reset", { port: rule.port })
                   })}><RotateCcw className="size-3.5" />重置用量</Button>
                   <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive" disabled={!writable} onClick={() => run(async () => {
                     if (await confirm(`删除 ${node} 上端口 ${rule.port} 的流量统计规则及计数？`, { destructive: true, label: "删除规则" })) await submit("delete", { port: rule.port })
@@ -285,8 +285,8 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
                   {rule.quota_gb > 0 && <div role="progressbar" aria-label={`${rule.name}配额用量`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, percent)} aria-valuetext={`已用 ${gb(used)} / ${rule.quota_gb} GB`} className="h-2.5 overflow-hidden rounded-full bg-muted"><div className={`h-full rounded-full transition-all ${alert === "quota_reached" || alert === "expired" ? "bg-destructive" : alert === "quota_warning" ? "bg-amber-500" : "bg-primary"}`} style={{ width: `${Math.min(100, percent)}%` }} /></div>}
                 </div>
                 <div className="flex flex-wrap items-center gap-2.5 text-xs">
-                  <p className="inline-flex items-center gap-1.5 rounded-lg bg-muted/55 px-2.5 py-1 tabular-nums"><span aria-hidden="true" className="size-2 rounded-full bg-blue-300 dark:bg-blue-400/70" /><span className="text-muted-foreground">入站 </span><span className="font-medium text-foreground">{gb(usage.rx)} GB</span></p>
-                  <p className="inline-flex items-center gap-1.5 rounded-lg bg-muted/55 px-2.5 py-1 tabular-nums"><span aria-hidden="true" className="size-2 rounded-full bg-blue-600 dark:bg-blue-400" /><span className="text-muted-foreground">出站 </span><span className="font-medium text-foreground">{gb(usage.tx)} GB</span></p>
+                  <p className="inline-flex items-center gap-1.5 rounded-lg bg-muted/55 px-2.5 py-1 tabular-nums"><span aria-hidden="true" className="size-2 rounded-full bg-blue-300 dark:bg-blue-400/70" /><span className="text-muted-foreground">客户端上传 </span><span className="font-medium text-foreground">{gb(usage.rx)} GB</span></p>
+                  <p className="inline-flex items-center gap-1.5 rounded-lg bg-muted/55 px-2.5 py-1 tabular-nums"><span aria-hidden="true" className="size-2 rounded-full bg-blue-600 dark:bg-blue-400" /><span className="text-muted-foreground">客户端下载 </span><span className="font-medium text-foreground">{gb(usage.tx)} GB</span></p>
                 </div>
               </> : <p className="text-muted-foreground">用量未知，请核实 VPS 上的流量统计服务。</p>}
               {/* Policy Summary Always Visible */}
@@ -330,7 +330,7 @@ export function PmFields({ form, setForm, busy, alerts = true }: { form: PmDraft
       <label className="grid gap-1.5 text-sm font-medium">每月重置日（0 关闭）<Input className="block tnum" type="number" required min={0} max={31} value={form.reset_day} onChange={e => setForm({ ...form, reset_day: Number(e.target.value) })} /></label>
       <label className="grid gap-1.5 text-sm font-medium">到期日期（可选）<Input type="date" value={form.expiry_date} onChange={e => setForm({ ...form, expiry_date: e.target.value })} /></label>
       <label className="grid gap-1.5 text-sm font-medium">出站超速丢包（Mbps，0 关闭）<Input className="block tnum" type="number" required min={0} max={10000} value={form.egress_mbps} onChange={e => setForm({ ...form, egress_mbps: Number(e.target.value) })} /></label>
-      <p className="text-xs text-muted-foreground sm:col-span-2">按 UTC 重置，缺少指定日时取月末。到期日结束后阻断。</p>
+      <p className="text-xs text-muted-foreground sm:col-span-2">计费方向按商家选择，配额直接填分给此端口的商家流量；双向按客户端流量的 2 倍计。按 UTC 重置，缺少指定日时取月末。到期日结束后阻断。</p>
     </fieldset>
     <fieldset disabled={busy} className="grid gap-3.5 rounded-xl bg-muted/35 p-3.5 sm:grid-cols-2">
       <legend className="float-left -mb-1 text-xs font-semibold text-muted-foreground sm:col-span-2">IP 告警与阻断</legend>
@@ -435,8 +435,8 @@ function PortTraffic({ node, port, refreshes }: { node: number; port: number; re
       {error && <p role="alert" className="text-destructive">{error}</p>}
       {hours !== null && <>
         <TrafficBars key={chosen?.key ?? "days"} items={items} hourly={!!chosen} onSelect={chosen ? undefined : setDay} />
-        <p className="tabular-nums text-muted-foreground">{chosen ? "当日已记录" : "近 7 天已记录"} 入站 {bytes(items.reduce((sum, d) => sum + d.rx, 0))} · 出站 {bytes(items.reduce((sum, d) => sum + d.tx, 0))}</p>
-        <details className="text-muted-foreground"><summary className="cursor-pointer">统计口径</summary><p className="mt-2">统计 IPv4 和 IPv6 的 TCP/UDP 流量；配额、到期和出站超速策略以丢包执行，被丢弃的流量不计入用量和配额。</p><p className="mt-2">按 UTC 和后台收到上报的时间归集；离线期间的增量计入恢复上报的小时。仅保留滚动 7 天，不补齐首次记录前的数据；账期切换或计数重置可能丢失部分增量。无记录不代表零用量，图表合计不等于当前账期用量。</p></details>
+        <p className="tabular-nums text-muted-foreground">{chosen ? "当日已记录" : "近 7 天已记录"} 上传 {bytes(items.reduce((sum, d) => sum + d.rx, 0))} · 下载 {bytes(items.reduce((sum, d) => sum + d.tx, 0))}</p>
+        <details className="text-muted-foreground"><summary className="cursor-pointer">统计口径</summary><p className="mt-2">图表为客户端与本端口之间的实际流量，未乘 2。统计 IPv4 和 IPv6 的 TCP/UDP 流量；配额、到期和出站超速策略以丢包执行，被丢弃的流量不计入用量和配额。</p><p className="mt-2">按 UTC 和后台收到上报的时间归集；离线期间的增量计入恢复上报的小时。仅保留滚动 7 天，不补齐首次记录前的数据；账期切换或计数重置可能丢失部分增量。无记录不代表零用量，图表合计不等于当前账期用量。</p></details>
       </>}
     </div>
   </>
@@ -446,17 +446,17 @@ function TrafficBars({ items, hourly, onSelect }: { items: PmTrafficBar[]; hourl
   const [selected, setSelected] = useState(() => Math.max(0, items.findLastIndex(item => item.state === "recorded")))
   const top = Math.max(1, ...items.flatMap(item => [item.rx, item.tx]))
   const current = items[selected] ?? items[0]
-  const stateLabel = (item: PmTrafficBar) => item.state === "future" ? "未到时间" : item.state === "missing" ? "无记录" : `入站 ${bytes(item.rx)} · 出站 ${bytes(item.tx)}`
+  const stateLabel = (item: PmTrafficBar) => item.state === "future" ? "未到时间" : item.state === "missing" ? "无记录" : `上传 ${bytes(item.rx)} · 下载 ${bytes(item.tx)}`
   const caption = (item: PmTrafficBar) => `${item.label}${hourly ? `–${String(Number(item.key) + 1).padStart(2, "0")}:00` : ""}`
   return <div className="space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
       <span>流量{hourly ? " · 每组 1 小时" : " · 点击日期查看小时"}</span>
-      <div className="flex gap-4"><span className="flex items-center gap-1"><i className="size-2 rounded-sm bg-blue-300 dark:bg-blue-400/60" />入站</span><span className="flex items-center gap-1"><i className="size-2 rounded-sm bg-blue-600 dark:bg-blue-400" />出站</span></div>
+      <div className="flex gap-4"><span className="flex items-center gap-1"><i className="size-2 rounded-sm bg-blue-300 dark:bg-blue-400/60" />上传</span><span className="flex items-center gap-1"><i className="size-2 rounded-sm bg-blue-600 dark:bg-blue-400" />下载</span></div>
     </div>
     <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-2">
       <div aria-hidden="true" className="flex h-40 flex-col justify-between text-right text-[11px] tabular-nums text-muted-foreground"><span>{bytes(top)}</span><span>{bytes(top / 2)}</span><span>0</span></div>
       <div className="min-w-0">
-        <div className="relative h-40 border-b border-border/80" role="group" aria-label={hourly ? "24 小时入站与出站用量" : "近 7 天入站与出站用量"}>
+        <div className="relative h-40 border-b border-border/80" role="group" aria-label={hourly ? "24 小时上传与下载用量" : "近 7 天上传与下载用量"}>
           <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 border-t border-dashed border-border/60" /><div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed border-border/60" />
           <div className="relative grid h-full gap-px" style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}>
             {items.map((item, index) => <button key={item.key} type="button" aria-label={`${caption(item)} ${stateLabel(item)}${item.partial ? "（时段未完整覆盖）" : ""}`} aria-pressed={index === selected} className={`relative flex h-full min-w-0 items-end justify-center gap-px px-px outline-offset-2 transition-colors hover:bg-muted focus-visible:bg-muted ${index === selected ? "bg-muted/70" : ""}`} onMouseEnter={() => setSelected(index)} onFocus={() => setSelected(index)} onClick={() => { setSelected(index); onSelect?.(item.key) }}>

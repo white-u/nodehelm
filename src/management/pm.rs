@@ -207,7 +207,8 @@ fn rule_of(snapshot: &Value, port: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 /// The highest threshold a report's usage has reached, 0 for none. Counting
-/// follows the rule's billing direction; a quota the node reports as reached is
+/// follows the rule's billing direction, where both directions count relayed
+/// traffic twice as the provider does; a quota the node reports as reached is
 /// 100 % even if the counters lag the nftables quota.
 fn threshold(usage: &Value, rule: &Value, thresholds: &[u64]) -> u64 {
     let quota = rule["quota_gb"].as_u64().unwrap_or(0) as u128 * 1_000_000_000;
@@ -218,8 +219,11 @@ fn threshold(usage: &Value, rule: &Value, thresholds: &[u64]) -> u64 {
         return 100;
     }
     let tx = usage["tx"].as_u64().unwrap_or(0) as u128;
-    let used =
-        if rule["quota_mode"] == "out_only" { tx } else { tx + usage["rx"].as_u64().unwrap_or(0) as u128 };
+    let used = if rule["quota_mode"] == "out_only" {
+        tx
+    } else {
+        (tx + usage["rx"].as_u64().unwrap_or(0) as u128) * 2
+    };
     thresholds.iter().copied().filter(|&t| used * 100 >= quota * t as u128).max().unwrap_or(0)
 }
 
