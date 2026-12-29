@@ -488,21 +488,21 @@ mod tests {
                 ("", "", STAGE_ORIGIN),
                 ("中国联通国际", "", STAGE_TRANSIT),
                 ("中国联通国际", "中国 · 香港", STAGE_TRANSIT),
-                ("中国联通", "中国 · 北京", STAGE_TRANSIT),
-                ("中国联通", "中国 · 上海", STAGE_TRANSIT),
-                ("中国联通", "中国 · 北京", 3),
+                ("中国联通 9929", "中国 · 北京", 3),
+                ("联通 9929 骨干网", "中国 · 上海", 4),
+                ("联通 169 骨干网", "中国 · 北京", 4),
             ]
         );
         assert_eq!(view.via, "中国联通国际");
         assert_eq!(view.chain[1].label, "中国联通国际");
-        assert_eq!(view.chain[2].label, "4837 直连", "no network but Unicom's before the entry");
+        assert_eq!(view.chain[2].label, "9929 直连", "no network but Unicom's before the entry");
 
         let mut through_he = probes.clone();
         through_he[4] = hop("184.104.0.1", Some(137.0));
         let mut view = classify(Some(&table), &through_he, true, target, "US");
         annotate(&mut view, target, "US", lookup);
-        assert_eq!(view.chain[2].label, "4837", "a third network on the way in");
-        assert_eq!(view.line.as_ref().map(|l| l.tier.name), Some("4837"), "naming does not rate");
+        assert_eq!(view.chain[2].label, "9929", "a third network on the way in");
+        assert_eq!(view.line.as_ref().map(|l| l.tier.name), Some("9929"), "naming does not rate");
     }
 
     #[test]

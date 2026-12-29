@@ -2,14 +2,15 @@
 //! passes through, and for a path into China, which line it takes and how
 //! that line is rated. Everything a page shows is worded here, once.
 //!
-//! The ratings are the community's, not the carriers': CN2 GIA, 9929 and
-//! CMIN2 are premium; CN2 GT and CMI are optimised; 163, 4837 and plain CMNET
-//! are ordinary. A line is only inferred from an overseas node to a target
-//! registered in mainland China. It is the carrier of the first hop registered
-//! there, rated by the backbone or international network that carrier's
-//! portion of the path shows; without one the path has no rating. Networks come
-//! from the ASN table first and, for router addresses it leaves out (CN2's
-//! 59.43/16 is announced by nobody), from [`PREFIXES`].
+//! The ratings are the community's, not the carriers': CN2 GIA, 9929 and CMIN2
+//! are premium; CN2 GT and CMI are optimised; 163, 4837 and plain CMNET are
+//! ordinary; CN2 on the way to another carrier's target, where GIA and GT
+//! cannot be told apart, counts as optimised. A line is only inferred from an
+//! overseas node to a target registered in mainland China. It is the carrier of
+//! the first hop registered there, rated by the backbone or international
+//! network that carrier's portion of the path shows; without one the path has
+//! no rating. Networks come from the ASN table first and, for router addresses
+//! it leaves out (CN2's 59.43/16 is announced by nobody), from [`PREFIXES`].
 
 use std::net::IpAddr;
 
@@ -141,6 +142,8 @@ const PREFIXES: &[(&str, u8, u32)] = &[
     ("202.97.0.0", 17, 4134),     // 163 backbone; the upper half includes China Unicom
     ("219.158.0.0", 16, 4837),    // China169 backbone
     ("218.105.0.0", 16, 9929),    // CUII (9929)
+    ("210.14.160.0", 19, 9929),   // CUII routers, unannounced
+    ("210.78.0.0", 17, 9929),     // CUII routers, unannounced
     ("223.118.0.0", 15, 58453),   // CMI
     ("223.120.0.0", 17, 58453),   // CMI
     ("223.120.128.0", 17, 58807), // CMIN2
@@ -229,7 +232,7 @@ fn carrier(asn: u32, description: &str) -> Option<Carrier> {
         _ => {}
     }
     let d = description.to_ascii_uppercase();
-    if d.contains("CHINANET") || d.contains("CHINA TELECOM") {
+    if d.contains("CHINANET") || d.contains("CHINA TELECOM") || d.contains("CHINATELECOM") {
         Some(Carrier::Telecom)
     } else if d.contains("UNICOM") || d.contains("CNCGROUP") || d.contains("CHINA169") {
         Some(Carrier::Unicom)
@@ -263,21 +266,31 @@ pub(super) fn rates_line(asn: u32) -> bool {
 }
 
 /// Assigns a tier only when a backbone or international network identifies it.
-fn line_of(carrier: Carrier, asns: &[Option<u32>]) -> Option<Line> {
+/// `to_telecom` is whether the target is China Telecom's own.
+fn line_of(carrier: Carrier, asns: &[Option<u32>], probes: &[Probe], to_telecom: bool) -> Option<Line> {
     let has = |asn| asns.contains(&Some(asn));
     let tier = match carrier {
-        Carrier::Telecom => {
-            let cn2 = has(4809);
-            let plain = has(4134);
-            match (cn2, plain) {
-                (true, false) => Tier { level: "premium", name: "CN2 GIA" },
-                (true, true) => Tier { level: "opt", name: "CN2 GT" },
-                (false, true) => Tier { level: "plain", name: "163" },
-                (false, false) => return None,
+        Carrier::Telecom => match asns.iter().rposition(|asn| *asn == Some(4809)) {
+            // AS4134 also announces provincial networks and targets, which GIA
+            // reaches too: only its backbone, or crossing it before CN2, is GT.
+            Some(cn2)
+                if asns[..cn2].contains(&Some(4134))
+                    || probes.iter().flat_map(|p| &p.ips).any(|ip| by_prefix(*ip) == Some(4134)) =>
+            {
+                Tier { level: "opt", name: "CN2 GT" }
             }
-        }
-        Carrier::Unicom if has(9929) => Tier { level: "premium", name: "9929" },
-        Carrier::Unicom if has(4837) => Tier { level: "plain", name: "4837" },
+            Some(_) if to_telecom => Tier { level: "premium", name: "CN2 GIA" },
+            Some(_) => Tier { level: "opt", name: "CN2" },
+            None if has(4134) => Tier { level: "plain", name: "163" },
+            None => return None,
+        },
+        // The backbone met first carried the path in; the other may only be
+        // the target's side.
+        Carrier::Unicom => match asns.iter().flatten().find(|asn| matches!(**asn, 9929 | 4837))? {
+            9929 => Tier { level: "premium", name: "9929" },
+            _ if has(10099) => Tier { level: "plain", name: "CUG · 4837" },
+            _ => Tier { level: "plain", name: "4837" },
+        },
         Carrier::Mobile if has(58807) => Tier { level: "premium", name: "CMIN2" },
         Carrier::Mobile if has(58453) => Tier { level: "opt", name: "CMI" },
         Carrier::Mobile if has(9808) => Tier { level: "plain", name: "CMNET" },
@@ -426,7 +439,11 @@ fn entry_line(
     target: Option<IpAddr>,
     node_country: &str,
 ) -> (Option<usize>, Option<Line>) {
-    let mainland = |ip: IpAddr| table.and_then(|t| t.lookup(ip)).is_some_and(|(_, code)| code == *b"CN");
+    // CN2's and 9929's routers are announced by nobody; the prefixes place them.
+    let mainland = |ip: IpAddr| match table.and_then(|t| t.lookup(ip)) {
+        Some((_, code)) => code == *b"CN",
+        None => by_prefix(ip).is_some_and(|asn| !international(asn)),
+    };
     let into_china = !node_country.is_empty() && node_country != "CN" && target.is_some_and(mainland);
     if !into_china {
         return (None, None);
@@ -443,7 +460,9 @@ fn entry_line(
         .iter()
         .position(|asn| asn.and_then(domestic).is_some_and(|other| other != network))
         .map_or(asns.len(), |j| i + 1 + j);
-    (Some(i), line_of(network, &asns[..end]))
+    let to_telecom =
+        target.and_then(|ip| self::network(table, ip)).and_then(domestic) == Some(Carrier::Telecom);
+    (Some(i), line_of(network, &asns[..end], &probes[..end], to_telecom))
 }
 
 /// Reads one trace. `node_country` is the node's ISO code, empty when unknown;
@@ -687,7 +706,10 @@ mod tests {
              172.64.0.0\t172.71.255.255\t13335\tUS\tCLOUDFLARENET - Cloudflare, Inc.\n\
              180.178.64.0\t180.178.95.255\t44356\tGB\tEPSILON Epsilon Telecommunications Ltd\n\
              184.104.0.0\t184.105.255.255\t6939\tUS\tHURRICANE - Hurricane Electric LLC\n\
-             59.43.0.0\t59.43.255.255\t4809\tCN\tChina Telecom CN2\n\
+             59.43.0.0\t59.43.255.255\t0\tNone\tNot routed\n\
+             113.94.0.0\t113.96.189.255\t4134\tCN\tCHINANET-BACKBONE\n\
+             119.96.0.0\t119.96.255.255\t58563\tCN\tCHINATELECOM-Hubei-IDC\n\
+             218.105.0.0\t218.105.33.255\t9929\tCN\tCUII\n\
              202.96.209.0\t202.96.209.255\t4134\tCN\tCHINANET-BACKBONE\n\
              202.97.0.0\t202.97.127.255\t4134\tCN\tCHINANET-BACKBONE\n\
              202.97.192.0\t202.97.255.255\t4837\tCN\tCHINA169-Backbone\n\
@@ -753,6 +775,33 @@ mod tests {
     }
 
     #[test]
+    fn unannounced_backbones_rate_the_line_they_carry() {
+        let t = table();
+        let (telecom, unicom, mobile) = ("119.96.0.1", "112.64.1.1", "211.136.12.1");
+        for (path, target, line) in [
+            (&["59.43.0.1", "", telecom][..], telecom, "CN2 GIA"),
+            (&["59.43.0.1", "202.97.64.1", "", telecom], telecom, "CN2 GT"),
+            // AS4134's own provincial network and target are not its backbone.
+            (&["59.43.0.1", "113.95.0.1", "113.96.0.1"], "113.96.0.1", "CN2 GIA"),
+            (&["59.43.0.1", "202.97.192.1", "", unicom], unicom, "CN2"),
+            (&["59.43.0.1", "", "221.183.0.1", "", mobile], mobile, "CN2"),
+            (&["59.43.0.1", "202.97.64.1", "", mobile], mobile, "CN2 GT"),
+            (&["218.105.0.1", "", "210.78.0.1", "202.97.192.1", unicom], unicom, "9929"),
+            (&["", "210.78.0.1", "202.97.192.1", unicom], unicom, "9929"),
+            (&["218.105.0.1", "210.14.160.1", "", "202.97.64.1", telecom], telecom, "9929"),
+            (&["43.252.84.1", "202.97.192.1", unicom], unicom, "CUG · 4837"),
+            (&["112.174.0.1", "202.97.192.1", "218.105.0.1"], "218.105.0.1", "4837"),
+        ] {
+            let probes: Vec<Probe> = std::iter::once("103.99.12.1")
+                .chain(path.iter().copied())
+                .map(|ip| if ip.is_empty() { p(&[], None) } else { p(&[ip], Some(1.0)) })
+                .collect();
+            let v = classify(Some(&t), &probes, true, target.parse().ok(), "SG");
+            assert_eq!(v.line.map(|l| l.tier.name), Some(line), "{path:?}");
+        }
+    }
+
+    #[test]
     fn cmi_is_international_transit_before_the_domestic_backbone() {
         let t = table();
         let probes = vec![
@@ -778,7 +827,7 @@ mod tests {
         let unicom = [p(&["43.252.86.49"], Some(1.5)), p(&["202.97.192.1"], Some(20.0))];
         let target = "112.64.1.1".parse().ok();
         let v = classify(Some(&t), &unicom, false, target, "HK");
-        assert_eq!(v.line.unwrap().tier.name, "4837");
+        assert_eq!(v.line.unwrap().tier.name, "CUG · 4837");
         assert!(classify(Some(&t), &unicom[..1], false, target, "HK").line.is_none());
 
         let mobile = [p(&["223.119.8.1"], Some(1.0)), p(&["221.183.92.121"], Some(20.0))];

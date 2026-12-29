@@ -87,7 +87,9 @@ struct Candidate {
 #[derive(Default, Serialize, Deserialize)]
 struct State {
     last: Option<i64>,
-    rating: Option<Sample>,
+    /// Renamed when the ratings were corrected, so a rating held under the old
+    /// rules is dropped rather than reported as a change.
+    held: Option<Sample>,
     pending: Option<Candidate>,
     changed: Option<i64>,
 }
@@ -131,16 +133,25 @@ impl State {
         self.last = Some(sample.ts);
         let rank = sample.summary.rank()?;
         // A rating a week old says nothing about now: start again from this one.
-        let Some(before) = self.rating.as_ref().filter(|held| sample.ts - held.ts <= super::KEEP) else {
-            self.rating = Some(sample.clone());
+        let Some(before) = self.held.as_ref().filter(|held| sample.ts - held.ts <= super::KEEP) else {
+            self.held = Some(sample.clone());
             self.pending = None;
             return None;
         };
         if missing_evidence(before, sample, reached) {
             return None;
         }
+        // A backbone the held trace had only a silent hop for was there all
+        // along: the fuller trace replaces it, and nothing changed.
+        let keeps_backbones =
+            before.asns.iter().filter(|asn| asn.is_some_and(rates_line)).all(|asn| sample.asns.contains(asn));
+        if keeps_backbones && missing_evidence(sample, before, true) {
+            self.held = Some(sample.clone());
+            self.pending = None;
+            return None;
+        }
         let Some(kind) = direction(&before.summary, &sample.summary) else {
-            self.rating = Some(sample.clone());
+            self.held = Some(sample.clone());
             self.pending = None;
             return None;
         };
@@ -157,7 +168,7 @@ impl State {
             return None;
         }
         let change = Change { kind, before: before.summary.clone(), after: sample.summary.clone() };
-        self.rating = Some(sample.clone());
+        self.held = Some(sample.clone());
         self.pending = None;
         self.changed = Some(sample.ts);
         Some(change)
@@ -259,6 +270,22 @@ mod tests {
             assert!(state.observe(&missing, 3_660, true).is_none());
             let apparent_recovery = sample(ts + 100, "电信", "premium", &[Some(1), None, Some(4809)]);
             assert!(state.observe(&apparent_recovery, 3_660, true).is_none());
+        }
+    }
+
+    #[test]
+    fn a_baseline_that_missed_a_backbone_is_filled_in_without_a_change() {
+        let mut state = State::default();
+        let gap = sample(100, "移动", "plain", &[Some(0), None, Some(9808)]);
+        assert!(state.observe(&gap, 3_660, true).is_none());
+        for ts in [1_900, 3_700, 5_500] {
+            let full = sample(ts, "移动", "opt", &[Some(0), Some(58453), Some(9808)]);
+            assert!(state.observe(&full, 3_660, true).is_none());
+        }
+        // Held at the fuller rating, so losing it for real still counts.
+        for (ts, changed) in [(7_300, false), (9_100, true)] {
+            let lower = sample(ts, "移动", "plain", &[Some(0), Some(3356), Some(9808)]);
+            assert_eq!(state.observe(&lower, 3_660, true).is_some(), changed);
         }
     }
 

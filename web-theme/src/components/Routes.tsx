@@ -467,6 +467,8 @@ export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; o
         <Empty>尚未检测</Empty>
       ) : trace.error ? (
         <Empty>检测失败：{ERRORS[trace.error] ?? trace.error}</Empty>
+      ) : !trace.hops.length ? (
+        <Empty>整条路径都没有回应</Empty>
       ) : (
         <>
           <Chain steps={trace.chain} />

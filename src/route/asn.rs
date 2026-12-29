@@ -205,7 +205,10 @@ pub async fn keep_fresh(app: Shared) {
                         info!("ASN table loaded: {} ranges", table.ranges());
                         *TABLE.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(table));
                     }
-                    Ok(Err(e)) => warn!("reading the ASN table failed: {e:#}"),
+                    Ok(Err(e)) => {
+                        warn!("reading the ASN table failed; downloading it again on the next look: {e:#}");
+                        let _ = tokio::fs::remove_file(&path).await;
+                    }
                     Err(e) => warn!("reading the ASN table failed: {e}"),
                 }
             }
