@@ -52,7 +52,7 @@ fn tenths(v: Option<f64>) -> i64 {
 }
 
 fn from_tenths(v: i64) -> Option<f64> {
-    (v >= 0).then(|| v as f64 / 10.0)
+    (v >= 0).then_some(v as f64 / 10.0)
 }
 
 /// Refuses a trace the agent could not have sent.
