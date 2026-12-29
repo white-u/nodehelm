@@ -280,7 +280,7 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <p className="tabular-nums"><span className="text-muted-foreground">已用 </span><strong className="text-base font-semibold">{gb(used)}</strong><span className="text-muted-foreground">{rule.quota_gb ? ` / ${rule.quota_gb} GB` : " GB"}</span></p>
-                    <span className="rounded-full bg-muted/70 px-2.5 py-0.5 text-xs tnum text-muted-foreground">{rule.quota_gb ? `${rule.quota_mode === "out_only" ? "仅出站" : "双向"} · ${percent.toFixed(1)}%` : "无限额"}</span>
+                    <span className="rounded-full bg-muted/70 px-2.5 py-0.5 text-xs tnum text-muted-foreground">{rule.quota_mode === "out_only" ? "仅出站" : "双向"} · {rule.quota_gb ? `${percent.toFixed(1)}%` : "无限额"}</span>
                   </div>
                   {rule.quota_gb > 0 && <div role="progressbar" aria-label={`${rule.name}配额用量`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, percent)} aria-valuetext={`已用 ${gb(used)} / ${rule.quota_gb} GB`} className="h-2.5 overflow-hidden rounded-full bg-muted"><div className={`h-full rounded-full transition-all ${alert === "quota_reached" || alert === "expired" ? "bg-destructive" : alert === "quota_warning" ? "bg-amber-500" : "bg-primary"}`} style={{ width: `${Math.min(100, percent)}%` }} /></div>}
                 </div>

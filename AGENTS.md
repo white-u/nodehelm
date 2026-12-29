@@ -40,6 +40,7 @@ NodeHelm 是基于 monitor Hub 派生的独立节点管理项目，包含监控�
 | --- | --- | --- |
 | 服务模块的字段、取值范围或动作 | 组件模块文件（`management/`）→ [models.rs](src/management/models.rs)、[tasks.rs](src/management/tasks.rs) 的 `validate_request` → 页面 [model.ts](web-admin/src/features/services/model.ts) 与表单 → 样例 [operations.json](management/tests/operations.json) | 组件与后台按样例自动；页面人工 |
 | 组件上报的快照字段 | 组件 `snapshot` → 后台 `Snapshot`／`ModuleSnapshot`／`PmUsage`（拒绝未知字段，漏改会使整份上报失败）→ `model.ts` 类型 | 人工 |
+| 端口计费方向的换算（双向 ×2） | `pm.py` 的 `quota_bytes` → [pm.rs](src/management/pm.rs) 的 `threshold` → `model.ts` 的 `pmUsed` | 人工 |
 | 组件的拒绝代码 | `tasks.rs` 的提示文字 | 自动 |
 | 组件文件增删、省份名单 | [enroll.rs](src/management/enroll.rs) 的 `FILES`；`pm_geo.py`、`models.rs`、`model.ts` 三份名单 | 自动 |
 | 组件与后台的协议或 `X-Node-Manager-*` 请求头 | `protocol.py` 与 `src/management/mod.rs` 的 `PROTOCOL`；`agent.py`、`install.py`、`lifecycle.py` 与 `src/management/` | 协议号和请求头名称自动；含义人工 |
