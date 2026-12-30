@@ -38,7 +38,7 @@ try {
     }, {
       ttl: 2, ips: ["192.0.2.2"], stage: 2, kind: "node", title: "中转", sub: "", sent: 3, recv: 1, best: 20, avg: 20,
     }, {
-      ttl: 3, ips: ["192.0.2.3"], stage: 2, kind: "node", title: "中转", sub: "", sent: 3, recv: 2, best: 70, avg: 80,
+      ttl: 3, ips: ["192.0.2.3"], stage: 2, kind: "node", title: "中转", sub: "", sent: 3, recv: 2, best: 40, avg: 80,
     }],
   })
   const summary = { carrier: "联通", level: "opt", line: "联通" }

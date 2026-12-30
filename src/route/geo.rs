@@ -18,7 +18,7 @@ use tokio::sync::Notify;
 use tracing::warn;
 
 use super::asn;
-use super::lines::{country_name, finish_chain, Hop, View, STAGE_ORIGIN, STAGE_TRANSIT};
+use super::lines::{carrier_router, country_name, finish_chain, Hop, View, STAGE_ORIGIN, STAGE_TRANSIT};
 use crate::{agent_ws::public, Shared};
 
 const DATA: &str = "https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data";
@@ -343,7 +343,8 @@ fn annotate(
         cited |= places.iter().filter(plausible).any(|p| p.cited);
         found.sort_unstable();
         found.dedup();
-        hop.location = found.join(" / ");
+        let router = hop.kind != "target" && ips.first().is_some_and(|ip| carrier_router(*ip));
+        hop.location = if router { String::new() } else { found.join(" / ") };
 
         if hop.kind == "unknown" {
             let named = places.iter().find_map(|p| p.carrier.map(|c| (c, p)));
@@ -353,7 +354,12 @@ fn annotate(
                 // overseas node's site, is its international network.
                 Some((carrier, p)) if p.region != "CN" || (at_site && home != "CN") => {
                     hop.kind = "transit";
-                    hop.title = format!("中国{carrier}国际");
+                    hop.title = match carrier {
+                        "电信" => "电信 CTG",
+                        "联通" => "联通 10099",
+                        _ => "移动 CMI",
+                    }
+                    .into();
                     left_origin = true;
                 }
                 Some((carrier, _)) => hop.title = format!("中国{carrier}"),
@@ -486,22 +492,22 @@ mod tests {
                 ("机房网关", "美国 · Los Angeles", STAGE_ORIGIN),
                 ("机房网络", "美国 · Los Angeles", STAGE_ORIGIN),
                 ("", "", STAGE_ORIGIN),
-                ("中国联通国际", "", STAGE_TRANSIT),
-                ("中国联通国际", "中国 · 香港", STAGE_TRANSIT),
-                ("中国联通 9929", "中国 · 北京", 3),
-                ("联通 9929 骨干网", "中国 · 上海", 4),
-                ("联通 169 骨干网", "中国 · 北京", 4),
+                ("联通 10099", "", STAGE_TRANSIT),
+                ("联通 10099", "中国 · 香港", STAGE_TRANSIT),
+                ("联通 9929", "", 3),
+                ("联通 9929", "", 3),
+                ("联通 4837", "", 3),
             ]
         );
-        assert_eq!(view.via, "中国联通国际");
-        assert_eq!(view.chain[1].label, "中国联通国际");
-        assert_eq!(view.chain[2].label, "9929 直连", "no network but Unicom's before the entry");
+        assert_eq!(view.via, "联通 10099");
+        assert_eq!(view.chain[1].label, "联通 10099");
+        assert_eq!(view.chain[2].label, "联通 9929");
 
         let mut through_he = probes.clone();
         through_he[4] = hop("184.104.0.1", Some(137.0));
         let mut view = classify(Some(&table), &through_he, true, target, "US");
         annotate(&mut view, target, "US", lookup);
-        assert_eq!(view.chain[2].label, "9929", "a third network on the way in");
+        assert_eq!(view.chain[1].label, "联通 10099 → HE");
         assert_eq!(view.line.as_ref().map(|l| l.tier.name), Some("9929"), "naming does not rate");
     }
 

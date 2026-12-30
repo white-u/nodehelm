@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils"
 // against its network table and names the hops, stages and line.
 
 type Tier = { level: "premium" | "opt" | "plain"; name: string }
-type Step = { stage: number; label: string; tier?: Tier["level"]; warn?: string; dim?: boolean }
+type Step = { stage: number; label: string; warn?: string; dim?: boolean }
 type Hop = {
   ttl: number
   ips: string[]
@@ -24,7 +24,6 @@ type Hop = {
   title: string
   sub: string
   location?: string
-  tier?: Tier
   warn?: string
 }
 type Trace = {
@@ -41,7 +40,9 @@ type Summary = { carrier: string; level: Tier["level"]; line: string; via?: stri
 type Change = { ts: number; kind: "down" | "up"; before: Summary; after: Summary; until?: number }
 type Task = { id: number; name: string; interval: number; latest: Trace | null; changes: Change[] }
 
-const STAGES: Record<number, string> = { 1: "起点", 2: "国际中转", 3: "进入国内", 4: "国内骨干", 5: "目标", 6: "目标网络" }
+const STAGES: Record<number, string> = { 1: "起点", 2: "国际", 3: "国内", 5: "目标", 6: "目标网络" }
+// Transit is only 国际 on a path seen entering the mainland.
+const stageName = (stage: number, entered: boolean) => (stage === 2 && !entered ? "途经" : STAGES[stage])
 const WORD = { premium: "精品", opt: "优化", plain: "普通" } as const
 const ERRORS: Record<string, string> = { resolve: "目标无法解析", socket: "无法发出探测", unsupported: "节点系统不支持" }
 
@@ -88,7 +89,7 @@ function Warn({ children }: { children: React.ReactNode }) {
 
 // The stages the path passes through, one dot each: a row on a desktop, a
 // column on a phone.
-function Chain({ steps }: { steps: Step[] }) {
+function Chain({ steps, entered }: { steps: Step[]; entered: boolean }) {
   return (
     <ol className="flex flex-col md:flex-row">
       {steps.map((s, i) => {
@@ -102,7 +103,7 @@ function Chain({ steps }: { steps: Step[] }) {
               s.dim && "text-muted-foreground",
             )}
           >
-            <div className="col-start-2 self-center text-xs text-muted-foreground">{STAGES[s.stage]}</div>
+            <div className="col-start-2 self-center text-xs text-muted-foreground">{stageName(s.stage, entered)}</div>
             <div className="relative col-start-1 row-start-1 md:my-1.5 md:h-2.5">
               {!last && (
                 <span className="absolute top-1.5 -bottom-4 left-[4.5px] w-px bg-border md:top-[4.5px] md:right-0 md:bottom-auto md:left-1.5 md:h-px md:w-auto" />
@@ -116,7 +117,6 @@ function Chain({ steps }: { steps: Step[] }) {
             </div>
             <div className="col-start-3 flex min-w-0 flex-wrap items-center gap-1.5 text-[13px] font-medium wrap-anywhere md:pr-2">
               <span className="min-w-0">{s.label}</span>
-              {s.tier && <TierBadge level={s.tier}>{WORD[s.tier]}</TierBadge>}
               {s.warn && <Warn>{s.warn}</Warn>}
             </div>
           </li>
@@ -128,6 +128,9 @@ function Chain({ steps }: { steps: Step[] }) {
 
 type Row = Hop & { last: number }
 
+/** A step in round trip, in ms, that is distance and not jitter. */
+const LONG_HAUL = 30
+
 // Runs of hops that say the same thing are one row, "4–5": a carrier's
 // backbone is several routers that tell a reader nothing apart.
 function merge(hops: Hop[]): Row[] {
@@ -135,9 +138,9 @@ function merge(hops: Hop[]): Row[] {
   for (const h of hops) {
     const prev = rows[rows.length - 1]
     const same =
-      prev && prev.kind !== "target" && h.kind !== "target" && !h.tier && !h.warn && !prev.tier &&
+      prev && prev.kind !== "target" && h.kind !== "target" && !h.warn &&
       prev.stage === h.stage && prev.kind === h.kind && prev.title === h.title && prev.sub === h.sub &&
-      prev.location === h.location
+      prev.location === h.location && Math.abs((h.best ?? 0) - (prev.best ?? 0)) < LONG_HAUL
     if (!same) {
       rows.push({ ...h, last: h.ttl })
       continue
@@ -155,7 +158,7 @@ function merge(hops: Hop[]): Row[] {
   return rows
 }
 
-function Hops({ hops }: { hops: Hop[] }) {
+function Hops({ hops, entered }: { hops: Hop[]; entered: boolean }) {
   const rows = merge(hops)
   const slowest = Math.max(1, ...rows.map((r) => r.best ?? 0))
   // Each row opening a stage carries that stage's heading, numbered in order.
@@ -181,7 +184,7 @@ function Hops({ hops }: { hops: Hop[] }) {
             order !== undefined ? (
               <tr key={`s${r.ttl}`}>
                 <td colSpan={5} className="bg-muted text-xs font-medium text-muted-foreground">
-                  {"①②③④⑤⑥"[order]} {STAGES[r.stage]}
+                  {"①②③④⑤"[order]} {stageName(r.stage, entered)}
                 </td>
               </tr>
             ) : null
@@ -211,7 +214,6 @@ function Hops({ hops }: { hops: Hop[] }) {
               <td className="min-w-0 wrap-anywhere">
                 <span className={cn("inline-flex flex-wrap items-center gap-1.5", r.kind === "target" && "font-semibold")}>
                   {r.kind === "internal" ? <Warn>局域网</Warn> : r.title}
-                  {r.tier && <TierBadge level={r.tier.level}>{r.tier.name} {WORD[r.tier.level]}</TierBadge>}
                   {r.warn && <Warn>{r.warn}</Warn>}
                 </span>
                 {(r.sub || r.location) && (
@@ -424,6 +426,7 @@ export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; o
     </Button>
   )
   const answered = trace ? trace.hops.filter((h) => h.kind !== "silent").pop() : undefined
+  const entered = !!trace?.chain.some((s) => s.stage === 3)
   const reach = trace?.reached ? trace.hops[trace.hops.length - 1]?.best : undefined
 
   // What the trace shown says about itself, beside how often the task runs.
@@ -471,7 +474,13 @@ export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; o
         <Empty>整条路径都没有回应</Empty>
       ) : (
         <>
-          <Chain steps={trace.chain} />
+          {trace.line && (
+            <div className="flex items-center gap-1.5 text-sm font-medium">
+              {trace.line.carrier} {trace.line.name}
+              <TierBadge level={trace.line.level}>{WORD[trace.line.level]}</TierBadge>
+            </div>
+          )}
+          <Chain steps={trace.chain} entered={entered} />
           <div>
             <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <h4 className="font-medium">逐跳详情</h4>
@@ -481,7 +490,7 @@ export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; o
                 </a>
               )}
             </div>
-            <Hops hops={trace.hops} />
+            <Hops hops={trace.hops} entered={entered} />
           </div>
         </>
       )}
