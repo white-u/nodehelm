@@ -18,7 +18,9 @@ use tokio::sync::Notify;
 use tracing::warn;
 
 use super::asn;
-use super::lines::{carrier_router, country_name, finish_chain, Hop, View, STAGE_ORIGIN, STAGE_TRANSIT};
+use super::lines::{
+    asian, carrier_router, country_name, finish_chain, Hop, View, STAGE_DOMESTIC, STAGE_ORIGIN, STAGE_TRANSIT,
+};
 use crate::{agent_ws::public, Shared};
 
 const DATA: &str = "https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data";
@@ -322,6 +324,14 @@ fn at_site(hops: &[Hop]) -> Vec<bool> {
         .collect()
 }
 
+/// The cities a carrier's own router is believed to stand in: where its lines
+/// land. Beijing, the third, is also where whole ranges are registered, and
+/// other cities contradict the measured times.
+const LANDINGS: &[&str] = &["中国 · 上海", "中国 · 广东 · 广州"];
+
+/// The least an ocean crossing adds to the round trip, in ms.
+const CROSSING: f64 = 30.0;
+
 fn annotate(
     view: &mut View,
     target: Option<IpAddr>,
@@ -332,6 +342,8 @@ fn annotate(
     let site = at_site(&view.hops);
     let mut cited = false;
     let mut left_origin = false;
+    // Round trip of the hop just before, when it stands outside Asia.
+    let mut far: Option<f64> = None;
     for (hop, at_site) in view.hops.iter_mut().zip(site) {
         let target = target.filter(|_| hop.kind == "target");
         let ips = if target.is_some() { target.as_slice() } else { &hop.ips[..] };
@@ -339,12 +351,25 @@ fn annotate(
         // At the node's site, a location in another country is the address's
         // registration, not the router's.
         let plausible = |p: &&Place| !at_site || home.is_empty() || p.region.is_empty() || p.region == home;
-        let mut found: Vec<&str> = places.iter().filter(plausible).map(|p| p.text.as_str()).collect();
         cited |= places.iter().filter(plausible).any(|p| p.cited);
+        let router = hop.kind != "target" && ips.first().is_some_and(|ip| carrier_router(*ip));
+        // A carrier's router abroad, though its address is registered at home.
+        let abroad = hop.stage == STAGE_DOMESTIC
+            && far.zip(hop.best).is_some_and(|(before, best)| best - before < CROSSING);
+        let mut found: Vec<&str> = places
+            .iter()
+            .filter(plausible)
+            .map(|p| p.text.as_str())
+            .filter(|text| !abroad && (!router || LANDINGS.contains(text)))
+            .collect();
         found.sort_unstable();
         found.dedup();
-        let router = hop.kind != "target" && ips.first().is_some_and(|ip| carrier_router(*ip));
-        hop.location = if router { String::new() } else { found.join(" / ") };
+        hop.location = found.join(" / ");
+        if hop.best.is_some() {
+            let outside =
+                |p: &Place| p.cited && !p.region.is_empty() && p.region != "CN" && !asian(&p.region);
+            far = hop.best.filter(|_| !router && places.iter().filter(plausible).any(outside));
+        }
 
         if hop.kind == "unknown" {
             let named = places.iter().find_map(|p| p.carrier.map(|c| (c, p)));
@@ -495,7 +520,7 @@ mod tests {
                 ("联通 10099", "", STAGE_TRANSIT),
                 ("联通 10099", "中国 · 香港", STAGE_TRANSIT),
                 ("联通 9929", "", 3),
-                ("联通 9929", "", 3),
+                ("联通 9929", "中国 · 上海", 3),
                 ("联通 4837", "", 3),
             ]
         );
@@ -509,6 +534,43 @@ mod tests {
         annotate(&mut view, target, "US", lookup);
         assert_eq!(view.chain[1].label, "联通 10099 → HE");
         assert_eq!(view.line.as_ref().map(|l| l.tier.name), Some("9929"), "naming does not rate");
+    }
+
+    /// Telecom's router in San Jose is registered in Shanghai; the backbone
+    /// after it is where the path lands.
+    #[test]
+    fn a_landing_city_needs_the_ocean_crossed() {
+        use super::super::lines::{classify, Probe};
+        let table = asn::from_text(
+            "63.216.0.0\t63.223.255.255\t3491\tUS\tPCCW\n\
+             218.30.0.0\t218.30.255.255\t4134\tCN\tCHINANET-BACKBONE\n\
+             202.97.0.0\t202.97.127.255\t4134\tCN\tCHINANET-BACKBONE\n",
+        );
+        let probes = [
+            ("63.222.0.1", 1.5),
+            ("63.223.0.1", 174.0),
+            ("218.30.0.1", 176.6),
+            ("202.97.0.1", 196.0),
+            ("202.97.0.2", 199.0),
+        ]
+        .map(|(ip, ms)| Probe {
+            ips: vec![ip.parse().unwrap()],
+            sent: 3,
+            recv: 3,
+            best: Some(ms),
+            avg: Some(ms),
+        });
+        let target = "218.30.0.9".parse().ok();
+        let mut view = classify(Some(&table), &probes, false, target, "SG");
+        annotate(&mut view, target, "SG", |ip| {
+            parse_place(match ip.to_string().as_str() {
+                "63.222.0.1" | "63.223.0.1" => "United States|California|San Jose|PCCW|US",
+                "202.97.0.2" => "中国|甘肃省|兰州市|电信|CN",
+                _ => "中国|上海市|上海市|电信|CN",
+            })
+        });
+        let shown: Vec<&str> = view.hops.iter().map(|h| h.location.as_str()).collect();
+        assert_eq!(shown[2..], ["", "中国 · 上海", ""]);
     }
 
     #[test]

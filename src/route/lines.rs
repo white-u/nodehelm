@@ -154,8 +154,8 @@ const PREFIXES: &[(&str, u8, u32)] = &[
     ("203.144.106.0", 24, 23764),
 ];
 
-/// Whether this is a carrier's own router, which its registration places at
-/// head office rather than where it stands.
+/// Whether this is a carrier's own router, which its registration often places
+/// at head office rather than where it stands.
 pub(super) fn carrier_router(ip: IpAddr) -> bool {
     by_prefix(ip).is_some()
 }
@@ -392,7 +392,7 @@ pub(crate) fn country_name(code: &str) -> Option<&'static str> {
 }
 
 /// Asia, where a jump of [`DETOUR`] before China means leaving the region.
-fn asian(code: &str) -> bool {
+pub(super) fn asian(code: &str) -> bool {
     matches!(
         code.to_ascii_uppercase().as_str(),
         "SG" | "HK"
