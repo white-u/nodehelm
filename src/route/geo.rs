@@ -361,6 +361,8 @@ fn annotate(
             .filter(plausible)
             .map(|p| p.text.as_str())
             .filter(|text| !abroad && (!router || LANDINGS.contains(text)))
+            // Between here and the target these say no more than "in China".
+            .filter(|text| hop.kind != "domestic" || !matches!(*text, "中国" | "中国 · 北京"))
             .collect();
         found.sort_unstable();
         found.dedup();

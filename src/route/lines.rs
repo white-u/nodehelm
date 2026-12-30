@@ -3,8 +3,8 @@
 //! that line is rated. Everything a page shows is worded here, once.
 //!
 //! The ratings are the community's, not the carriers': CN2 GIA, 9929 and CMIN2
-//! are premium; CN2 GT and CMI are optimised; 163, 4837 and plain CMNET are
-//! ordinary; CN2 where GIA and GT cannot be told apart, on the way to another
+//! are premium; CN2 GT is optimised; 163, 4837, CMI and CMNET are ordinary,
+//! however long a detour they take; CN2 where GIA and GT cannot be told apart, on the way to another
 //! carrier's target or before a silent hop, counts as optimised. A line is only inferred from an
 //! overseas node to a target registered in mainland China. It is the carrier of
 //! the first hop registered there, rated by the backbone or international
@@ -149,6 +149,7 @@ const PREFIXES: &[(&str, u8, u32)] = &[
     ("69.194.166.0", 24, 23764),
     ("69.194.169.0", 24, 23764),
     ("183.91.32.0", 21, 23764),
+    ("203.34.194.0", 24, 23764),
     ("203.22.176.0", 21, 23764),
     ("203.144.98.0", 24, 23764),
     ("203.144.106.0", 24, 23764),
@@ -313,7 +314,7 @@ fn line_of(carrier: Carrier, asns: &[Option<u32>], probes: &[Probe], to_telecom:
             _ => Tier { level: "plain", name: "4837" },
         },
         Carrier::Mobile if has(58807) => Tier { level: "premium", name: "CMIN2" },
-        Carrier::Mobile if has(58453) => Tier { level: "opt", name: "CMI" },
+        Carrier::Mobile if has(58453) => Tier { level: "plain", name: "CMI" },
         Carrier::Mobile if has(9808) => Tier { level: "plain", name: "CMNET" },
         _ => return None,
     };
@@ -326,7 +327,12 @@ fn name(table: Option<&Table>, asn: u32) -> String {
     if let Some((_, n)) = NAMES.iter().find(|(a, _)| *a == asn) {
         return (*n).to_owned();
     }
-    let Some((_, description)) = table.and_then(|t| t.describe(asn)) else { return format!("AS{asn}") };
+    let Some((country, description)) = table.and_then(|t| t.describe(asn)) else { return format!("AS{asn}") };
+    // Provincial networks go by long English descriptions; their hops' locations
+    // say which province.
+    if let Some(carrier) = carrier(asn, description).filter(|_| country == "CN") {
+        return format!("中国{}", carrier.word());
+    }
     let org = match description.split_once(" - ") {
         Some((_, org)) => org,
         // `HANDLE Name`: the handle is one upper-case word.
@@ -871,7 +877,8 @@ mod tests {
         assert_eq!((v.hops[1].kind, v.hops[1].stage), ("internal", 1));
         assert_eq!(v.hops[2].warn, None, "60 ms is under the detour threshold");
         assert_eq!(v.hops.iter().map(|h| h.stage).collect::<Vec<_>>(), [1, 1, 2, 2, 2, 2, 3]);
-        assert_eq!(v.line.as_ref().map(|l| l.tier.name), Some("CMI"));
+        assert_eq!(v.line.as_ref().map(|l| (l.tier.name, l.tier.level)), Some(("CMI", "plain")));
+        assert_eq!(name(Some(&t), 58563), "中国电信", "a provincial network by its carrier");
         assert_eq!(v.hops[6].kind, "domestic");
         assert_eq!(v.via, "韩国 KT → 移动 CMI");
         assert_eq!(v.chain[2].label, "移动 CMNET", "the tier is on the line, not a step");
