@@ -95,6 +95,44 @@ def block_at(limit):
     return limit.get('block_ips', limit['max_ips'] + 3)
 
 
+def address_list(items):
+    """Addresses and CIDR networks, normalized, sorted and without duplicates."""
+    try:
+        if any(not isinstance(item, str) or '%' in item for item in items):
+            raise ValueError()
+        found = set()
+        for item in items:
+            # Only a numeric prefix, as the Hub accepts; never a netmask.
+            if '/' in item and not re.fullmatch(r'[0-9]{1,3}', item.split('/', 1)[1]):
+                raise ValueError()
+            network = ipaddress.ip_network(item, strict=False)
+            mapped = getattr(network.network_address, 'ipv4_mapped', None)
+            if mapped and network.prefixlen >= 96:
+                network = ipaddress.ip_network((mapped, network.prefixlen - 96))
+            found.add(network)
+    except ValueError:
+        raise Rejected('白名单只能填写 IP 地址或 CIDR 网段') from None
+    return sorted(found, key=lambda n: (n.version, n.network_address, n.prefixlen))
+
+
+def address_text(networks):
+    # A single address (or /32, /128) is written bare, keeping earlier revisions.
+    return [str(n.network_address) if n.prefixlen == n.max_prefixlen else str(n) for n in networks]
+
+
+def source_list(value):
+    """The only addresses let in to a port. Present only when it is restricted."""
+    if not isinstance(value, list) or not 1 <= len(value) <= 32:
+        raise Rejected('允许的来源须为 1–32 个 IP 地址或 CIDR 网段')
+    networks = address_list(value)
+    # nft refuses overlapping intervals in one set.
+    merged = [n for version in (4, 6)
+              for n in ipaddress.collapse_addresses(n for n in networks if n.version == version)]
+    if any(n.prefixlen == 0 for n in merged):
+        raise Rejected('允许的来源不能包含全部地址，不限制请留空')
+    return address_text(merged)
+
+
 def ip_limit(value):
     """Present only when on: rules without it keep their earlier revision, and
     so does `block`, present only as true. `alarm_ips` and `block_ips` are present
@@ -112,30 +150,12 @@ def ip_limit(value):
     if (any(key in value and (type(value[key]) is not int or value[key] >= IP_SEEN) for key in ('alarm_ips', 'block_ips'))
             or alarm < limit or ('block' in value and blocked < alarm)):
         raise Rejected(f'IP 阈值最大 {IP_SEEN - 1}，且须满足告警 ≤ 报警 ≤ 阻断')
-    try:
-        if any(not isinstance(item, str) or '%' in item for item in allowed):
-            raise ValueError()
-        entries = set()
-        for item in allowed:
-            # Only a numeric prefix, as the Hub accepts; never a netmask.
-            if '/' in item and not re.fullmatch(r'[0-9]{1,3}', item.split('/', 1)[1]):
-                raise ValueError()
-            network = ipaddress.ip_network(item, strict=False)
-            mapped = getattr(network.network_address, 'ipv4_mapped', None)
-            if mapped and network.prefixlen >= 96:
-                network = ipaddress.ip_network((mapped, network.prefixlen - 96))
-            entries.add(network)
-    except ValueError:
-        raise Rejected('白名单只能填写 IP 地址或 CIDR 网段') from None
-    # A single address (or /32, /128) is written bare, keeping earlier revisions.
-    whitelist = [str(n.network_address) if n.prefixlen == n.max_prefixlen else str(n)
-                 for n in sorted(entries, key=lambda n: (n.version, n.network_address, n.prefixlen))]
-    return dict(max_ips=limit, cooldown_min=cooldown, whitelist=whitelist,
+    return dict(max_ips=limit, cooldown_min=cooldown, whitelist=address_text(address_list(allowed)),
                 **{key: value[key] for key in ('alarm_ips', 'block_ips', 'block') if key in value})
 
 
 def resource(value):
-    fields(value, {'port', 'name', 'quota_gb', 'quota_mode', 'reset_day', 'expiry_date', 'egress_mbps', 'ip_limit'})
+    fields(value, {'port', 'name', 'quota_gb', 'quota_mode', 'reset_day', 'expiry_date', 'egress_mbps', 'ip_limit', 'sources'})
     listen = port(value.get('port'))
     label = name(value.get('name', ''))
     quota, reset_day, rate = (value.get(key) for key in ('quota_gb', 'reset_day', 'egress_mbps'))
@@ -155,6 +175,8 @@ def resource(value):
                 expiry_date=expiry, egress_mbps=rate)
     if 'ip_limit' in value:
         rule['ip_limit'] = ip_limit(value['ip_limit'])
+    if 'sources' in value:
+        rule['sources'] = source_list(value['sources'])
     return rule
 
 
@@ -194,6 +216,8 @@ def plan(state, today):
             'quota_bytes': quota_bytes(rule),
             'mode': rule['quota_mode'],
             'rate': rule['egress_mbps'] * BYTES_PER_MEGABIT,
+            # Left out when open to all, so earlier plans still compare equal.
+            **({'sources': rule['sources']} if 'sources' in rule else {}),
         } for rule in state['resources']
     }
 
@@ -245,7 +269,8 @@ def whitelist_networks(items):
 def watch(rules, output, previous, now, excluded=None, legacy_match=None, blocked=()):
     """Online addresses of every rule's port. An address counts only once seen
     in two consecutive minutes, so a port scan or a single short visit does not;
-    `excluded` (blocked, or failed authentication) does not count at all.
+    `excluded` (blocked, or failed authentication) does not count at all, nor does
+    one outside the rule's `sources`, whose cut connection may linger in `ss`.
     A rule with an IP limit adds the original PM's check: level 1 over the
     limit, 2 over `alarm_at`; an alert on a rise or after the cooldown, a silent
     reset at or under the limit. With `block`, the addresses past `block_at` that
@@ -259,6 +284,9 @@ def watch(rules, output, previous, now, excluded=None, legacy_match=None, blocke
         old = previous.get(port, {})
         allowed = whitelist_networks(limit['whitelist'] if limit else ())
         skipped = (excluded or {}).get(port, set())
+        if 'sources' in rule:
+            sources = whitelist_networks(rule['sources'])
+            skipped = skipped | {ip for ip in current.get(port, ()) if not whitelisted(ip, sources)}
         # Each address with the minute it was first seen; 1.1.4 kept a list.
         before = old.get('seen', {})
         before = before if isinstance(before, dict) else dict.fromkeys(before, now)
@@ -416,6 +444,17 @@ def teardown(live):
     return f'delete chain {live["table"]} epoch_{live["epoch"]}\ndelete table {live["table"]}\n'
 
 
+def source_drops(sources, table):
+    """Matches of the packets a port restricted to `sources` refuses, per IP family.
+    The legacy table sees IPv4 alone and takes no expression naming a family."""
+    legacy = table == LEGACY_TABLE
+    for family, every in (('ip', '' if legacy else 'meta nfproto ipv4 '), ('ip6', 'meta nfproto ipv6 ')):
+        if legacy and family == 'ip6':
+            continue
+        allowed = [item for item in sources if (':' in item) == (family == 'ip6')]
+        yield f'{family} saddr != {{ {", ".join(allowed)} }} drop' if allowed else f'{every}drop'
+
+
 def batch(owner, generation, old, new, values, reset_ports, exists, quotas=(), table=TABLE):
     """Keep counters and unchanged quota objects in place across rule edits. A
     quota created anew starts from its counters or, if higher, its use in `quotas`."""
@@ -461,6 +500,9 @@ def batch(owner, generation, old, new, values, reset_ports, exists, quotas=(), t
             if current['expired']:
                 lines.append(f'add rule {table} {chain} {match} drop')
                 continue
+            if counter == 'rx' and 'sources' in current:
+                lines.extend(f'add rule {table} {chain} {match} {refused}'
+                             for refused in source_drops(current['sources'], table))
             if counter == 'tx' and current['rate']:
                 lines.append(f'add rule {table} {chain} {match} limit rate over {current["rate"]} bytes/second drop')
             if new_quota and (counter == 'tx' or current['mode'] == 'in_out'):

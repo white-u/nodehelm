@@ -1537,5 +1537,171 @@
    "new_port": 44234
   },
   "valid": false
+ },
+ {
+  "module": "pm",
+  "action": "apply",
+  "payload": {
+   "port": 8443,
+   "name": "quota",
+   "quota_gb": 100,
+   "quota_mode": "in_out",
+   "reset_day": 1,
+   "expiry_date": "",
+   "egress_mbps": 0,
+   "sources": [
+    "172.31.11.2",
+    "10.0.0.0/8",
+    "2001:db8::/64"
+   ]
+  },
+  "valid": true
+ },
+ {
+  "module": "pm",
+  "action": "apply",
+  "payload": {
+   "port": 8443,
+   "name": "quota",
+   "quota_gb": 100,
+   "quota_mode": "in_out",
+   "reset_day": 1,
+   "expiry_date": "",
+   "egress_mbps": 0,
+   "sources": []
+  },
+  "valid": false
+ },
+ {
+  "module": "pm",
+  "action": "apply",
+  "payload": {
+   "port": 8443,
+   "name": "quota",
+   "quota_gb": 100,
+   "quota_mode": "in_out",
+   "reset_day": 1,
+   "expiry_date": "",
+   "egress_mbps": 0,
+   "sources": [
+    "0.0.0.0/0"
+   ]
+  },
+  "valid": false
+ },
+ {
+  "module": "pm",
+  "action": "apply",
+  "payload": {
+   "port": 8443,
+   "name": "quota",
+   "quota_gb": 100,
+   "quota_mode": "in_out",
+   "reset_day": 1,
+   "expiry_date": "",
+   "egress_mbps": 0,
+   "sources": [
+    "::/0"
+   ]
+  },
+  "valid": false
+ },
+ {
+  "module": "pm",
+  "action": "apply",
+  "payload": {
+   "port": 8443,
+   "name": "quota",
+   "quota_gb": 100,
+   "quota_mode": "in_out",
+   "reset_day": 1,
+   "expiry_date": "",
+   "egress_mbps": 0,
+   "sources": [
+    "example.com"
+   ]
+  },
+  "valid": false
+ },
+ {
+  "module": "pm",
+  "action": "apply",
+  "payload": {
+   "port": 8443,
+   "name": "quota",
+   "quota_gb": 100,
+   "quota_mode": "in_out",
+   "reset_day": 1,
+   "expiry_date": "",
+   "egress_mbps": 0,
+   "sources": [
+    "192.0.2.0/255.255.255.0"
+   ]
+  },
+  "valid": false
+ },
+ {
+  "module": "pm",
+  "action": "apply",
+  "payload": {
+   "port": 8443,
+   "name": "quota",
+   "quota_gb": 100,
+   "quota_mode": "in_out",
+   "reset_day": 1,
+   "expiry_date": "",
+   "egress_mbps": 0,
+   "sources": "172.31.11.2"
+  },
+  "valid": false
+ },
+ {
+  "module": "pm",
+  "action": "apply",
+  "payload": {
+   "port": 8443,
+   "name": "quota",
+   "quota_gb": 100,
+   "quota_mode": "in_out",
+   "reset_day": 1,
+   "expiry_date": "",
+   "egress_mbps": 0,
+   "sources": [
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1",
+    "192.0.2.1"
+   ]
+  },
+  "valid": false
  }
 ]

@@ -24,7 +24,7 @@ def maximum_snapshot():
     modules={m:{'installed':True,'resources':[],'revision':'e'*64,'blocked':False,'runtime':{}} for m in ('sb','fw','pm')}
     modules['sb']['resources']=[dict(name=name,host=host,port=20000+i,public_port=20000+i,protocol='reality',sni=host,psk='',uuid='12345678-1234-4234-8234-123456789abc',private_key=key,public_key=key,short_id='a'*8) for i in range(64)]
     modules['fw']['resources']=[dict(name=name,port=30000+i,target_host=host,target_port=65535) for i in range(64)]
-    modules['pm']['resources']=[dict(name=name,port=10000+i,quota_gb=8589934591,quota_mode='in_out',reset_day=31,expiry_date='2099-12-31',egress_mbps=10000) for i in range(64)]
+    modules['pm']['resources']=[dict(name=name,port=10000+i,quota_gb=8589934591,quota_mode='in_out',reset_day=31,expiry_date='2099-12-31',egress_mbps=10000,sources=[f'2001:db8:{i:x}:{n:x}:ffff:ffff:ffff:ffff' for n in range(32)]) for i in range(64)]
     modules['pm']['usage']={str(10000+i):dict(rx=9223372036854775807,tx=9223372036854775807,sampled_at=1793850000,period_start='2026-10-31',alert='quota_reached') for i in range(64)}
     for m in ('sb','fw'):modules[m]['runtime']={str(r['port']):'active' for r in modules[m]['resources']}
     state['modules']=modules

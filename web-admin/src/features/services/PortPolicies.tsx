@@ -303,6 +303,10 @@ export function PmPanel({ refreshes, node, nodeId, snapshot, view, operations, u
                   <dt className="text-muted-foreground">用量更新</dt>
                   <dd className="mt-0.5 tnum text-foreground">{usage ? new Date(usage.sampled_at * 1000).toLocaleTimeString() : "待确认"}</dd>
                 </div>
+                {!!rule.sources?.length && <div className="min-w-0 sm:col-span-3">
+                  <dt className="text-muted-foreground">允许的来源 IP 段</dt>
+                  <dd className="mt-0.5 break-all font-mono text-foreground">{rule.sources.join(", ")}</dd>
+                </div>}
                 {!!rule.ip_limit?.whitelist.length && <div className="min-w-0 sm:col-span-3">
                   <dt className="text-muted-foreground">旧版端口统计白名单</dt>
                   <dd className="mt-0.5 break-all font-mono text-foreground">{rule.ip_limit.whitelist.join(", ")}</dd>
@@ -331,6 +335,11 @@ export function PmFields({ form, setForm, busy, alerts = true }: { form: PmDraft
       <label className="grid gap-1.5 text-sm font-medium">到期日期（可选）<Input type="date" value={form.expiry_date} onChange={e => setForm({ ...form, expiry_date: e.target.value })} /></label>
       <label className="grid gap-1.5 text-sm font-medium">出站超速丢包（Mbps，0 关闭）<Input className="block tnum" type="number" required min={0} max={10000} value={form.egress_mbps} onChange={e => setForm({ ...form, egress_mbps: Number(e.target.value) })} /></label>
       <p className="text-xs text-muted-foreground sm:col-span-2">计费方向按商家选择，配额直接填分给此端口的商家流量；双向按客户端流量的 2 倍计。按 UTC 重置，缺少指定日时取月末。到期日结束后阻断。</p>
+    </fieldset>
+    <fieldset disabled={busy} className="grid gap-3.5 rounded-xl bg-muted/35 p-3.5">
+      <legend className="float-left -mb-1 text-xs font-semibold text-muted-foreground">访问来源</legend>
+      <label className="grid gap-1.5 text-sm font-medium">允许的来源 IP 段（留空不限制）<textarea aria-label="允许的来源 IP 段（留空不限制）" rows={2} spellCheck={false} autoCapitalize="none" className="block w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 font-mono text-base font-normal shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 md:text-sm dark:bg-input/30" value={form.sources} onChange={e => setForm({ ...form, sources: e.target.value })} /></label>
+      <p className="text-xs text-muted-foreground">每行一个，如 172.31.11.0/24，也可填单个 IP。其他来源无法连接此端口。已启用省级白名单时须同时符合。</p>
     </fieldset>
     <fieldset disabled={busy} className="grid gap-3.5 rounded-xl bg-muted/35 p-3.5 sm:grid-cols-2">
       <legend className="float-left -mb-1 text-xs font-semibold text-muted-foreground sm:col-span-2">IP 告警与阻断</legend>

@@ -237,6 +237,22 @@ for line in sys.stdin:
                 assert task(controller, 'apply', {**rule, 'name': 'Renamed'}, 34)['status'] == 'succeeded'
                 minutes(read(controller.state)['resources'][0], others)
                 assert driver.blocked() is None, 'no blocking rule, no table'
+                # Only listed sources reach the port; refused packets are not metered.
+                number = 40
+                for sources, v4, v6 in ((['192.0.2.2'], True, False), (['2001:db8::/64'], False, True),
+                                        (['192.0.2.0/24', '2001:db8::2'], True, True), (['198.51.100.1'], False, False)):
+                    assert task(controller, 'apply', {**rule, 'name': 'Renamed', 'sources': sources}, number)['status'] == 'succeeded'
+                    number += 1
+                    for allowed, ipv6 in ((v4, False), (v6, True)):
+                        before = driver.inspect()['values'][str(port)]
+                        traffic(100, blocked=not allowed, ipv6=ipv6)
+                        assert (driver.inspect()['values'][str(port)] == before) is (not allowed)
+                    # A reboot during an upgrade builds the same rules in the legacy table.
+                    nft('-c', '-f', '-', script=batch(driver.owner, 'a' * 16, {}, driver.expected_plan(read(controller.state)),
+                                                      {str(port): {'rx': 0, 'tx': 0}}, (), None, table=LEGACY_TABLE))
+                assert task(controller, 'apply', {**rule, 'name': 'Renamed'}, number)['status'] == 'succeeded'
+                traffic(100)
+                traffic(100, ipv6=True)
                 initial = driver.inspect()['values'][str(port)]
                 assert task(controller, 'reset', {'port': port}, 4)['status'] == 'succeeded'
                 assert driver.inspect()['values'][str(port)] == {'rx': 0, 'tx': 0}

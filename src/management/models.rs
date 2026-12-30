@@ -57,7 +57,10 @@ pub fn resource(module: &str, value: &Value, snapshot: bool) -> Result<()> {
             sb,
         ),
         ("fw", _) => (&["target_host", "target_port"], fw),
-        ("pm", _) => (&["quota_gb", "quota_mode", "reset_day", "expiry_date", "egress_mbps", "ip_limit"], pm),
+        ("pm", _) => (
+            &["quota_gb", "quota_mode", "reset_day", "expiry_date", "egress_mbps", "ip_limit", "sources"],
+            pm,
+        ),
         _ => refuse!("不支持的模块"),
     };
     if map.keys().any(|k| !["port", "name"].contains(&k.as_str()) && !fields.contains(&k.as_str())) {
@@ -167,6 +170,19 @@ fn pm(value: &Value, snapshot: bool) -> Result<()> {
         // A rule saved with a higher limit must not stop its node from reporting.
         if !snapshot && limit["max_ips"].as_u64().is_some_and(|n| n > IP_STEP_MAX) {
             refuse!("IP 阈值最大 4095，且须满足告警 ≤ 报警 ≤ 阻断");
+        }
+    }
+    // Present only when the port is restricted. The component stores it normalized.
+    if let Some(sources) = value.get("sources") {
+        let items: Vec<&str> = sources.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if !(1..=32).contains(&items.len())
+            || sources.as_array().is_none_or(|all| all.len() != items.len())
+            || !items.iter().all(|item| valid_ip_or_network(item))
+        {
+            refuse!("允许的来源须为 1–32 个 IP 地址或 CIDR 网段");
+        }
+        if items.iter().any(|s| s.split_once('/').is_some_and(|(_, prefix)| prefix.parse() == Ok(0u8))) {
+            refuse!("允许的来源不能包含全部地址，不限制请留空");
         }
     }
     Ok(())

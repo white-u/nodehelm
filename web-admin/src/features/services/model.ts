@@ -6,11 +6,12 @@ export type Resource = { name: string; port: number; host?: string; public_port?
 /** Over `max_ips` warns, over `alarm_ips` alarms and past `block_ips` blocks with `block`; the
  *  last two are left out at their defaults, `max_ips` + 2 and + 3. */
 export type IpLimit = { max_ips: number; alarm_ips?: number; block_ips?: number; cooldown_min: number; whitelist: string[]; block?: true }
-export type PmPolicy = Resource & { quota_gb: number; quota_mode: "in_out" | "out_only"; reset_day: number; expiry_date: string; egress_mbps: number; ip_limit?: IpLimit }
+export type PmPolicy = Resource & { quota_gb: number; quota_mode: "in_out" | "out_only"; reset_day: number; expiry_date: string; egress_mbps: number; ip_limit?: IpLimit; sources?: string[] }
 export type PmUsage = { rx: number; tx: number; sampled_at: number; period_start: string; alert: string; ip_count?: number; ip_level?: number; ip_list?: string[]; ip_info?: Record<string, [country: string, province: string, city: string, isp: string]> }
 /** The PM form: the IP limit flattened as the count that warns (the limit + 1),
- *  0 meaning off. Older port allowlists are retained when editing a rule. */
-export type PmDraft = Omit<PmPolicy, "ip_limit"> & { max_ips: number; alarm_ips: number; block_ips: number; cooldown_min: number; legacyWhitelist: string[]; block: boolean }
+ *  0 meaning off, and the allowed sources as typed. Older port allowlists are
+ *  retained when editing a rule. */
+export type PmDraft = Omit<PmPolicy, "ip_limit" | "sources"> & { sources: string; max_ips: number; alarm_ips: number; block_ips: number; cooldown_min: number; legacyWhitelist: string[]; block: boolean }
 export type CoreAction = "core_upgrade" | "core_rollback" | "core_uninstall"
 export type Core = { version: string | null; sha256: string | null; previous_version: string | null; candidates: string[] }
 export type Snapshot = { core?: Core; usage?: Record<string, PmUsage>; runtime?: Record<string, string>; installed: boolean; blocked: boolean; revision: string; resources: Resource[]; provinces?: string[]; access_provinces?: string[]; access_ready?: boolean; access_only?: boolean }
@@ -168,10 +169,10 @@ export const pmProvinces = [
 export const ipThresholdMax = 4095
 const ipAlarmDefault = (max: number) => max + 2
 const ipBlockDefault = (max: number) => max + 3
-export function pmDraft({ ip_limit, ...rule }: PmPolicy): PmDraft {
+export function pmDraft({ ip_limit, sources, ...rule }: PmPolicy): PmDraft {
   const max = ip_limit?.max_ips ?? 3
   const alarm_ips = ip_limit?.alarm_ips ?? ipAlarmDefault(max)
-  return { ...rule, max_ips: ip_limit?.max_ips ?? 0, alarm_ips, block_ips: ip_limit?.block_ips ?? Math.max(ipBlockDefault(max), alarm_ips), cooldown_min: ip_limit?.cooldown_min ?? 30, legacyWhitelist: ip_limit?.whitelist ?? [], block: !!ip_limit?.block }
+  return { ...rule, sources: sources?.join("\n") ?? "", max_ips: ip_limit?.max_ips ?? 0, alarm_ips, block_ips: ip_limit?.block_ips ?? Math.max(ipBlockDefault(max), alarm_ips), cooldown_min: ip_limit?.cooldown_min ?? 30, legacyWhitelist: ip_limit?.whitelist ?? [], block: !!ip_limit?.block }
 }
 /** No quota by default. Warn above 3 IPs, alarm above 5, and block above 6. */
 export function newPmDraft(port: number, name: string): PmDraft {
@@ -186,7 +187,10 @@ export function pmWarnChange(form: PmDraft, max: number): PmDraft {
   return pmAlarmChange({ ...form, max_ips: max }, Math.max(form.alarm_ips, max))
 }
 /** An IP limit of 0 is left out. Preserve previously saved port allowlists in active limits. */
-export function pmPayload({ max_ips, alarm_ips, block_ips, cooldown_min, legacyWhitelist, block, ...rule }: PmDraft): PmPolicy {
+export function pmPayload({ max_ips, alarm_ips, block_ips, cooldown_min, legacyWhitelist, block, sources, ...draft }: PmDraft): PmPolicy {
+  const allowed = sources.split(/[\s,，、;；]+/).filter(Boolean)
+  if (allowed.length > 32) throw new Error("允许的来源最多 32 项")
+  const rule: PmPolicy = { ...draft, ...(allowed.length ? { sources: allowed } : {}) }
   if (!max_ips) return rule
   if (!Number.isInteger(max_ips) || max_ips < 1 || max_ips > ipThresholdMax) throw new Error(`告警阈值须为 1–${ipThresholdMax}，0 关闭`)
   if (!Number.isInteger(alarm_ips) || alarm_ips < max_ips || alarm_ips > ipThresholdMax) throw new Error(`报警阈值不能小于告警阈值，最大 ${ipThresholdMax}`)

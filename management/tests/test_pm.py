@@ -381,6 +381,40 @@ class PmIpTests(unittest.TestCase):
                 self.assertEqual({key: usage[key] for key in ('ip_count', 'ip_level', 'ip_alert', 'ip_list')},
                                  {'ip_count': 4, 'ip_level': 1, 'ip_alert': 2, 'ip_list': ['203.0.113.1']})
 
+    def test_sources_are_normalized_and_left_out_when_open(self):
+        self.assertNotIn('sources', pm.resource(policy()))
+        self.assertNotIn('sources', plan({'resources': [policy()]}, dt.date(2026, 4, 1))['23456'])
+        rule = pm.resource(policy(sources=['2001:db8::1', '10.1.0.0/16', '10.0.0.0/8', '172.31.11.2/32', '::ffff:192.0.2.2']))
+        self.assertEqual(rule['sources'], ['10.0.0.0/8', '172.31.11.2', '192.0.2.2', '2001:db8::1'])
+        self.assertEqual(pm.resource(rule), rule)
+        for bad in ([], None, '192.0.2.1', ['0.0.0.0/0'], ['::/0'], ['0.0.0.0/1', '128.0.0.0/1'], ['x'], ['192.0.2.1'] * 33):
+            with self.assertRaises(Rejected, msg=bad):
+                pm.resource(policy(sources=bad))
+
+    def test_sources_drop_both_families_before_metering_input_only(self):
+        def rules(sources, table=pm.TABLE):
+            target = plan({'resources': [policy(sources=sources)]}, dt.date(2026, 4, 1))
+            script = batch('o', 'b' * 16, {}, target, {'23456': {'rx': 0, 'tx': 0}}, (), None, table=table)
+            return [[line for line in script.splitlines() if line.startswith('add rule') and f' {chain} ' in line]
+                    for chain in ('input', 'output')]
+        received, sent = rules(['172.31.11.2'])
+        self.assertTrue(received[0].endswith('th dport 23456 ip saddr != { 172.31.11.2 } drop'))
+        self.assertTrue(received[1].endswith('th dport 23456 meta nfproto ipv6 drop'))
+        self.assertNotIn('saddr', ''.join(received[2:] + sent))
+        received, _ = rules(['2001:db8::1'])
+        self.assertTrue(received[0].endswith('meta nfproto ipv4 drop'))
+        self.assertTrue(received[1].endswith('ip6 saddr != { 2001:db8::1 } drop'))
+        received, _ = rules(['172.31.11.2', '2001:db8::1'], pm.LEGACY_TABLE)
+        self.assertIn('ip saddr != { 172.31.11.2 } drop', received[0])
+        self.assertNotIn('ip6', ''.join(received), 'the IPv4 table of an unfinished upgrade')
+        received, _ = rules(['2001:db8::1'], pm.LEGACY_TABLE)
+        self.assertTrue(received[0].endswith('th dport 23456 drop'))
+
+    def test_a_lingering_connection_from_a_refused_source_does_not_count(self):
+        rule = limited() | {'sources': ['203.0.113.1']}
+        first = watch([rule], SS, {}, 0)
+        self.assertEqual(watch([rule], SS, first, 60)['23456']['ips'], ['203.0.113.1'])
+
     def test_rule_format_without_ip_limit_is_unchanged(self):
         from pm import resource
         self.assertNotIn('ip_limit', resource(policy()))

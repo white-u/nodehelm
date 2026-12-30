@@ -413,12 +413,15 @@ try {
   await pmEditor.getByLabel('报警：在线 IP 超过',{exact:true}).fill('7');await pmEditor.getByLabel('超过阈值时阻断新增 IP',{exact:true}).check();assert.equal(await blockAt.inputValue(),'7');await blockAt.fill('9')
   await pmEditor.getByText('>2 告警 · >7 报警 · >9 阻断新增 IP',{exact:true}).waitFor()
   await pmEditor.getByLabel('超过阈值时阻断新增 IP',{exact:true}).uncheck()
+  await pmEditor.getByLabel('允许的来源 IP 段（留空不限制）',{exact:true}).fill('172.31.11.2\n10.0.0.0/8')
   task=await submit(pmEditor.getByRole('button',{name:'保存并应用',exact:true}),false)
+  assert.deepEqual(task.request.payload.sources,['172.31.11.2','10.0.0.0/8'])
   assert.deepEqual(task.request.payload.ip_limit,{max_ips:2,alarm_ips:7,cooldown_min:30,whitelist:legacyWhitelist})
   snapshot.modules.pm.resources=[task.request.payload];snapshot.modules.pm.revision='d'.repeat(64)
   snapshot.modules.pm.usage={'23456':{rx:0,tx:0,sampled_at:Math.floor(Date.now()/1000),period_start:'',alert:'normal',ip_count:4,ip_level:1,ip_alert:1,ip_list:['198.51.100.1','198.51.100.2','198.51.100.3','2001:db8::4'],
     ip_info:{'198.51.100.1':['CN','广东省','深圳市','电信'],'198.51.100.2':['CN','北京市','北京市','联通'],'2001:db8::4':['SG','','','Singtel']}}}
   await finish(task);await pmEditor.waitFor({state:'detached'});await instances.getByText(/>2 告警 · >7 报警/).waitFor()
+  await instances.getByText('172.31.11.2, 10.0.0.0/8',{exact:true}).waitFor()
   const online=instances.getByRole('button',{name:'TCP 在线 IP 4 个 · 告警'})
   const traffic=instances.getByRole('button',{name:'用量详情（近 7 天）'})
   const panel=instances.locator('#'+await online.getAttribute('aria-controls'))
