@@ -2,7 +2,8 @@
 //! tasks exist and refreshed monthly; IPv6 hops fall back to the address
 //! range's registered country from the ASN table. Registrations place an
 //! address, not its router, so a location contradicting the node's own
-//! country is left out for hops that answer from the node's site. The table's
+//! country is left out for hops that answer from the node's site, and a
+//! carrier's backbone shows only the cities its lines land in. The table's
 //! carrier names routers no network announces, for display only. Looking up a
 //! trace never sends its addresses anywhere.
 
@@ -347,22 +348,28 @@ fn annotate(
     for (hop, at_site) in view.hops.iter_mut().zip(site) {
         let target = target.filter(|_| hop.kind == "target");
         let ips = if target.is_some() { target.as_slice() } else { &hop.ips[..] };
-        let places: Vec<Place> = ips.iter().filter_map(|&ip| lookup(ip)).collect();
+        // Each place, and whether it is of a carrier's own router; all are when
+        // the first address, which names the hop, is.
+        let is_router = |ip: IpAddr| hop.kind != "target" && carrier_router(ip);
+        let lead = ips.first().is_some_and(|&ip| is_router(ip));
+        let (places, routers): (Vec<Place>, Vec<bool>) =
+            ips.iter().filter_map(|&ip| Some((lookup(ip)?, lead || is_router(ip)))).unzip();
         // At the node's site, a location in another country is the address's
         // registration, not the router's.
         let plausible = |p: &&Place| !at_site || home.is_empty() || p.region.is_empty() || p.region == home;
         cited |= places.iter().filter(plausible).any(|p| p.cited);
-        let router = hop.kind != "target" && ips.first().is_some_and(|ip| carrier_router(*ip));
         // A carrier's router abroad, though its address is registered at home.
         let abroad = hop.stage == STAGE_DOMESTIC
             && far.zip(hop.best).is_some_and(|(before, best)| best - before < CROSSING);
         let mut found: Vec<&str> = places
             .iter()
-            .filter(plausible)
-            .map(|p| p.text.as_str())
-            .filter(|text| !abroad && (!router || LANDINGS.contains(text)))
+            .zip(&routers)
+            .filter(|(p, _)| !abroad && plausible(p))
+            .map(|(p, router)| (p.text.as_str(), *router))
+            .filter(|(text, router)| !router || LANDINGS.contains(text))
             // Between here and the target these say no more than "in China".
-            .filter(|text| hop.kind != "domestic" || !matches!(*text, "中国" | "中国 · 北京"))
+            .filter(|(text, _)| hop.stage != STAGE_DOMESTIC || !matches!(*text, "中国" | "中国 · 北京"))
+            .map(|(text, _)| text)
             .collect();
         found.sort_unstable();
         found.dedup();
@@ -370,7 +377,9 @@ fn annotate(
         if hop.best.is_some() {
             let outside =
                 |p: &Place| p.cited && !p.region.is_empty() && p.region != "CN" && !asian(&p.region);
-            far = hop.best.filter(|_| !router && places.iter().filter(plausible).any(outside));
+            far = hop.best.filter(|_| {
+                places.iter().zip(&routers).any(|(p, router)| !router && plausible(&p) && outside(p))
+            });
         }
 
         if hop.kind == "unknown" {
@@ -550,13 +559,16 @@ mod tests {
         );
         let probes = [
             ("63.222.0.1", 1.5),
-            ("63.223.0.1", 174.0),
+            // Two routers answer, one a backbone's.
+            ("63.223.0.1 202.97.0.3", 174.0),
             ("218.30.0.1", 176.6),
             ("202.97.0.1", 196.0),
             ("202.97.0.2", 199.0),
+            // Announced by nobody, and registered at head office.
+            ("203.0.113.9", 221.0),
         ]
         .map(|(ip, ms)| Probe {
-            ips: vec![ip.parse().unwrap()],
+            ips: ip.split(' ').map(|ip| ip.parse().unwrap()).collect(),
             sent: 3,
             recv: 3,
             best: Some(ms),
@@ -568,11 +580,12 @@ mod tests {
             parse_place(match ip.to_string().as_str() {
                 "63.222.0.1" | "63.223.0.1" => "United States|California|San Jose|PCCW|US",
                 "202.97.0.2" => "中国|甘肃省|兰州市|电信|CN",
+                "202.97.0.3" | "203.0.113.9" => "中国|北京市|北京市|中国电信|CN",
                 _ => "中国|上海市|上海市|电信|CN",
             })
         });
         let shown: Vec<&str> = view.hops.iter().map(|h| h.location.as_str()).collect();
-        assert_eq!(shown[2..], ["", "中国 · 上海", ""]);
+        assert_eq!(shown[1..], ["美国 · San Jose", "", "中国 · 上海", "", ""]);
     }
 
     #[test]

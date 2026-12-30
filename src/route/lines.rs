@@ -3,13 +3,13 @@
 //! that line is rated. Everything a page shows is worded here, once.
 //!
 //! The ratings are the community's, not the carriers': CN2 GIA, 9929 and CMIN2
-//! are premium; CN2 GT is optimised; 163, 4837, CMI and CMNET are ordinary,
-//! however long a detour they take; CN2 where GIA and GT cannot be told apart, on the way to another
-//! carrier's target or before a silent hop, counts as optimised. A line is only inferred from an
-//! overseas node to a target registered in mainland China. It is the carrier of
-//! the first hop registered there, rated by the backbone or international
-//! network that carrier's portion of the path shows; without one the path has
-//! no rating. Networks come from the ASN table first and, for router addresses
+//! are premium; CN2 GT is optimised; 163, 4837, CMI and CMNET are ordinary.
+//! CN2 counts as optimised where GIA and GT cannot be told apart: on the way to
+//! another carrier's target, or before a silent hop. A detour is tagged and
+//! does not change the rating. A line is only inferred from an overseas node to
+//! a target registered in mainland China. It is the carrier of the first hop
+//! registered there, rated by the backbone or international network that
+//! carrier's portion of the path shows; without one the path has no rating. Networks come from the ASN table first and, for router addresses
 //! it leaves out (CN2's 59.43/16 is announced by nobody), from [`PREFIXES`].
 
 use std::net::IpAddr;
@@ -145,11 +145,11 @@ const PREFIXES: &[(&str, u8, u32)] = &[
     ("221.183.0.0", 16, 9808),    // CMNET backbone
     ("43.255.168.0", 22, 10099),  // CUG, unannounced
     ("162.255.48.0", 24, 10099),  // CUG, unannounced
+    ("203.34.194.0", 24, 23764),  // CTG
     ("69.194.165.0", 24, 23764),  // from here on registered to CTG, unannounced
     ("69.194.166.0", 24, 23764),
     ("69.194.169.0", 24, 23764),
     ("183.91.32.0", 21, 23764),
-    ("203.34.194.0", 24, 23764),
     ("203.22.176.0", 21, 23764),
     ("203.144.98.0", 24, 23764),
     ("203.144.106.0", 24, 23764),
