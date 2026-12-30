@@ -35,6 +35,8 @@ type Trace = {
   chain: Step[]
   hops: Hop[]
   line?: Tier & { carrier: string }
+  /** Where the path lands in the mainland, when known. */
+  entry?: string
 }
 type Summary = { carrier: string; level: Tier["level"]; line: string; via?: string }
 type Change = { ts: number; kind: "down" | "up"; before: Summary; after: Summary; until?: number }
@@ -89,7 +91,7 @@ function Warn({ children }: { children: React.ReactNode }) {
 
 // The stages the path passes through, one dot each: a row on a desktop, a
 // column on a phone.
-function Chain({ steps, entered }: { steps: Step[]; entered: boolean }) {
+function Chain({ steps, entered, entry }: { steps: Step[]; entered: boolean; entry?: string }) {
   return (
     <ol className="flex flex-col md:flex-row">
       {steps.map((s, i) => {
@@ -117,6 +119,7 @@ function Chain({ steps, entered }: { steps: Step[]; entered: boolean }) {
             </div>
             <div className="col-start-3 flex min-w-0 flex-wrap items-center gap-1.5 text-[13px] font-medium wrap-anywhere md:pr-2">
               <span className="min-w-0">{s.label}</span>
+              {s.stage === 3 && entry && <span className="text-xs font-normal whitespace-nowrap text-muted-foreground">{entry}入口</span>}
               {s.warn && <Warn>{s.warn}</Warn>}
             </div>
           </li>
@@ -480,7 +483,7 @@ export function Routes({ nodeId, online, onSessionExpired }: { nodeId: number; o
               <TierBadge level={trace.line.level}>{WORD[trace.line.level]}</TierBadge>
             </div>
           )}
-          <Chain steps={trace.chain} entered={entered} />
+          <Chain steps={trace.chain} entered={entered} entry={trace.entry} />
           <div>
             <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <h4 className="font-medium">逐跳详情</h4>

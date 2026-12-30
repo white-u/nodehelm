@@ -72,7 +72,7 @@ MONITOR_HUB=https://hub.example.com npm run dev
 | `GET /api/latency` | 全部可见节点最近 20 个三分钟格的延迟和丢包率，包含当前格，`since`～`until` 为 hub 时钟。每个节点的 `ping`／`probes`／`loss` 格式与 `metrics?series=ping` 相同。hub 缓存 30 秒，列表卡片无需逐节点请求 |
 | `GET /api/ws` | 每 2 秒推送一次节点快照的 WebSocket；带 `?gzip` 时每帧 gzip 后以二进制消息发出 |
 | `GET /api/themes/{short}/config` | 站长改过的主题设置，只含与默认值不同的项 |
-| `GET /api/nodes/{id}/routes` | 节点的路由任务、各自最近一次逐跳结果（hub 已命名各跳、分段和线路评级，`stage` 为 1 起点、2 国际（没有 3 时为途经）、3 国内、5 目标、6 目标网络，档位只在 `line`；`hops[].location` 可省，使用 ip2region 归属地数据时 `ip2region` 为 true 并需标注来源）与 7 天线路档位变化（`down`／`up`）；`GET /api/nodes/{id}/routes/{task}?ts=` 读某次结果，`POST …/{task}/run` 立即检测；仅登录后可用，未登录返回 401，主题可不使用 |
+| `GET /api/nodes/{id}/routes` | 节点的路由任务、各自最近一次逐跳结果（hub 已命名各跳、分段和线路评级，`stage` 为 1 起点、2 国际（没有 3 时为途经）、3 国内、5 目标、6 目标网络，档位只在 `line`；`entry` 为进入国内的地区，识别不到时省略；`hops[].location` 可省，使用 ip2region 归属地数据时 `ip2region` 为 true 并需标注来源）与 7 天线路档位变化（`down`／`up`）；`GET /api/nodes/{id}/routes/{task}?ts=` 读某次结果，`POST …/{task}/run` 立即检测；仅登录后可用，未登录返回 401，主题可不使用 |
 | `GET /api/links` | 链路拓扑、各段目标 TCP 端口及握手延迟；仅登录后可读（含节点地址），未登录返回 401，主题可不使用 |
 
 主题自带设置界面时，站长登录后可以 `PUT` 同一地址保存。`config` 的声明格式、两个接口的规则与约定见文档站的[主题开发](https://monitor-document.pages.dev/dev/theme#主题设置)。

@@ -31,7 +31,7 @@ try {
   await page.route("**/api/themes/default/config", (route) => route.fulfill({ json: {} }))
 
   const trace = (ts, label) => ({
-    ts, reached: false, chain: [{ stage: 1, label }],
+    ts, reached: false, entry: "上海", chain: [{ stage: 1, label }, { stage: 2, label: "中转" }, { stage: 3, label: "国内网络" }],
     hops: [{
       ttl: 1, ips: ["2001:db8:1234:5678:abcd:abcd:abcd:ffff", "192.0.2.1"], stage: 1, kind: "node",
       title: "网关", sub: "示例网络", sent: 3, recv: 1, best: 101, avg: 103.5,
@@ -72,6 +72,8 @@ try {
     throw new Error(`Route tab unavailable. Page error: ${errors.join(", ")}. Page: ${await page.locator("body").innerText()}`, { cause: error })
   })
   await page.getByText("甲的最新路径", { exact: true }).waitFor()
+
+  await page.getByText("上海入口", { exact: true }).waitFor()
 
   async function beginHistory(index, ts) {
     const pending = once(delayed, `history:${ts}`, { signal: AbortSignal.timeout(7_000) })

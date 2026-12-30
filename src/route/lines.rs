@@ -98,6 +98,10 @@ pub struct View {
     /// The transit networks, as the chain names them.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub via: String,
+    /// Where the path lands in the mainland, 上海, filled in by
+    /// [`geo`](super::geo) when the routers tell.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub entry: String,
     /// Each hop's network, `Some(0)` for an internal hop or the target and
     /// `None` for a silent or unknown one: what `watch` checks for a backbone
     /// that went quiet rather than away.
@@ -629,7 +633,7 @@ pub fn classify(
             _ => *asn,
         })
         .collect();
-    View { chain, hops, line, via, evidence_asns }
+    View { chain, hops, line, via, entry: String::new(), evidence_asns }
 }
 
 /// The domestic networks in order, one per carrier: the line itself, then any

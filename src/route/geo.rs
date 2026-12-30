@@ -330,6 +330,14 @@ fn at_site(hops: &[Hop]) -> Vec<bool> {
 /// other cities contradict the measured times.
 const LANDINGS: &[&str] = &["中国 · 上海", "中国 · 广东 · 广州"];
 
+/// A router this much further than the first one inland, in ms, may be a city
+/// further on.
+const SAME_CITY: f64 = 10.0;
+
+/// From Hong Kong or Macao only the Guangzhou landing answers within this, in
+/// ms; Shanghai takes over 25.
+const NEXT_DOOR: f64 = 15.0;
+
 /// The least an ocean crossing adds to the round trip, in ms.
 const CROSSING: f64 = 30.0;
 
@@ -345,6 +353,10 @@ fn annotate(
     let mut left_origin = false;
     // Round trip of the hop just before, when it stands outside Asia.
     let mut far: Option<f64> = None;
+    // Round trip of the first hop inland, and the city it or a router close
+    // behind it stands in.
+    let mut landed: Option<f64> = None;
+    let mut entry: Option<&str> = None;
     for (hop, at_site) in view.hops.iter_mut().zip(site) {
         let target = target.filter(|_| hop.kind == "target");
         let ips = if target.is_some() { target.as_slice() } else { &hop.ips[..] };
@@ -409,7 +421,19 @@ fn annotate(
         if left_origin && hop.stage == STAGE_ORIGIN {
             hop.stage = STAGE_TRANSIT;
         }
+        if let Some(best) = hop.best.filter(|_| hop.stage == STAGE_DOMESTIC && !abroad) {
+            let first = *landed.get_or_insert(best);
+            if entry.is_none() && best - first < SAME_CITY {
+                entry = LANDINGS.iter().find(|city| hop.location == **city).copied();
+            }
+        }
     }
+    let next_door = || {
+        let near = matches!(home.as_str(), "HK" | "MO") && landed.is_some_and(|best| best < NEXT_DOOR);
+        near.then_some("广州")
+    };
+    let city = entry.and_then(|place| place.rsplit(" · ").next());
+    view.entry = city.or_else(next_door).unwrap_or_default().to_owned();
     finish_chain(view);
     cited
 }
@@ -586,6 +610,45 @@ mod tests {
         });
         let shown: Vec<&str> = view.hops.iter().map(|h| h.location.as_str()).collect();
         assert_eq!(shown[1..], ["美国 · San Jose", "", "中国 · 上海", "", ""]);
+        assert_eq!(view.entry, "上海");
+    }
+
+    #[test]
+    fn a_hong_kong_path_lands_next_door_only_when_it_is_that_near() {
+        use super::super::lines::{classify, Probe};
+        let table = asn::from_text("219.158.0.0\t219.158.127.255\t4837\tCN\tCHINA169-Backbone\n");
+        let target = "219.158.0.9".parse().ok();
+        let entry = |hops: &[(&str, f64)], home: &str| {
+            let probes: Vec<Probe> = hops
+                .iter()
+                .map(|(ip, ms)| Probe {
+                    ips: vec![ip.parse().unwrap()],
+                    sent: 3,
+                    recv: 3,
+                    best: Some(*ms),
+                    avg: Some(*ms),
+                })
+                .collect();
+            let mut view = classify(Some(&table), &probes, false, target, home);
+            annotate(&mut view, target, home, |ip| {
+                parse_place(match ip.to_string().as_str() {
+                    "219.158.0.1" => "中国|北京市|北京市|联通|CN",
+                    "219.158.0.2" => "中国|上海市|上海市|联通|CN",
+                    _ => "0|0|0|0|0",
+                })
+            });
+            view.entry
+        };
+        let (gateway, unplaced, shanghai) = (("203.0.113.1", 0.3), "219.158.0.1", "219.158.0.2");
+        assert_eq!(entry(&[gateway, (unplaced, 5.0)], "HK"), "广州");
+        assert_eq!(entry(&[gateway, (unplaced, 5.0), (shanghai, 30.0)], "HK"), "广州", "a city further on");
+        assert_eq!(
+            entry(&[gateway, (unplaced, 38.0)], "HK"),
+            "",
+            "registered in Hong Kong, standing elsewhere"
+        );
+        assert_eq!(entry(&[gateway, (unplaced, 5.0)], "SG"), "");
+        assert_eq!(entry(&[gateway, (unplaced, 32.0), (shanghai, 33.0)], "JP"), "上海");
     }
 
     #[test]
