@@ -42,6 +42,7 @@
 | 链路拓扑、Realm 关联提醒与逐段 TCP 延迟 | [links/](src/management/links/mod.rs)、[Links.tsx](web-admin/src/features/links/Links.tsx) |
 | 前端业务目录与导航组合 | [业务文件索引](web-admin/AGENTS.md#业务文件索引) |
 | Snell／singbox／realm 转发／流量与访问控制配置及驱动 | [四个业务模块入口](management/AGENTS.md#四个业务模块入口) |
+| 端口来源 IP 段 | [允许的来源 IP 段](NODE_MANAGEMENT_DEPLOY.md#允许的来源-ip-段)、[计量规则表](management/pm.py) |
 | 节点省级白名单 | [省级访问白名单](NODE_MANAGEMENT_DEPLOY.md#省级访问白名单)、[入站规则](management/pm_access.py)、[节点归属库](management/pm_geo.py) |
 | 节点列表与工作区、页内表单与模态确认、实例详情与客户端配置、独立节点管理及顶部核心维护、卸载进度与历史 | [服务管理页面定位](web-admin/AGENTS.md#服务管理页面定位) |
 | 服务管理后端接口、模型与生命周期 | [management/](src/management/) |
